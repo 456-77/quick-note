@@ -284,3 +284,8 @@ export const IconArrowLeft = ({ size, className }: IconProps) => (
 export const IconArrowRight = ({ size, className }: IconProps) => (
   <svg {...base(size, className)}><path d="m9 18 6-6-6-6" /></svg>
 );
+
+/** ↑（AI 对话发送按钮，0.39.37） */
+export const IconArrowUp = ({ size, className }: IconProps) => (
+  <svg {...base(size, className)}><path d="m6 15 6-6 6 6" /></svg>
+);

@@ -238,7 +238,7 @@ try {
      })()`,
   );
   check(layout.right === true, "右侧面板存在");
-  check(layout.rightTabs.join(",") === "日历,目录,统计,单词", "右侧面板页签（0.23 起含单词本）", JSON.stringify(layout.rightTabs));
+  check(layout.rightTabs.join(",") === "日历,目录,统计,单词,AI", "右侧面板页签（0.23 起含单词本，0.39.37 起含 AI）", JSON.stringify(layout.rightTabs));
   check(layout.calInRight === true, "日历渲染在右侧面板内");
   check(layout.leftHasTree === true, "文件树常驻左栏");
   check(layout.leftHasTabbar === false, "左栏没有页签（文件就是左栏本体）");

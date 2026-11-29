@@ -100,7 +100,7 @@ export const COMMAND_KEYS: CommandKeys[] = [
   {
     id: "aiChat",
     label: "AI 对话…",
-    desc: "与 设置 → AI 里配置的模型多轮对话；可勾选「带上当前笔记」让模型参考全文，回复可插入笔记光标处或复制",
+    desc: "在右侧面板与 设置 → AI 里配置的模型多轮对话；输入 @ 引用仓库文件，AI 回复可复制或插入笔记光标处",
     group: "edit",
     keys: ["Mod-Alt-I"],
   },

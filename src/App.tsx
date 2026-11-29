@@ -17,7 +17,7 @@ import AddWordDialog from "./components/AddWordDialog";
 import DdlDialog from "./components/DdlDialog";
 import LibraryManagerDialog, { type LibraryKind } from "./components/LibraryManagerDialog";
 import JsonFormatDialog from "./components/JsonFormatDialog";
-import AiChatDialog from "./components/AiChatDialog";
+import AiChatPanel from "./components/AiChatPanel";
 import SplitPane from "./components/SplitPane";
 import CaptureManager from "./components/CaptureManager";
 import ScreenshotDialog from "./components/ScreenshotDialog";
@@ -527,9 +527,11 @@ export default function App() {
    * 布局与 Obsidian 对齐：文件树常驻左侧；围绕当前笔记的面板（日记、目录）
    * 与知识库统计放右侧。
    */
-  const [rightPanel, setRightPanel] = useState<"daily" | "outline" | "stats" | "vocab">(() => {
+  const [rightPanel, setRightPanel] = useState<"daily" | "outline" | "stats" | "vocab" | "ai">(() => {
     const stored = localStorage.getItem(SIDEBAR_KEY);
-    return stored === "outline" || stored === "stats" || stored === "vocab" ? stored : "daily";
+    return stored === "outline" || stored === "stats" || stored === "vocab" || stored === "ai"
+      ? stored
+      : "daily";
   });
   /**
    * 单词本代际（0.24 用户反馈：快捷键收词后右侧面板不刷新）：面板只靠 revision
@@ -867,6 +869,24 @@ export default function App() {
   const [inTable, setInTable] = useState(false);
   /** 光标所在行（0 基；目录面板高亮当前标题）。 */
   const [cursorLine, setCursorLine] = useState(0);
+  /** 0.39.37 AI 面板「＋选中文本」：编辑器是否有非空选区（只在空↔非空翻转时更新，
+   *  拖选过程不逐像素重渲整个 App）。 */
+  const [hasAiSelection, setHasAiSelection] = useState(false);
+  const aiSelEmptyRef = useRef(true);
+  /** 右键「添加到 AI 对话」投递的选中文本（面板消费一次）。 */
+  const [aiPendingContext, setAiPendingContext] = useState<{
+    id: number;
+    text: string;
+    label: string;
+  } | null>(null);
+  const aiContextSeqRef = useRef(0);
+  /** 编辑器选中文本的右键菜单（「添加到 AI 对话」/复制）。 */
+  const [aiSelMenu, setAiSelMenu] = useState<{
+    x: number;
+    y: number;
+    text: string;
+    label: string;
+  } | null>(null);
   /** 左右栏收起状态（Obsidian 式；持久化）。 */
   const [leftCollapsed, setLeftCollapsed] = useState(() => {
     // 移动端抽屉形态：冷启动**总是**从收起开始（会话内打开，不跨会话记忆展开态）
@@ -1649,6 +1669,32 @@ export default function App() {
     [entries],
   );
 
+  /** AI 对话 `@` 引用候选：能当文本读的仓库文件（Markdown + TEXT_EXTS）。
+   *  二进制/预览类不进来——读出来是乱码，喂给模型没有意义；超过 2MB 的
+   *  日志类文件也不进（read_note 会整读，先挡在候选外）。 */
+  const aiRefFiles = useMemo(
+    () =>
+      entries
+        .filter((entry) => {
+          if (entry.isDir || entry.size > 2_000_000) return false;
+          const kind = fileKindOf(entry.name);
+          return kind === "markdown" || kind === "text";
+        })
+        .map((entry) => entry.path)
+        .sort((a, b) => a.localeCompare(b, "zh-Hans-CN")),
+    [entries],
+  );
+
+  /** `@` 引用文件的读取通道（与编辑器同一条 read_note，UTF-8 内容原样）。 */
+  const readAiRefFile = useCallback(
+    async (path: string) => {
+      if (!vault) throw new Error("没有打开的仓库");
+      const note = await readNote(vault, path);
+      return note.content;
+    },
+    [vault],
+  );
+
   /** 仓库内的图片（背景图下拉框的候选）。 */
   const vaultImages = useMemo(
     () =>
@@ -1742,6 +1788,83 @@ export default function App() {
     setSidebarWidth(drag.live);
     try {
       window.localStorage.setItem("quicknote.ui.sidebarWidth", String(drag.live));
+    } catch {
+      // 尽力而为
+    }
+  };
+
+  // 0.39.37 用户反馈「右侧面板要类似左侧，支持拖动改变横向宽度」：右栏左缘
+  // 手柄拖动调宽（方向相反：向左拖变大），双击复位；与左栏宽度各自独立持久化。
+  // 用 --sidebar-width 行内变量覆盖右栏子树，.sidebar > * 的 min-width 也跟着走。
+  const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(() => {
+    try {
+      const raw = Number(window.localStorage.getItem("quicknote.ui.rightSidebarWidth"));
+      if (Number.isFinite(raw) && raw >= SIDEBAR_MIN_WIDTH && raw <= SIDEBAR_MAX_WIDTH) return raw;
+    } catch {
+      // 读不到就用默认宽
+    }
+    return 272;
+  });
+  const [rightSidebarResizing, setRightSidebarResizing] = useState(false);
+  const rightSidebarRef = useRef<HTMLElement | null>(null);
+  const rightSidebarDragRef = useRef<{
+    startX: number;
+    startWidth: number;
+    live: number;
+    latestX: number;
+  } | null>(null);
+  const rightSidebarLiveRef = useRef(rightSidebarWidth);
+  const rightSidebarRafRef = useRef<number | undefined>(undefined);
+  const applyRightSidebarWidth = () => {
+    const drag = rightSidebarDragRef.current;
+    if (!drag) return;
+    const next = Math.min(
+      SIDEBAR_MAX_WIDTH,
+      Math.max(SIDEBAR_MIN_WIDTH, drag.startWidth + (drag.startX - drag.latestX)),
+    );
+    drag.live = next;
+    rightSidebarLiveRef.current = next;
+    const aside = rightSidebarRef.current;
+    if (aside) aside.style.setProperty("--sidebar-width", `${next}px`);
+  };
+  const onRightSidebarResizeDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    rightSidebarDragRef.current = {
+      startX: event.clientX,
+      startWidth: rightSidebarWidth,
+      live: rightSidebarWidth,
+      latestX: event.clientX,
+    };
+    setRightSidebarResizing(true);
+  };
+  const onRightSidebarResizeMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = rightSidebarDragRef.current;
+    if (!drag) return;
+    drag.latestX = event.clientX;
+    if (rightSidebarRafRef.current === undefined) {
+      rightSidebarRafRef.current = window.requestAnimationFrame(() => {
+        rightSidebarRafRef.current = undefined;
+        applyRightSidebarWidth();
+      });
+    }
+  };
+  const onRightSidebarResizeUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = rightSidebarDragRef.current;
+    if (!drag) return;
+    drag.latestX = event.clientX;
+    if (rightSidebarRafRef.current !== undefined) {
+      window.cancelAnimationFrame(rightSidebarRafRef.current);
+      rightSidebarRafRef.current = undefined;
+    }
+    applyRightSidebarWidth();
+    rightSidebarDragRef.current = null;
+    setRightSidebarResizing(false);
+    event.currentTarget.releasePointerCapture(event.pointerId);
+    setRightSidebarWidth(drag.live);
+    try {
+      window.localStorage.setItem("quicknote.ui.rightSidebarWidth", String(drag.live));
     } catch {
       // 尽力而为
     }
@@ -2352,6 +2475,13 @@ export default function App() {
   const handleCursorLine = useCallback((line: number, changed: EditorView) => {
     if (changed === splitViewRef.current) setSplitCursorLine(line);
     else setCursorLine(line);
+    // 0.39.37：AI 面板的「＋选中文本」自动感应——只在空↔非空翻转时更新
+    // （拖选时每移动一像素都 setState 会把整个 App 重渲一遍）
+    const empty = changed.state.selection.main.empty;
+    if (empty !== aiSelEmptyRef.current) {
+      aiSelEmptyRef.current = empty;
+      setHasAiSelection(!empty);
+    }
   }, []);
 
   // 编辑器实例只建一次；切换文件用 setState 整体换状态——lineSeparator 是 facet，
@@ -2488,8 +2618,6 @@ export default function App() {
   const [ddlTagOptions, setDdlTagOptions] = useState<string[]>([]);
   // JSON 格式转换面板（0.34.13 用户反馈）：打开时带入编辑器选区，转换完成后写回
   const [jsonPanelOpen, setJsonPanelOpen] = useState(false);
-  /** AI 对话面板（0.39.28 用户需求「添加 ai 对话功能」；Ctrl+Alt+I）。 */
-  const [aiChatOpen, setAiChatOpen] = useState(false);
   const [jsonSeed, setJsonSeed] = useState("");
   /**
    * 分栏（0.31 只读渲染 → 0.32 双编辑器 → 0.32.2 Obsidian 式分栏）：标签栏
@@ -6365,10 +6493,40 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [mobileZen]);
 
-  const changeRightPanel = useCallback((next: "daily" | "outline" | "stats" | "vocab") => {
+  const changeRightPanel = useCallback((next: "daily" | "outline" | "stats" | "vocab" | "ai") => {
     setRightPanel(next);
     localStorage.setItem(SIDEBAR_KEY, next);
   }, []);
+
+  /** AI 面板「＋选中文本」：读取当前焦点窗格的选区（无选区/纯空白返回 null）。 */
+  const getAiSelection = useCallback(() => {
+    const splitFocused = focusedPaneRef.current === "split" && !!splitViewRef.current;
+    const view = splitFocused ? splitViewRef.current : viewRef.current;
+    if (!view) return null;
+    const sel = view.state.selection.main;
+    if (sel.empty) return null;
+    const text = view.state.sliceDoc(sel.from, sel.to);
+    if (!text.trim()) return null;
+    const path = splitFocused ? splitActiveRef.current : currentRef.current?.path ?? null;
+    const name = path ? baseName(path) : "当前笔记";
+    const fromLine = view.state.doc.lineAt(sel.from).number;
+    const toLine = view.state.doc.lineAt(sel.to).number;
+    const range = fromLine === toLine ? `第 ${fromLine} 行` : `第 ${fromLine}-${toLine} 行`;
+    return { text, label: `${name} · ${range}` };
+  }, []);
+
+  /** 右键「添加到 AI 对话」：投递给面板（消费后变成输入框上方的选中文本 chip），
+   *  同时切到 AI 面板并展开右栏。 */
+  const attachAiContext = useCallback(
+    (text: string, label: string) => {
+      setAiPendingContext({ id: ++aiContextSeqRef.current, text, label });
+      setCaptureManagerOpen(false);
+      changeRightPanel("ai");
+      setRightCollapsed(false);
+    },
+    [changeRightPanel],
+  );
+  const consumeAiContext = useCallback(() => setAiPendingContext(null), []);
 
   // ---------------------------------------------------------------- 0.34.0 移动端壳层助手
 
@@ -8114,11 +8272,15 @@ export default function App() {
         setJsonPanelOpen(true);
       },
       aiChat: () => {
-        setAiChatOpen(true);
+        // 0.39.37：AI 是右侧面板第五项（与日历/目录/统计/单词并列），不是独立
+        // 抽屉——Ctrl+Alt+I / 面板项 = 切到 AI 面板并展开右栏（Inbox 占栏时先退出）
+        setCaptureManagerOpen(false);
+        changeRightPanel("ai");
+        setRightCollapsed(false);
       },
     }),
     // 这些回调内部要么读 ref、要么函数式 setState，身份变化不会造成额外开销
-    [beginCreate, changeMode, openVault, insertAtCursor, gotoDocEnd, daily.today, notice, addWordToVocabulary, vault, openPalette],
+    [beginCreate, changeMode, openVault, insertAtCursor, gotoDocEnd, daily.today, notice, addWordToVocabulary, vault, openPalette, changeRightPanel],
   );
 
   /** 编辑器内命令的统一分发：命令面板搜到的快捷键命令（标题/列表/行内代码等）从这里走。 */
@@ -8252,12 +8414,35 @@ export default function App() {
   // 接管默认菜单。链接格式跟设置里的 linkFormat（wiki / markdown）。
   useEffect(() => {
     const onContext = (event: MouseEvent) => {
-      const view = viewRef.current;
       const target = event.target as HTMLElement | null;
-      if (!view || !target) return;
-      if (!target.closest(".cm-content")) return;
+      if (!target || !target.closest(".cm-content")) return;
       // 表格单元格右键有自己的菜单（livePreview 层已 preventDefault），不抢
       if (target.closest("td,th")) return;
+      // 0.39.37 分屏右键也支持：按落点挑主/分屏视图（此前恒取主视图）
+      const splitView = splitViewRef.current;
+      const view =
+        splitView && target.closest(".editor-pane-col.is-split") ? splitView : viewRef.current;
+      if (!view) return;
+
+      // 0.39.37 用户需求「右键选中内容选择添加到 AI 对话」：有选区时先给选中
+      // 文本菜单（保留复制）；没选区才走标题的「复制标题链接」
+      const sel = view.state.selection.main;
+      if (!sel.empty) {
+        const text = view.state.sliceDoc(sel.from, sel.to);
+        if (text.trim()) {
+          event.preventDefault();
+          const path =
+            view === splitView ? splitActiveRef.current : currentRef.current?.path ?? null;
+          const name = path ? baseName(path) : "当前笔记";
+          const fromLine = view.state.doc.lineAt(sel.from).number;
+          const toLine = view.state.doc.lineAt(sel.to).number;
+          const range = fromLine === toLine ? `第 ${fromLine} 行` : `第 ${fromLine}-${toLine} 行`;
+          setHeadingMenu(null);
+          setAiSelMenu({ x: event.clientX, y: event.clientY, text, label: `${name} · ${range}` });
+          return;
+        }
+      }
+
       const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
       if (pos === null) return;
       const line = view.state.doc.lineAt(pos);
@@ -8267,6 +8452,7 @@ export default function App() {
       const docLines = view.state.sliceDoc().split("\n");
       if (isInsideFence(docLines, line.number - 1)) return;
       event.preventDefault();
+      setAiSelMenu(null);
       setHeadingMenu({ x: event.clientX, y: event.clientY, text: match[2] });
     };
     document.addEventListener("contextmenu", onContext);
@@ -8413,6 +8599,10 @@ export default function App() {
         setHeadingMenu(null);
         return;
       }
+      if (aiSelMenu) {
+        setAiSelMenu(null);
+        return;
+      }
       // 语句库整页：先让面板消费 Esc（关详情抽屉/菜单/批量态），不消费才回编辑器
       // （0.39 面板整体改成 Inbox 形态后，抽屉与弹层自己的 Esc 优先级更高）
       if (libraryPageOpen) {
@@ -8445,7 +8635,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [renaming, creating, menu, vaultMenu, tabMenu, headingMenu, libraryPageOpen, captureManagerOpen, addWordDialog, ddlDialogOpen, rightTabPaths, cancelRename, cancelCreate, closeRightPane]);
+  }, [renaming, creating, menu, vaultMenu, tabMenu, headingMenu, aiSelMenu, libraryPageOpen, captureManagerOpen, addWordDialog, ddlDialogOpen, rightTabPaths, cancelRename, cancelCreate, closeRightPane]);
 
   /** 命令面板的动作清单在 verifyRoundTrip 之后定义（动作里引用了它）。 */
 
@@ -8688,7 +8878,7 @@ export default function App() {
     },
     {
       id: "rightpane",
-      label: "右侧面板（大纲 / 统计）",
+      label: "右侧面板（目录 / 统计 / AI）",
       icon: <IconPanelRight size={17} />,
       run: () => {
         setLeftCollapsed(true);
@@ -9202,30 +9392,8 @@ export default function App() {
         />
       )}
 
-      {/* AI 对话面板（默认键 Ctrl+Alt+I）：可选带当前笔记全文，回复插入光标处 */}
-      {aiChatOpen && (
-        <AiChatDialog
-          noteContext={
-            current
-              ? {
-                  name: current.path,
-                  text: (() => {
-                    const view = viewRef.current;
-                    const sel = view?.state.selection.main;
-                    // 有选区带选区（问「这段什么意思」就是它），没有带全文
-                    return view && sel && !sel.empty
-                      ? view.state.sliceDoc(sel.from, sel.to)
-                      : view
-                        ? view.state.sliceDoc(0, Math.min(view.state.doc.length, 60_000))
-                        : "";
-                  })(),
-                }
-              : null
-          }
-          onInsert={(text) => insertAtCursor(text)}
-          onClose={() => setAiChatOpen(false)}
-        />
-      )}
+      {/* AI 对话（默认键 Ctrl+Alt+I）0.39.37 起是右侧面板第五项——
+          渲染在 aside.sidebar-right 内（与日历/目录/统计/单词并列），不再走弹窗层 */}
 
       {vaultChoice && (
         <>
@@ -10128,6 +10296,49 @@ export default function App() {
               }}
             >
               复制标题链接
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* 0.39.37 用户需求「右键选中内容选择添加（到 AI 对话）」：编辑器选区上的
+          轻量菜单——加进本轮提问 / 复制（原生菜单被接管，保留最常用的复制） */}
+      {aiSelMenu && (
+        <>
+          <div
+            className="menu-backdrop"
+            onClick={() => setAiSelMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setAiSelMenu(null);
+            }}
+          />
+          <div
+            className="context-menu"
+            ref={menuRefClampedToViewport(aiSelMenu.x, aiSelMenu.y)}
+            style={{ left: aiSelMenu.x, top: aiSelMenu.y }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const menu = aiSelMenu;
+                setAiSelMenu(null);
+                attachAiContext(menu.text, menu.label);
+              }}
+            >
+              添加到 AI 对话
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard.writeText(aiSelMenu.text).then(
+                  () => setStatus("已复制选中内容"),
+                  () => setError("复制失败：剪贴板不可用"),
+                );
+                setAiSelMenu(null);
+              }}
+            >
+              复制选中内容
             </button>
           </div>
         </>
@@ -11143,8 +11354,35 @@ export default function App() {
             />
           )}
         </main>
-        {captureManagerOpen ? (
-          <aside className="sidebar sidebar-right">
+        {/* 0.39.37 用户反馈「右侧面板要类似左侧，支持拖动改变横向宽度」：右栏
+            左缘手柄（向左拖变大；双击复位），宽度独立持久化 */}
+        {!isMobile() && !rightCollapsed && (
+          <div
+            className={`sidebar-resizer sidebar-resizer-right${rightSidebarResizing ? " is-resizing" : ""}`}
+            onPointerDown={onRightSidebarResizeDown}
+            onPointerMove={onRightSidebarResizeMove}
+            onPointerUp={onRightSidebarResizeUp}
+            onDoubleClick={() => {
+              setRightSidebarWidth(272);
+              try {
+                window.localStorage.setItem("quicknote.ui.rightSidebarWidth", "272");
+              } catch {
+                // 尽力而为
+              }
+            }}
+            title="拖动调节宽度（双击复位）"
+          />
+        )}
+        <aside
+          ref={rightSidebarRef}
+          className={`sidebar sidebar-right${rightSidebarResizing ? " is-resizing" : ""}`}
+          style={
+            {
+              "--sidebar-width": `${rightSidebarResizing ? rightSidebarLiveRef.current : rightSidebarWidth}px`,
+            } as React.CSSProperties
+          }
+        >
+          {captureManagerOpen ? (
             <div className="inbox-side">
               <div className="inbox-side-title">今日整理</div>
               <div className="inbox-side-stats">
@@ -11169,12 +11407,11 @@ export default function App() {
                 )}
               </div>
               <div className="inbox-side-hint">
-                日历 / 目录 / 统计在关闭 Inbox（Esc 或 ✕）后照常可用。
+                日历 / 目录 / 统计 / AI 在关闭 Inbox（Esc 或 ✕）后照常可用。
               </div>
             </div>
-          </aside>
-        ) : (
-        <aside className="sidebar sidebar-right">
+          ) : (
+            <>
           {/* 0.39.30：桌面页签行迁到外缘图标条（见 .side-strip-right）——移动端
               抽屉仍用这排页签（0.34.0：日历/单词本在移动端左抽屉，这里只留
               目录/统计）。 */}
@@ -11199,6 +11436,17 @@ export default function App() {
               >
                 <IconChart size={13} />
                 统计
+              </button>
+              {/* 0.39.37：AI 对话进入右侧面板，移动端抽屉也给一个页签（与桌面图标条同源） */}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightPanel === "ai"}
+                className={`sidebar-tab${rightPanel === "ai" ? " is-on" : ""}`}
+                onClick={() => changeRightPanel("ai")}
+              >
+                <IconSparkles size={13} />
+                AI
               </button>
             </div>
           )}
@@ -11264,8 +11512,23 @@ export default function App() {
             <StatsPanel entries={entries} daily={daily} onOpen={(p) => void openEntry(p)} />
           )}
           {rightPanel === "vocab" && !isMobile() && vocabPanelEl}
+            </>
+          )}
+          {/* AI 对话（0.39.37 用户反馈「像已有的四个功能一样放到右侧面板」）。
+              与其他面板不同：常驻挂载、非激活时 display:none——切日历/目录、
+              甚至进 Inbox 再回来，会话与输入草稿都还在（对话是连续上下文） */}
+          <AiChatPanel
+            active={!captureManagerOpen && !rightCollapsed && rightPanel === "ai"}
+            files={aiRefFiles}
+            currentPath={current?.path ?? null}
+            readFile={readAiRefFile}
+            onInsert={current ? insertAtCursor : null}
+            selectionAvailable={hasAiSelection}
+            getSelection={getAiSelection}
+            pendingContext={aiPendingContext}
+            onPendingConsumed={consumeAiContext}
+          />
         </aside>
-        )}
         {!isMobile() && (
           /* 0.39.30 用户反馈「修改左右侧边栏的ui布局，参考idea方式」：右缘竖向
              图标条，语义与左侧对称——点未激活图标=切面板并展开；点已激活图标=
@@ -11277,6 +11540,8 @@ export default function App() {
               { key: "outline", label: "目录", icon: <IconListTree size={17} /> },
               { key: "stats", label: "统计", icon: <IconChart size={17} /> },
               { key: "vocab", label: "单词", icon: <IconLibrary size={17} /> },
+              // 0.39.37 用户反馈「像已有的四个功能一样放到右侧面板」：AI 是第五项
+              { key: "ai", label: "AI", icon: <IconSparkles size={17} /> },
             ] as const).map((v) => {
               const on = !rightCollapsed && !captureManagerOpen && rightPanel === v.key;
               return (
@@ -11287,8 +11552,12 @@ export default function App() {
                   aria-selected={on}
                   className={`sidebar-tab${on ? " is-on" : ""}`}
                   onClick={() => {
-                    if (captureManagerOpen) setCaptureManagerOpen(false);
-                    if (!rightCollapsed && rightPanel === v.key) {
+                    // Inbox 占栏时点任意图标 = 退出 Inbox 并落到该面板——不能因为
+                    // rightPanel 恰好等于目标就当成「已激活」再收起（旧逻辑在
+                    // rightPanel 命中时会出现点了图标反而收回右栏）
+                    const wasInbox = captureManagerOpen;
+                    if (wasInbox) setCaptureManagerOpen(false);
+                    if (!wasInbox && !rightCollapsed && rightPanel === v.key) {
                       setRightCollapsed(true);
                     } else {
                       changeRightPanel(v.key);
