@@ -1,6 +1,6 @@
 [package]
 name = "quick-note"
-version = "0.39.38"
+version = "0.39.39"
 description = "Quick Note - 轻量 Markdown 笔记软件"
 authors = ["you"]
 edition = "2021"
@@ -14,6 +14,11 @@ edition = "2021"
 name = "quick_note_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# 前端资源嵌进二进制（Tauri 的标准 release 行为）。独立测试 bin 直接 cargo build 时
+# 也需要显式开启，否则会去连 devUrl 而不是加载内置页面。
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -21,6 +26,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
+# AI agent 的流式 fetch：JS 侧 fetch 走 Rust reqwest + rustls（WebView 自带 fetch
+# 在 Windows 上走 SChannel，过不了 AI 供应商的交叉签名证书链）。2.9.0 与 Tauri 2 配套。
+tauri-plugin-http = "2.9.0"
 # 非 UTF-8 文本的兼容解码（0.39 用户反馈「预览日志文件报错 文件不是合法 UTF-8」：
 # Windows 工具写的 .log 常是 GBK/UTF-16）。纯 Rust，双端通用。
 encoding_rs = "0.8"
@@ -29,6 +37,8 @@ tauri-plugin-notification = "2"
 tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# AI agent 的 shell 通道（run_shell_command）：异步等待 + 超时杀进程
+tokio = { version = "1", features = ["process", "time", "io-util"] }
 sha2 = "0.10"
 notify = "8"
 # 附件是二进制（图片等），走 base64 比 JSON 数字数组小三倍左右、也快得多

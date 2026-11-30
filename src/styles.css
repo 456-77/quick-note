@@ -8093,40 +8093,189 @@ html.qn-mobile .ai-msg-tools {
 }
 .ai-inputwrap {
   position: relative;
+  padding: 6px 7px 5px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2, transparent);
+  transition: border-color 0.12s ease;
+}
+.ai-inputwrap:focus-within {
+  border-color: var(--accent);
+}
+/* 附件卡片（ZCode 风格）：图标 + 文件名 + 类型 + 移除 */
+.ai-attach-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 1px 1px 5px;
+}
+.ai-attach-card {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.ai-attach-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ai-attach-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ai-attach-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text);
+}
+.ai-attach-meta {
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.ai-attach-remove {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ai-attach-remove:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ai-msg-attach-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 92%;
+}
+.ai-msg-attach-row .ai-attach-card {
+  padding: 4px 6px;
+}
+.ai-msg-attach-row .ai-attach-name {
+  max-width: 160px;
 }
 .ai-input {
   display: block;
   width: 100%;
-  min-height: 62px;
+  min-height: 44px;
   max-height: 150px;
   resize: none;
   font: inherit;
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--text);
-  background: var(--surface-2, transparent);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 8px 34px 8px 9px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 3px 2px 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 .ai-input:focus {
   outline: none;
-  border-color: var(--accent);
 }
 .ai-input::placeholder {
   color: var(--text-faint);
 }
+.ai-input-footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+}
+.ai-input-footer .spacer {
+  flex: 1 1 auto;
+}
+.ai-attach-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.ai-attach-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ai-attach-input {
+  display: none;
+}
+.ai-mode-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ai-mode-chip:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ai-mode-chip.is-auto {
+  color: var(--warn);
+}
+.ai-mode-chip svg:last-child {
+  opacity: 0.7;
+}
+.ai-model-chip {
+  min-width: 0;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
 .ai-send {
-  position: absolute;
-  right: 6px;
-  bottom: 6px;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
+  margin-left: 2px;
   border: 0;
   border-radius: 50%;
   background: var(--accent);
@@ -8346,6 +8495,201 @@ html.qn-mobile .ai-msg-tools {
 .ai-context-remove:hover {
   background: var(--hover);
   color: var(--text);
+}
+
+/* ---------------------------------------------------------------- AI 工具调用（0.39.38） */
+/* agent 回复由若干 block 组成：正文 Markdown 与工具卡片交替；卡片默认收起，
+   标题行常显（工具名 + 状态），展开看参数/结果。 */
+.ai-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.ai-tool-card {
+  min-width: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.ai-tool-card.is-waiting {
+  border-color: var(--warn);
+}
+.ai-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.ai-tool-head:hover {
+  background: var(--hover);
+}
+.ai-tool-head > svg:first-child {
+  flex: none;
+  color: var(--accent);
+}
+.ai-tool-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.ai-tool-status {
+  flex: none;
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+.ai-tool-card.is-ok .ai-tool-status {
+  color: var(--ok);
+}
+.ai-tool-card.is-error .ai-tool-status {
+  color: var(--danger);
+}
+.ai-tool-card.is-denied .ai-tool-status {
+  color: var(--warn);
+}
+.ai-tool-card.is-waiting .ai-tool-status {
+  color: var(--warn);
+}
+.ai-tool-head > svg:last-child {
+  flex: none;
+  color: var(--text-faint);
+  transition: transform 0.12s ease;
+}
+.ai-tool-head > svg:last-child.is-open {
+  transform: rotate(180deg);
+}
+.ai-tool-summary {
+  padding: 0 8px 6px 27px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.ai-tool-pre {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 7px 8px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ai-tool-pre.is-result {
+  color: var(--text);
+}
+
+/* 写工具确认条：贴在输入框上方，run 会在这里 await 用户选择 */
+.ai-confirm {
+  flex: none;
+  margin: 0 10px 8px;
+  padding: 8px 9px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  background: var(--warn-soft);
+}
+.ai-confirm-title {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.ai-confirm-title b {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.ai-confirm-summary {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.ai-confirm-args {
+  margin: 6px 0;
+  max-height: 130px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ai-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ai-confirm-input {
+  display: block;
+  width: 100%;
+  margin: 6px 0;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+}
+.ai-confirm-input::placeholder {
+  color: var(--text-faint);
+}
+.ai-confirm-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.ai-confirm-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ai-confirm-actions button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ai-confirm-actions button:hover {
+  background: var(--hover);
+}
+.ai-confirm-actions button.is-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+.ai-confirm-actions button.is-danger {
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+.ai-send.is-stop {
+  background: var(--danger);
 }
 
 /* ---------------------------------------------------------------- AI 回复 Markdown */

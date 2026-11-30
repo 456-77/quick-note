@@ -1,5 +1,6 @@
 pub mod data_dir;
 pub mod net;
+pub mod shell;
 pub mod open_vaults;
 #[cfg(desktop)]
 pub mod screenshot;
@@ -423,6 +424,7 @@ pub fn run() {
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
@@ -434,6 +436,7 @@ pub fn run() {
             open_vaults::open_vaults_list,
             open_vaults::open_vaults_focus,
             vocab::vocab_lookup,
+            shell::run_shell_command,
             read_text_file,
             write_text_file,
             read_binary_file,

@@ -1,0 +1,187 @@
+// 0.39.38 AI agent P1：工具契约 / 路径校验 / 事件映射（纯逻辑断言）
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+import { clipText, normalizeVaultPath, splitNotePath } from "../src/lib/ai/paths.ts";
+import { mapXsaiEvent } from "../src/lib/ai/events.ts";
+import { extractImageRefs } from "../src/lib/ai/images.ts";
+import { parseBingRss } from "../src/lib/ai/webSearch.ts";
+import {
+  attachmentPromptBlock,
+  attachmentTypeLabel,
+  formatBytes,
+  guessMime,
+  isProbablyText,
+} from "../src/lib/ai/attachments.ts";
+
+let failed = 0;
+const assert = (cond, msg) => {
+  if (!cond) {
+    console.error(`  ✗ ${msg}`);
+    failed += 1;
+  }
+};
+
+// ---- 路径归一化：agent 只能碰仓库内部 ----
+assert(normalizeVaultPath("a/b.md") === "a/b.md", "普通相对路径");
+assert(normalizeVaultPath("a\\b.md") === "a/b.md", "反斜杠归一");
+assert(normalizeVaultPath("./a/./b.md") === "a/b.md", "去掉 . 段");
+assert(normalizeVaultPath("..\\x.md") === null, "拒绝 .. 段");
+assert(normalizeVaultPath("a/../../x.md") === null, "拒绝嵌套 ..");
+assert(normalizeVaultPath("/etc/passwd") === null, "拒绝绝对路径");
+assert(normalizeVaultPath("C:\\x.md") === null, "拒绝盘符路径");
+assert(normalizeVaultPath("   ") === null, "拒绝空白");
+assert(normalizeVaultPath("a\u0000b.md") === null, "拒绝 NUL");
+
+const split = splitNotePath("dir/sub/a.md");
+assert(split && split.folder === "dir/sub" && split.name === "a.md", "拆分目录/文件名");
+const flat = splitNotePath("a.md");
+assert(flat && flat.folder === "" && flat.name === "a.md", "根目录文件");
+
+// ---- 截断：结果不超过上限，且带说明 ----
+const clipped = clipText("x".repeat(50), 20);
+assert(clipped.length <= 20, "截断后长度不超过上限");
+assert(clipped.includes("已截断"), "截断说明");
+assert(clipText("short", 20) === "short", "未超限原样返回");
+
+// ---- xsAI 事件映射 ----
+let state = { activeToolId: null };
+let events = mapXsaiEvent({ type: "text.delta", delta: "你好" }, state);
+assert(events.length === 1 && events[0].type === "text.delta" && events[0].delta === "你好", "text.delta 透传");
+
+events = mapXsaiEvent({ type: "tool-call.start", toolCallId: "t1", toolName: "read_note" }, state);
+assert(events[0].type === "tool.start" && events[0].id === "t1", "tool-call.start");
+
+events = mapXsaiEvent({ type: "tool-call.delta", delta: '{"pa' }, state);
+assert(events[0].type === "tool.args" && events[0].id === "t1", "tool-call.delta 关联当前工具");
+
+events = mapXsaiEvent(
+  { type: "tool-call.done", toolCallId: "t1", toolCallType: "function", toolName: "read_note", args: '{"path":"a.md"}' },
+  state,
+);
+assert(events[0].type === "tool.call" && events[0].args === '{"path":"a.md"}', "tool-call.done");
+
+events = mapXsaiEvent(
+  {
+    type: "tool-result.done",
+    toolCallId: "t1",
+    toolName: "read_note",
+    args: {},
+    result: JSON.stringify({ ok: true, summary: "已读取", data: "正文" }),
+  },
+  state,
+);
+assert(events[0].type === "tool.result" && events[0].ok === true && events[0].result.includes("已读取"), "成功工具结果");
+
+events = mapXsaiEvent(
+  {
+    type: "tool-result.done",
+    toolCallId: "t2",
+    toolName: "insert_at_cursor",
+    args: {},
+    result: JSON.stringify({ ok: false, summary: "拒绝", error: "用户拒绝执行该操作" }),
+  },
+  state,
+);
+assert(events[0].type === "tool.result" && events[0].ok === false, "失败工具结果");
+
+events = mapXsaiEvent({ type: "error", message: "boom" }, state);
+assert(events[0].type === "error" && events[0].message === "boom", "error 事件");
+
+// ---- 图片引用提取：三种写法 / 远程过滤 / 去重 ----
+const images = extractImageRefs(
+  [
+    "![截图](images/流程 图.png)",
+    '![带标题](<assets/a b.png> "悬停标题")',
+    "![[wiki.png|架构图]]",
+    '<img src="html/x.jpg" />',
+    "![远程](https://example.com/a.png)",
+    "![内联](data:image/png;base64,AAA)",
+    "![重复](images/流程 图.png)",
+  ].join("\n"),
+);
+assert(images.length === 4, `图片引用数量（实际 ${images.length}）`);
+assert(images[0].kind === "markdown" && images[0].raw === "images/流程 图.png", "Markdown 含空格路径");
+assert(images[1].raw === "assets/a b.png" && images[1].kind === "markdown", "尖括号与标题剥离");
+assert(images[2].kind === "wiki" && images[2].raw === "wiki.png" && images[2].alt === "架构图", "wiki 图片与 alt");
+assert(images[3].kind === "html" && images[3].raw === "html/x.jpg", "HTML img");
+const htmlImage = extractImageRefs('<img src="html/x.jpg" />');
+assert(htmlImage.length === 1 && htmlImage[0].kind === "html" && htmlImage[0].raw === "html/x.jpg", "HTML img 单独提取");
+
+// ---- Bing RSS 解析 ----
+const rss = `<?xml version="1.0"?><rss><channel><item>
+<title>A &amp; B</title><link>https://example.com/a</link>
+<description><![CDATA[<b>hello</b> &amp; bye]]></description>
+</item><item><title>Second</title><link>https://example.com/b</link><description>plain</description></item></channel></rss>`;
+const hits = parseBingRss(rss, 5);
+assert(hits.length === 2, `RSS 两条结果（实际 ${hits.length}）`);
+assert(hits[0].title === "A & B" && hits[0].link === "https://example.com/a", "RSS 标题/链接解码");
+assert(hits[0].snippet === "hello & bye", "RSS 摘要去 HTML/解码");
+assert(parseBingRss(rss, 1).length === 1, "RSS limit");
+
+// ---- 附件：mime 猜测 / 文本判定 / 展示标签 / 提示块 ----
+assert(guessMime("a.png") === "image/png", "附件 mime：png");
+assert(guessMime("a.md") === "text/markdown", "附件 mime：md");
+assert(guessMime("a.cargo-artifact-lock") === "application/octet-stream", "附件 mime：未知扩展名");
+assert(guessMime("a.unknown", "text/plain") === "text/plain", "附件 mime：声明类型兜底");
+assert(attachmentTypeLabel("image/png") === "IMAGE/PNG", "附件标签：图片");
+assert(attachmentTypeLabel("application/octet-stream") === "OCTET-STREAM", "附件标签：二进制");
+assert(formatBytes(1536) === "1.5KB", "附件大小格式");
+
+const textBytes = new TextEncoder().encode("hello\n世界");
+assert(isProbablyText(textBytes), "UTF-8 文本判定");
+assert(!isProbablyText(new Uint8Array([0xff, 0xfe, 0x00, 0x01])), "二进制判定");
+const promptBlock = attachmentPromptBlock([
+  { id: 1, name: "a.md", mime: "text/markdown", size: 10, kind: "text", text: "# hi" },
+  { id: 2, name: "b.png", mime: "image/png", size: 20, kind: "image", base64: "AAA" },
+  { id: 3, name: "c.bin", mime: "application/octet-stream", size: 30, kind: "binary" },
+]);
+assert(promptBlock.includes("<<<附件：a.md") && promptBlock.includes("# hi"), "文本附件内联");
+assert(promptBlock.includes("[图片附件：b.png"), "图片附件提示");
+assert(promptBlock.includes("[二进制附件：c.bin"), "二进制附件提示");
+
+// ---- 工具契约：唯一名字 / 合法策略 / JSON Schema 自洽 ----
+const catalogPath = fileURLToPath(new URL("../src/lib/ai/tools.json", import.meta.url));
+const catalog = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
+assert(catalog.version === 1, "契约版本为 1");
+assert(Array.isArray(catalog.tools) && catalog.tools.length >= 6, "工具数量");
+
+const names = new Set();
+for (const tool of catalog.tools) {
+  assert(typeof tool.name === "string" && tool.name !== "", `工具有名字: ${tool.name}`);
+  assert(!names.has(tool.name), `工具名唯一: ${tool.name}`);
+  names.add(tool.name);
+  assert(typeof tool.description === "string" && tool.description.length > 8, `${tool.name} 有描述`);
+  assert(tool.owner === "rust" || tool.owner === "ts", `${tool.name} owner 合法`);
+  assert(
+    tool.sideEffect === "read" || tool.sideEffect === "write" || tool.sideEffect === "navigate",
+    `${tool.name} sideEffect 合法`,
+  );
+  assert(
+    tool.confirm === "never" || tool.confirm === "always" || tool.confirm === "session",
+    `${tool.name} confirm 合法`,
+  );
+  assert(tool.maxOutputChars > 0 && tool.timeoutMs > 0, `${tool.name} 预算为正数`);
+  assert(tool.parameters && tool.parameters.type === "object", `${tool.name} parameters 是 object`);
+  assert(
+    tool.parameters.properties && typeof tool.parameters.properties === "object",
+    `${tool.name} parameters 有 properties`,
+  );
+  if (Array.isArray(tool.parameters.required)) {
+    for (const key of tool.parameters.required) {
+      assert(key in tool.parameters.properties, `${tool.name} required 字段 ${key} 已定义`);
+    }
+    assert(tool.parameters.additionalProperties === false, `${tool.name} required 时关闭 additionalProperties`);
+  }
+  if (tool.sideEffect === "write") {
+    assert(tool.confirm === "always", `${tool.name} 写工具必须确认`);
+  }
+  if (tool.sideEffect === "read") {
+    assert(tool.confirm === "never", `${tool.name} 读工具不弹确认`);
+  }
+}
+
+if (failed > 0) {
+  console.error(`\n验证失败：${failed} 条`);
+  process.exit(1);
+}
+console.log("AI agent 工具契约/路径/事件映射全部通过 ✓");

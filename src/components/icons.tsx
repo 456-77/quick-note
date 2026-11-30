@@ -289,3 +289,38 @@ export const IconArrowRight = ({ size, className }: IconProps) => (
 export const IconArrowUp = ({ size, className }: IconProps) => (
   <svg {...base(size, className)}><path d="m6 15 6-6 6 6" /></svg>
 );
+
+/** ■ 停止生成（AI agent 流式输出，0.39.38） */
+export const IconStop = ({ size, className }: IconProps) => (
+  <svg {...base(size, className)}><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+);
+
+/** 扳手（AI 工具调用卡片，0.39.38） */
+export const IconWrench = ({ size, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.4 2.4-2.6-.6-.6-2.6 2.6-2.2Z" />
+  </svg>
+);
+
+/** 图片附件（AI 输入区卡片） */
+export const IconImage = ({ size, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <circle cx="9" cy="10" r="1.5" />
+    <path d="m21 15-4.5-4.5L7 20" />
+  </svg>
+);
+
+/** 回形针（附件/二进件卡片） */
+export const IconPaperclip = ({ size, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+  </svg>
+);
+
+/** 盾牌（AI 权限模式） */
+export const IconShield = ({ size, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+  </svg>
+);

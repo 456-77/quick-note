@@ -502,6 +502,18 @@ export const httpRequest = (options: HttpRequestOptions) =>
     tls: options.tls ?? null,
   });
 
+/** AI agent 的 shell 命令结果（用户确认后才会调用）。 */
+export interface ShellCommandResult {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+/** 在指定目录执行一条非交互命令；桌面需要 Git Bash，移动端用 sh。 */
+export const runShellCommand = (command: string, cwd: string | null, timeoutMs = 60_000) =>
+  invoke<ShellCommandResult>("run_shell_command", { command, cwd, timeoutMs });
+
 /** 读取本机同步状态（JSON 文本）。不存在返回 null（首次使用不是错误）。 */
 export const syncStateLoad = () => invoke<string | null>("sync_state_load");
 

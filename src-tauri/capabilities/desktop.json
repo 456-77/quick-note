@@ -12,6 +12,13 @@
     "opener:allow-open-path",
     "dialog:default",
     "notification:default",
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "https://*:*" },
+        { "url": "http://*:*" }
+      ]
+    },
     "updater:default",
     "process:allow-restart",
     "autostart:allow-enable",

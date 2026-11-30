@@ -73,6 +73,7 @@ import type { AppDataPaths, EntryMeta, NoteContent, VaultInfo } from "./lib/api"
 import { applyDarkTheme, applyEditable, applyLivePreviewContext, applyMode, createEditor, createEditorState, type ViewMode } from "./lib/editor";
 import { editorLanguageOf, fileKindOf, isMarkdownPath } from "./lib/fileTypes";
 import { normalizeTagName, noteTags, tagAddEdit, tagRemoveEdit, tagRenameEdits } from "./lib/tags";
+import type { AgentContext, EditorEditResult } from "./lib/ai/types";
 import { buildCaptureLines, detectEol } from "./lib/capture";
 import { attachmentNameFor, linkTextFor } from "./lib/attachments";
 import { blockInsertPadding, isInsideFence, saveAndLink, toBase64, type CodePasteOptions } from "./lib/paste";
@@ -6579,6 +6580,21 @@ export default function App() {
     return { text, label: `${name} · ${range}` };
   }, []);
 
+  /** AI agent 的编辑器上下文（工具 get_current_context 用）：焦点窗格 + 选区 + 标签。 */
+  const getAgentContext = useCallback((): AgentContext => {
+    const splitFocused = focusedPaneRef.current === "split" && !!splitViewRef.current;
+    const view = splitFocused ? splitViewRef.current : viewRef.current;
+    const path = splitFocused ? splitActiveRef.current : viewOwnerRef.current;
+    const text = view ? view.state.sliceDoc() : "";
+    return {
+      vaultName: vaultName ?? "",
+      currentPath: path,
+      selection: getAiSelection(),
+      openTabs: [...openTabsRef.current.map((tab) => tab.path), ...rightTabsRef.current],
+      currentTags: path ? noteTags(text) : [],
+    };
+  }, [getAiSelection, vaultName]);
+
   /** 右键「添加到 AI 对话」：投递给面板（消费后变成输入框上方的选中文本 chip），
    *  同时切到 AI 面板并展开右栏。 */
   const attachAiContext = useCallback(
@@ -8080,6 +8096,64 @@ export default function App() {
     view.dispatch(view.state.replaceSelection(text));
     view.focus();
   }, []);
+
+  // ---------------------------------------------------------------- AI agent 编辑器工具
+  /** 焦点窗格（主/分屏）与它对应的笔记路径；写工具只作用于这一个 view。 */
+  const agentEditorTarget = useCallback(() => {
+    const splitFocused = focusedPaneRef.current === "split" && !!splitViewRef.current;
+    return {
+      view: splitFocused ? splitViewRef.current : viewRef.current,
+      path: splitFocused ? splitActiveRef.current : viewOwnerRef.current,
+    };
+  }, []);
+
+  const agentEditorInsert = useCallback(
+    (text: string): EditorEditResult => {
+      const { view, path } = agentEditorTarget();
+      if (!view || !path) return { ok: false, message: "当前没有打开的笔记", path: null };
+      view.dispatch({ ...view.state.replaceSelection(text), userEvent: "input" });
+      return { ok: true, message: `已插入到 ${path}`, path };
+    },
+    [agentEditorTarget],
+  );
+
+  const agentEditorReplaceSelection = useCallback(
+    (text: string): EditorEditResult => {
+      const { view, path } = agentEditorTarget();
+      if (!view || !path) return { ok: false, message: "当前没有打开的笔记", path: null };
+      if (view.state.selection.main.empty) return { ok: false, message: "当前没有选中文本", path };
+      view.dispatch({ ...view.state.replaceSelection(text), userEvent: "input" });
+      return { ok: true, message: `已替换 ${path} 中的选中文本`, path };
+    },
+    [agentEditorTarget],
+  );
+
+  /** 追加到打开的笔记末尾；没打开返回 ok:false，由执行器决定是否写盘。 */
+  const agentEditorAppend = useCallback((path: string, text: string): EditorEditResult => {
+    const view =
+      path === viewOwnerRef.current
+        ? viewRef.current
+        : path === splitActiveRef.current
+          ? splitViewRef.current
+          : null;
+    if (!view) return { ok: false, message: `${path} 当前没有打开`, path: null };
+    const doc = view.state.doc.toString();
+    const prefix = doc === "" ? "" : doc.endsWith("\n\n") ? "" : doc.endsWith("\n") ? "\n" : "\n\n";
+    const insert = prefix + text;
+    view.dispatch({
+      changes: { from: doc.length, insert },
+      selection: { anchor: doc.length + insert.length },
+      userEvent: "input",
+    });
+    return { ok: true, message: `已追加到 ${path}`, path };
+  }, []);
+
+  /** 工具 open_note 的成员判断（标签栏任一栏里有就算打开）。 */
+  const isAgentOpenPath = useCallback(
+    (path: string) =>
+      openTabsRef.current.some((tab) => tab.path === path) || rightTabsRef.current.includes(path),
+    [],
+  );
 
   // ---------------------------------------------------------------- 全局截图
 
@@ -11768,10 +11842,18 @@ export default function App() {
             active={!captureManagerOpen && !rightCollapsed && rightPanel === "ai"}
             files={aiRefFiles}
             currentPath={current?.path ?? null}
+            vault={vault}
+            vaultName={vaultName ?? ""}
             readFile={readAiRefFile}
             onInsert={current ? insertAtCursor : null}
             selectionAvailable={hasAiSelection}
             getSelection={getAiSelection}
+            getAgentContext={getAgentContext}
+            isOpenPath={isAgentOpenPath}
+            openNote={(path) => void openNote(path)}
+            editorInsert={agentEditorInsert}
+            editorReplaceSelection={agentEditorReplaceSelection}
+            editorAppend={agentEditorAppend}
             pendingContext={aiPendingContext}
             onPendingConsumed={consumeAiContext}
           />

@@ -1,0 +1,487 @@
+/**
+ * 工具执行器（P1，全部在 TS 侧统一入口）。
+ *
+ * owner="rust" 的工具走现有 Tauri 命令（底层就是 vault.rs 的同一批函数）；
+ * owner="ts" 的工具走编辑器回调 / 写盘网关。未来 rig 引擎接进来时，读工具
+ * 直接调 Rust 函数，写工具仍回来走这里的同一套语义。
+ */
+
+import {
+  createNote,
+  httpRequest,
+  listEntries,
+  readBinary,
+  readNote,
+  readNoteOptional,
+  runShellCommand,
+  searchVault,
+  writeNote,
+} from "../api";
+import { aiRecognizeImage } from "../aiVision";
+import {
+  localAbsolutePath,
+  resolveResourceRelative,
+  resolveWikiRelative,
+  type LivePreviewContext,
+} from "../paths";
+import { extractImageRefs, imageMimeOf, isImagePath, type ImageRef } from "./images";
+import { clipText, normalizeVaultPath, splitNotePath } from "./paths";
+import type { ToolDef, ToolResult, ToolRuntime } from "./types";
+import { parseBingRss } from "./webSearch";
+import { enqueueVaultWrite, releasePath, tryAcquirePath } from "./writeGateway";
+
+const OWNER = "agent-ts";
+
+function asString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function asInt(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function asBool(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function requireVault(runtime: ToolRuntime): string {
+  if (!runtime.vault) throw new Error("当前没有打开的仓库");
+  return runtime.vault;
+}
+
+function errorResult(summary: string, error: string): ToolResult {
+  return { ok: false, summary, error };
+}
+
+function okResult(summary: string, data?: string, path?: string): ToolResult {
+  return { ok: true, summary, data, path };
+}
+
+function charCount(value: unknown): number {
+  return typeof value === "string" ? value.length : 0;
+}
+
+/** 给确认弹窗/工具卡片用的一行人类可读摘要。 */
+export function describeToolCall(name: string, args: Record<string, unknown>): string {
+  switch (name) {
+    case "search_notes":
+      return `搜索「${String(args.query ?? "")}」`;
+    case "read_note":
+      return `读取 ${String(args.path ?? "")}`;
+    case "list_notes":
+      return args.folder ? `列出 ${String(args.folder)} 下的文件` : "列出仓库文件";
+    case "get_current_context":
+      return "读取当前编辑器上下文";
+    case "open_note":
+      return `打开 ${String(args.path ?? "")}`;
+    case "insert_at_cursor":
+      return `插入文本（${charCount(args.text)} 字符）到当前笔记`;
+    case "replace_selection":
+      return `替换选中文本（${charCount(args.text)} 字符）`;
+    case "append_to_note":
+      return `追加到 ${String(args.path ?? "")}（${charCount(args.text)} 字符）`;
+    case "create_note":
+      return `新建 ${String(args.path ?? "")}`;
+    case "web_search":
+      return `搜索「${String(args.query ?? "")}」`;
+    case "run_command":
+      return `执行命令：${String(args.command ?? "").slice(0, 200)}`;
+    case "list_note_images":
+      return `列出 ${String(args.path ?? "")} 里的图片`;
+    case "recognize_image":
+      return `识别图片 ${String(args.path ?? "")}`;
+    default:
+      return name;
+  }
+}
+
+async function searchNotes(def: ToolDef, args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
+  const query = asString(args.query)?.trim();
+  if (!query) return errorResult("搜索失败", "query 不能为空");
+  const limit = asInt(args.limit, 8, 1, 30);
+  const hits = await searchVault(requireVault(runtime), query, limit);
+  if (hits.length === 0) {
+    return okResult(`没有找到「${query}」`, `没有找到包含「${query}」的笔记。`);
+  }
+  const lines = [`搜索「${query}」：命中 ${hits.length} 个文件`, ""];
+  for (const hit of hits) {
+    lines.push(`- ${hit.path}（${hit.count} 处）`);
+    for (const sample of hit.samples) {
+      lines.push(`  第 ${sample.line + 1} 行: ${sample.text.trim().slice(0, 240)}`);
+    }
+  }
+  const data = clipText(lines.join("\n"), def.maxOutputChars);
+  return okResult(`找到 ${hits.length} 个文件`, data);
+}
+
+async function readNoteTool(def: ToolDef, args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
+  const path = normalizeVaultPath(args.path);
+  if (!path) return errorResult("读取失败", "path 必须是仓库相对路径");
+  const note = await readNote(requireVault(runtime), path);
+  const lines = note.content.split(/\r?\n/);
+  if (note.content === "") return okResult(`已读取 ${path}（空文件）`, `${path} 是空文件。`, path);
+  const offset = asInt(args.offset, 1, 1, Math.max(1, lines.length));
+  const limit = asInt(args.limit, 400, 1, 800);
+  const start = Math.min(offset, lines.length);
+  const end = Math.min(lines.length, start + limit - 1);
+  const body = lines.slice(start - 1, end).join("\n");
+  const header = `${path}（第 ${start}-${end} 行 / 共 ${lines.length} 行）`;
+  const data = clipText(`${header}\n\n${body}`, def.maxOutputChars);
+  return okResult(`已读取 ${path}（${start}-${end}/${lines.length} 行）`, data, path);
+}
+
+async function listNotes(def: ToolDef, args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
+  const folderRaw = asString(args.folder)?.trim();
+  const folder = folderRaw ? normalizeVaultPath(folderRaw) : "";
+  if (folderRaw && !folder) return errorResult("列出失败", "folder 必须是仓库相对路径");
+  const limit = asInt(args.limit, 100, 1, 300);
+  const entries = await listEntries(requireVault(runtime));
+  const files = entries
+    .filter((entry) => !entry.isDir)
+    .filter((entry) => (folder ? entry.path === folder || entry.path.startsWith(`${folder}/`) : true))
+    .map((entry) => entry.path)
+    .sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+  if (files.length === 0) {
+    return okResult(folder ? `${folder} 下没有文件` : "仓库里没有文件", "没有匹配的文件。");
+  }
+  const shown = files.slice(0, limit);
+  const lines = [...shown];
+  if (files.length > shown.length) lines.push(`…还有 ${files.length - shown.length} 个文件未列出`);
+  return okResult(`共 ${files.length} 个文件，列出 ${shown.length} 个`, clipText(lines.join("\n"), def.maxOutputChars));
+}
+
+function getCurrentContext(def: ToolDef, runtime: ToolRuntime): ToolResult {
+  const ctx = runtime.getContext();
+  const payload = {
+    vaultName: ctx.vaultName,
+    currentPath: ctx.currentPath,
+    openTabs: ctx.openTabs.slice(0, 40),
+    currentTags: ctx.currentTags,
+    selection: ctx.selection
+      ? { label: ctx.selection.label, text: clipText(ctx.selection.text, 8000) }
+      : null,
+  };
+  const data = clipText(JSON.stringify(payload, null, 2), def.maxOutputChars);
+  const summary = ctx.currentPath
+    ? `当前笔记：${ctx.currentPath}${ctx.selection ? `；选区：${ctx.selection.label}` : "；无选区"}`
+    : "当前没有打开的笔记";
+  return okResult(summary, data, ctx.currentPath ?? undefined);
+}
+
+async function openNoteTool(args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
+  const path = normalizeVaultPath(args.path);
+  if (!path) return errorResult("打开失败", "path 必须是仓库相对路径");
+  const note = await readNoteOptional(requireVault(runtime), path);
+  if (!note) return errorResult("打开失败", `仓库里没有 ${path}`);
+  runtime.openNote(path);
+  return okResult(`已打开 ${path}`, `已切换到 ${path}。`, path);
+}
+
+function insertAtCursor(args: Record<string, unknown>, runtime: ToolRuntime): ToolResult {
+  const text = asString(args.text);
+  if (text === null || text === "") return errorResult("插入失败", "text 不能为空");
+  const result = runtime.editorInsert(text);
+  return result.ok
+    ? okResult(result.message, result.message, result.path ?? undefined)
+    : errorResult(result.message, result.message);
+}
+
+function replaceSelection(args: Record<string, unknown>, runtime: ToolRuntime): ToolResult {
+  const text = asString(args.text);
+  if (text === null) return errorResult("替换失败", "text 必须是字符串");
+  const result = runtime.editorReplaceSelection(text);
+  return result.ok
+    ? okResult(result.message, result.message, result.path ?? undefined)
+    : errorResult(result.message, result.message);
+}
+
+async function appendToNote(args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
+  const path = normalizeVaultPath(args.path);
+  if (!path) return errorResult("追加失败", "path 必须是仓库相对路径");
+  const text = asString(args.text);
+  if (text === null || text === "") return errorResult("追加失败", "text 不能为空");
+  const blankLine = asBool(args.blankLine, true);
+
+  // 打开中的笔记必须走编辑器（buffer 是权威，Rust 直写会被 autosave 覆盖）；
+  // 在标签栏但不在当前窗格时让模型/用户先切过去，不要偷偷写盘。
+  if (runtime.isOpenPath(path)) {
+    const result = runtime.editorAppend(path, text);
+    if (result.ok) return okResult(result.message, result.message, path);
+    return errorResult(result.message, `${result.message}；请先切换到该笔记再试`);
+  }
+
+  const vault = requireVault(runtime);
+  if (!tryAcquirePath(path, OWNER)) return errorResult("追加失败", `${path} 正被另一个任务修改，请稍后重试`);
+  try {
+    return await enqueueVaultWrite(async () => {
+      const note = await readNote(vault, path);
+      const eol = note.lineEnding === "crlf" ? "\r\n" : note.lineEnding === "cr" ? "\r" : "\n";
+      const body = text.replace(/\r\n?/g, "\n").replace(/\n/g, eol);
+      const separator =
+        note.content === ""
+          ? ""
+          : blankLine
+            ? note.content.endsWith(eol + eol)
+              ? ""
+              : note.content.endsWith(eol)
+                ? eol
+                : eol + eol
+            : note.content.endsWith(eol)
+              ? ""
+              : eol;
+      const next = note.content + separator + body + (body.endsWith(eol) ? "" : eol);
+      await writeNote(vault, path, next, note.hasBom);
+      return okResult(`已追加到 ${path}`, `已追加 ${text.length} 字符到 ${path}。`, path);
+    });
+  } finally {
+    releasePath(path, OWNER);
+  }
+}
+
+async function createNoteTool(args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
+  let path = normalizeVaultPath(args.path);
+  if (!path) return errorResult("新建失败", "path 必须是仓库相对路径");
+  if (!/\.md$/i.test(path)) path += ".md";
+  const parts = splitNotePath(path);
+  if (!parts) return errorResult("新建失败", "路径不合法");
+  const content = asString(args.content) ?? "";
+  const vault = requireVault(runtime);
+  const created = await enqueueVaultWrite(async () => {
+    const actual = await createNote(vault, parts.folder, parts.name);
+    if (content !== "") {
+      await writeNote(vault, actual, content.endsWith("\n") ? content : `${content}\n`, false);
+    }
+    return actual;
+  });
+  return okResult(
+    `已新建 ${created}${created !== path ? `（原名 ${path} 重名，已自动改名）` : ""}`,
+    `已新建 ${created}。`,
+    created,
+  );
+}
+
+function imageBaseName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/**
+ * 把笔记里的图片引用解析成仓库内真实存在的图片路径。
+ * 仓库外绝对路径（盘符/UNC/file://）直接拒绝；解析不到返回 null。
+ */
+function resolveImageRef(
+  ref: ImageRef,
+  ctx: LivePreviewContext,
+  imagePaths: string[],
+  imageSet: Set<string>,
+): string | null {
+  if (localAbsolutePath(ref.raw)) return null;
+  const candidate =
+    ref.kind === "wiki" ? resolveWikiRelative(ctx, ref.raw) : resolveResourceRelative(ctx, ref.raw);
+  if (candidate && imageSet.has(candidate)) return candidate;
+
+  const clean = ref.raw.replace(/\\/g, "/").replace(/^\.?\//, "");
+  const exact = imagePaths.find((path) => path === clean);
+  if (exact) return exact;
+  const bySuffix = imagePaths.filter((path) => path.endsWith("/" + clean));
+  if (bySuffix.length > 0) return bySuffix.sort((a, b) => a.length - b.length)[0];
+  const base = imageBaseName(clean).toLowerCase();
+  const byName = imagePaths.filter((path) => imageBaseName(path).toLowerCase() === base);
+  return byName.length > 0 ? byName.sort((a, b) => a.length - b.length)[0] : null;
+}
+
+async function listNoteImages(
+  def: ToolDef,
+  args: Record<string, unknown>,
+  runtime: ToolRuntime,
+): Promise<ToolResult> {
+  const vault = requireVault(runtime);
+  const notePath = normalizeVaultPath(args.path);
+  if (!notePath) return errorResult("列出图片失败", "path 必须是仓库相对路径");
+  const note = await readNote(vault, notePath);
+  const refs = extractImageRefs(note.content);
+  if (refs.length === 0) {
+    return okResult("没有找到图片引用", "笔记正文里没有本地图片引用（远程图片不算）。", notePath);
+  }
+  const limit = asInt(args.limit, 10, 1, 20);
+  const entries = await listEntries(vault);
+  const imagePaths = entries
+    .filter((entry) => !entry.isDir && isImagePath(entry.path))
+    .map((entry) => entry.path);
+  const imageSet = new Set(imagePaths);
+  const embedIndex = new Map<string, string>();
+  for (const path of imagePaths) {
+    const key = imageBaseName(path).toLowerCase();
+    const current = embedIndex.get(key);
+    if (!current || path.length < current.length) embedIndex.set(key, path);
+  }
+  const ctx: LivePreviewContext = { vaultPath: vault, notePath, embedIndex, generation: 0 };
+
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  let missing = 0;
+  for (const ref of refs) {
+    const resolved = resolveImageRef(ref, ctx, imagePaths, imageSet);
+    if (!resolved) {
+      missing += 1;
+      if (lines.length < limit) lines.push(`- 无法解析：${ref.raw}`);
+      continue;
+    }
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    lines.push(`- ${resolved}${ref.alt ? `（${ref.alt}）` : ""}`);
+    if (seen.size >= limit) break;
+  }
+  if (seen.size === 0) {
+    return okResult("没有可读取的本地图片", clipText(lines.join("\n"), def.maxOutputChars), notePath);
+  }
+  const data = clipText(
+    [
+      `${notePath} 里引用的图片：`,
+      ...lines,
+      "",
+      "需要看图片内容时调用 recognize_image(path, question)。",
+    ].join("\n"),
+    def.maxOutputChars,
+  );
+  return okResult(
+    `找到 ${seen.size} 张可读取图片${missing > 0 ? `，${missing} 个引用无法解析` : ""}`,
+    data,
+    notePath,
+  );
+}
+
+async function recognizeImage(
+  def: ToolDef,
+  args: Record<string, unknown>,
+  runtime: ToolRuntime,
+): Promise<ToolResult> {
+  const vault = requireVault(runtime);
+  const path = normalizeVaultPath(args.path);
+  if (!path) return errorResult("识别失败", "path 必须是仓库相对路径");
+  if (!isImagePath(path)) return errorResult("识别失败", `${path} 不是支持的图片格式`);
+  const binary = await readBinary(vault, path);
+  if (binary.size > 10 * 1024 * 1024) {
+    return errorResult("识别失败", `图片太大（${Math.round(binary.size / 1024 / 1024)}MB），上限 10MB`);
+  }
+  const question = asString(args.question)?.trim();
+  const text = await aiRecognizeImage(binary.base64, imageMimeOf(path), question);
+  return okResult(
+    `已识别 ${path}（${text.length} 字）`,
+    clipText(text, def.maxOutputChars),
+    path,
+  );
+}
+
+function decodeBase64Utf8(base64: string): string {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+const SEARCH_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36";
+
+/** 联网搜索：Bing RSS（免 key），走现有 Rust http_request（rustls/WebPki）。 */
+async function webSearch(def: ToolDef, args: Record<string, unknown>): Promise<ToolResult> {
+  const query = asString(args.query)?.trim();
+  if (!query) return errorResult("搜索失败", "query 不能为空");
+  const limit = asInt(args.limit, 5, 1, 10);
+  const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&count=${limit}`;
+  try {
+    const response = await httpRequest({
+      method: "GET",
+      url,
+      headers: [{ name: "User-Agent", value: SEARCH_USER_AGENT }],
+      timeoutMs: 25_000,
+      tls: "webpki",
+    });
+    if (response.status !== 200) {
+      return errorResult("搜索失败", `Bing 返回 HTTP ${response.status}`);
+    }
+    const xml = decodeBase64Utf8(response.bodyBase64);
+    const hits = parseBingRss(xml, limit);
+    if (hits.length === 0) {
+      return okResult(`没有搜到「${query}」`, "没有搜到结果，可以换个关键词。");
+    }
+    const data = hits
+      .map((hit, index) => `${index + 1}. ${hit.title}\n   ${hit.link}\n   ${hit.snippet}`)
+      .join("\n\n");
+    return okResult(`搜索「${query}」得到 ${hits.length} 条结果`, clipText(data, def.maxOutputChars));
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).replace(
+      "无法连接同步服务器",
+      "无法连接服务器",
+    );
+    return errorResult("搜索失败", message);
+  }
+}
+
+async function runCommand(
+  def: ToolDef,
+  args: Record<string, unknown>,
+  runtime: ToolRuntime,
+): Promise<ToolResult> {
+  const command = asString(args.command)?.trim();
+  if (!command) return errorResult("命令为空", "command 不能为空");
+  const vault = requireVault(runtime);
+  const timeout = asInt(args.timeout_ms ?? args.timeoutMs, 60_000, 1_000, 120_000);
+  const result = await runShellCommand(command, vault, timeout);
+  if (result.timedOut) return errorResult("命令超时", `超过 ${timeout}ms，已终止`);
+  const output = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n") || "（无输出）";
+  const ok = result.exitCode === 0;
+  return {
+    ok,
+    summary: `命令退出码 ${result.exitCode ?? "未知"}`,
+    data: clipText(output, def.maxOutputChars),
+    error: ok ? undefined : `退出码 ${result.exitCode ?? "未知"}`,
+  };
+}
+
+async function runTool(def: ToolDef, args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
+  switch (def.name) {
+    case "search_notes":
+      return searchNotes(def, args, runtime);
+    case "read_note":
+      return readNoteTool(def, args, runtime);
+    case "list_notes":
+      return listNotes(def, args, runtime);
+    case "get_current_context":
+      return getCurrentContext(def, runtime);
+    case "open_note":
+      return openNoteTool(args, runtime);
+    case "insert_at_cursor":
+      return insertAtCursor(args, runtime);
+    case "replace_selection":
+      return replaceSelection(args, runtime);
+    case "append_to_note":
+      return appendToNote(args, runtime);
+    case "create_note":
+      return createNoteTool(args, runtime);
+    case "web_search":
+      return webSearch(def, args);
+    case "run_command":
+      return runCommand(def, args, runtime);
+    case "list_note_images":
+      return listNoteImages(def, args, runtime);
+    case "recognize_image":
+      return recognizeImage(def, args, runtime);
+    default:
+      return errorResult(`未知工具 ${def.name}`, `没有实现工具 ${def.name}`);
+  }
+}
+
+/** 执行一个工具；内部错误统一转成 ok:false，不向 agent 循环抛异常。 */
+export async function executeTool(
+  def: ToolDef,
+  args: Record<string, unknown>,
+  runtime: ToolRuntime,
+): Promise<ToolResult> {
+  try {
+    return await runTool(def, args, runtime);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return errorResult(`${def.name} 执行失败`, message);
+  }
+}

@@ -1,0 +1,107 @@
+/**
+ * AI agent 的共享契约层（P1）。
+ *
+ * 工具定义放在 tools.json，而不是在 TS 里写死：后续 Rust agent（rig）会用
+ * `include_str!` 读同一份 JSON，两个引擎共享同一套工具语义。这里只放类型与
+ * 运行时接口，不依赖 React / CodeMirror。
+ */
+
+import catalog from "./tools.json";
+
+export type ToolOwner = "rust" | "ts";
+export type ToolSideEffect = "read" | "write" | "navigate";
+export type ToolConfirmMode = "never" | "always" | "session";
+
+/** JSON Schema（OpenAI tools 的 parameters 字段）。 */
+export type ToolParameters = Record<string, unknown>;
+
+export interface ToolDef {
+  name: string;
+  description: string;
+  /** rust = 纯仓库读（未来 rig 直接调 Rust）；ts = 编辑器/写盘（走前端网关）。 */
+  owner: ToolOwner;
+  sideEffect: ToolSideEffect;
+  confirm: ToolConfirmMode;
+  /** 工具返回给模型的正文上限（字符）。 */
+  maxOutputChars: number;
+  timeoutMs: number;
+  parameters: ToolParameters;
+}
+
+export const TOOL_CATALOG_VERSION = (catalog as { version?: number }).version ?? 0;
+export const TOOL_DEFS = (catalog as { tools: ToolDef[] }).tools;
+
+/** 当前编辑器上下文（模型通过 get_current_context 读取，App 侧生成）。 */
+export interface AgentContext {
+  vaultName: string;
+  currentPath: string | null;
+  /** 当前选区（焦点窗格）；没有返回 null。 */
+  selection: { text: string; label: string } | null;
+  /** 打开中的标签（相对路径）。 */
+  openTabs: string[];
+  /** 当前笔记的标签。 */
+  currentTags: string[];
+}
+
+export interface ToolResult {
+  ok: boolean;
+  /** 一行摘要：UI 卡片标题下显示，也写进工具结果给模型看。 */
+  summary: string;
+  /** 详细正文（已按 maxOutputChars 截断）。 */
+  data?: string;
+  path?: string;
+  error?: string;
+}
+
+/** 编辑器操作的返回值（App 侧实现）。 */
+export interface EditorEditResult {
+  ok: boolean;
+  message: string;
+  path: string | null;
+}
+
+export interface ConfirmRequest {
+  id: string;
+  tool: string;
+  /** JSON 字符串（原样展示给用户）。 */
+  args: string;
+  /** 人类可读的一行摘要。 */
+  summary: string;
+}
+
+/** 确认结果：拒绝时可带修改意见，模型会把它当作工具结果并重试。 */
+export interface ConfirmDecision {
+  approved: boolean;
+  feedback?: string;
+}
+
+/** 工具执行器需要的宿主能力；App 组装，执行器只读调用。 */
+export interface ToolRuntime {
+  vault: string | null;
+  vaultName: string;
+  currentPath: string | null;
+  getContext: () => AgentContext;
+  isOpenPath: (path: string) => boolean;
+  openNote: (path: string) => void;
+  editorInsert: (text: string) => EditorEditResult;
+  editorReplaceSelection: (text: string) => EditorEditResult;
+  editorAppend: (path: string, text: string) => EditorEditResult;
+  confirm: (request: ConfirmRequest) => Promise<ConfirmDecision>;
+  isAllowedForSession: (tool: string) => boolean;
+  allowForSession: (tool: string) => void;
+}
+
+/** 归一化后的 agent 事件：UI 只认这一套，不认 xsAI / rig 的原始事件。 */
+export type AgentEvent =
+  | { type: "text.delta"; delta: string }
+  | { type: "text.done"; text: string }
+  | { type: "reasoning.delta"; delta: string }
+  | { type: "tool.start"; id: string; name: string }
+  | { type: "tool.args"; id: string; delta: string }
+  | { type: "tool.call"; id: string; name: string; args: string }
+  | { type: "tool.wait"; id: string }
+  | { type: "tool.confirm"; id: string; approved: boolean }
+  | { type: "tool.result"; id: string; name: string; ok: boolean; result: string }
+  | { type: "step.done" }
+  | { type: "error"; message: string }
+  | { type: "done"; text: string };

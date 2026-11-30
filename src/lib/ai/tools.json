@@ -1,0 +1,233 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "search_notes",
+      "description": "按关键词全文搜索当前仓库的笔记。query 用空格分隔多个词时要求全部命中；返回每个文件的命中数与样本行。",
+      "owner": "rust",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 12000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "搜索关键词，空格分隔多个词" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 30, "description": "最多返回多少个文件，默认 8" }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read_note",
+      "description": "读取仓库内一篇笔记的正文。大文件用 offset/limit 分页（行号从 1 开始）；输出可能被截断，需要更多内容时继续分页读取。",
+      "owner": "rust",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 24000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "仓库相对路径，使用 / 分隔" },
+          "offset": { "type": "integer", "minimum": 1, "description": "起始行号（1 基），默认 1" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 800, "description": "最多读取多少行，默认 400" }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_notes",
+      "description": "列出仓库内的文件路径，可按目录前缀过滤。只返回文件，不返回目录。",
+      "owner": "rust",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 12000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "folder": { "type": "string", "description": "只看这个目录下的文件（仓库相对路径，可省略）" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 300, "description": "最多列出多少个文件，默认 100" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_current_context",
+      "description": "读取编辑器当前上下文：当前笔记路径、打开中的标签、当前笔记标签、当前选中的文本。涉及“这篇/这里/选中的内容”时先调用它。",
+      "owner": "ts",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 12000,
+      "timeoutMs": 10000,
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "open_note",
+      "description": "在编辑器里打开一篇笔记（只切换视图，不修改内容）。",
+      "owner": "ts",
+      "sideEffect": "navigate",
+      "confirm": "never",
+      "maxOutputChars": 2000,
+      "timeoutMs": 10000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "仓库相对路径，使用 / 分隔" }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "insert_at_cursor",
+      "description": "把文本插入当前聚焦编辑器的光标处（有选区时替换选区）。只影响当前打开的笔记。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 2000,
+      "timeoutMs": 15000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "要插入的文本" }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "replace_selection",
+      "description": "用文本替换当前编辑器里选中的内容。当前没有选区时调用会失败。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 2000,
+      "timeoutMs": 15000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "替换后的文本" }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "append_to_note",
+      "description": "在一篇笔记末尾追加文本。笔记当前在编辑器打开时走编辑器（可撤销），否则直接写盘；默认用空行分隔。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 2000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "仓库相对路径，使用 / 分隔" },
+          "text": { "type": "string", "description": "要追加的文本" },
+          "blankLine": { "type": "boolean", "description": "是否用空行与原有内容分隔，默认 true" }
+        },
+        "required": ["path", "text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "create_note",
+      "description": "在仓库内新建一篇 Markdown 笔记并写入初始内容。路径必须以 .md 结尾；重名时应用会自动改名并返回实际路径。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 2000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "新笔记的仓库相对路径，以 .md 结尾" },
+          "content": { "type": "string", "description": "初始正文，可省略" }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "run_command",
+      "description": "在仓库根目录执行一条非交互式 bash 命令（git status、ls、grep、构建等）。会先让用户确认；不要运行 vim/top 这类交互命令，也不要用它读笔记正文（用 read_note）。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 20000,
+      "timeoutMs": 90000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": { "type": "string", "description": "要执行的完整 bash 命令" },
+          "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 120000, "description": "超时毫秒，默认 60000" }
+        },
+        "required": ["command"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "web_search",
+      "description": "联网搜索（Bing），用于需要最新或仓库外信息的问题。返回标题、链接与摘要；回答时请保留来源链接。",
+      "owner": "ts",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 12000,
+      "timeoutMs": 30000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "搜索关键词" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 10, "description": "返回多少条结果，默认 5" }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_note_images",
+      "description": "列出笔记正文里引用的本地图片（Markdown/HTML/wiki 三种写法），返回仓库相对路径。远程图片与仓库外绝对路径会跳过。",
+      "owner": "ts",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 12000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "笔记的仓库相对路径" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "最多列出多少张图片，默认 10" }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "recognize_image",
+      "description": "用视觉模型识别仓库内一张图片的文字/内容。先用 list_note_images 拿到路径；question 可指定要重点看什么（例如“表格里有哪些字段”）。",
+      "owner": "ts",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 20000,
+      "timeoutMs": 120000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "图片的仓库相对路径" },
+          "question": { "type": "string", "description": "可选：希望视觉模型重点回答的问题" }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

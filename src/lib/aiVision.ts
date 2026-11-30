@@ -141,16 +141,22 @@ export async function aiTestConnection(cfg: AiVisionConfig): Promise<string> {
  * 系统提示词就以 system 消息发送（可规定输出格式），用户消息只剩一句中性的
  * 任务描述；没填维持内置默认提示词。
  */
-export async function aiRecognizeImage(base64: string, mime = "image/png"): Promise<string> {
+export async function aiRecognizeImage(base64: string, mime = "image/png", question?: string): Promise<string> {
   const cfg = aiConfig();
   if (!aiConfigured()) {
     throw new Error("先在 设置 → AI 配置模型供应商（Base URL / API Key / 模型名）");
   }
   const systemPrompt = getSettings().aiVisionSystemPrompt.trim();
+  const ask = question?.trim();
   const userContent: Array<Record<string, unknown>> = [
     {
       type: "text",
-      text: systemPrompt === "" ? AI_VISION_PROMPT : "请按系统提示处理这张图片。",
+      text:
+        ask && ask !== ""
+          ? ask
+          : systemPrompt === ""
+            ? AI_VISION_PROMPT
+            : "请按系统提示处理这张图片。",
     },
     { type: "image_url", image_url: { url: `data:${mime};base64,${base64}` } },
   ];
