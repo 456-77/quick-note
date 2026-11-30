@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import type { EntryMeta } from "../lib/api";
 import { fileKindOf } from "../lib/fileTypes";
 import { compareFileNames } from "../lib/fileNameSort";
@@ -601,6 +602,7 @@ export default function FileTree({
   onReveal,
   onMoveEntry,
   onCopyEntry,
+  onBlankContext,
   reveal,
 }: {
   entries: EntryMeta[];
@@ -634,6 +636,9 @@ export default function FileTree({
   /** 树内拖拽：普通拖 = 移动（剪切），Ctrl+拖 = 复制。 */
   onMoveEntry: (path: string, destDir: string) => void;
   onCopyEntry: (path: string, destDir: string) => void;
+  /** 面板空白处右键（0.39.38 用户需求「右键工作区页面时…比如清空工作区」）：
+      只对「工作文件」视图生效——条目自身有右键菜单，空白处的菜单由 App 出。 */
+  onBlankContext?: (event: ReactMouseEvent) => void;
   /** 「定位当前文件」请求（0.34.6）：App 的按钮发起，见 TreeReveal。 */
   reveal?: TreeReveal | null;
 }) {
@@ -700,7 +705,15 @@ export default function FileTree({
 
   if (view === "working") {
     return (
-      <div className="tree is-filtered">
+      <div
+        className="tree is-filtered"
+        onContextMenu={(event) => {
+          // 0.39.38：条目自己带右键菜单（冒泡上来直接放过），空白/空态区域
+          // 交给 App 的工作区菜单（清空工作文件）
+          if ((event.target as HTMLElement).closest(".tree-item")) return;
+          onBlankContext?.(event);
+        }}
+      >
         {(!flatNotes || flatNotes.length === 0) && (
           <div className="tree-empty">
             工作文件还是空的。在文件或标签头上右键「添加到工作文件」。

@@ -17,6 +17,7 @@ import { livePreviewContext } from "./paths.ts";
 import { getSettings } from "./settings.ts";
 import { buildDdlTipDom, revealDdlLine, type DdlTipOptions, type TipLang } from "./ddlTip.ts";
 import { baseTableName, tableWordInText, type DdlEntry } from "./ddl.ts";
+import { noteTags } from "./tags.ts";
 
 /** 表名词法字符：字母数字下划线 $ # 与库名前缀的点。 */
 function isWordChar(ch: string | undefined): boolean {
@@ -45,8 +46,24 @@ function javaEntriesFor(classes: Map<string, DdlEntry[]> | undefined, raw: strin
 // 弹窗里的「编辑」要写回库笔记——落盘通道（读笔记→同名表替换→写回→重载库）
 // 都在 App 侧，这里挂一个模块级钩子：App 挂载时 setDdlSaver 注入，两处 build
 // DdlTipDom 的调用点据此决定要不要渲染编辑钮。卸载时置回 null。
+//
+// 0.39.38 签名扩展（用户反馈「这个 ddl 弹窗要支持编辑标签」「默认显示当前文件
+// 标签对应下的 ddl」）：
+// - lang：弹窗语言（sql/java）——标签行前缀与既有的定位函数都是分语言的；
+// - occurrence：弹窗下拉选中的是**第几份**同名条目（文档序，与 ddl.ts 的
+//   locateDdlEntry/occurrence 同口径）。此前保存不带 occurrence，多份同名时
+//   永远改到最后一份（切到「海亮」版编辑会改掉「中粮」版）；
+// - tags：null = 标签没改（保留原标签，元数据块不动）；数组 = 用户编辑后的
+//   完整标签集（set 语义，允许删除）。
 
-export type DdlSaver = (table: string, ddl: string, project: string) => Promise<string>;
+export type DdlSaver = (
+  lang: TipLang,
+  table: string,
+  ddl: string,
+  project: string,
+  occurrence: number,
+  tags: string[] | null,
+) => Promise<string>;
 
 let ddlSaver: DdlSaver | null = null;
 
@@ -81,7 +98,8 @@ function tipOptions(lang: TipLang, defaultProject?: string): DdlTipOptions | und
   return {
     lang,
     defaultProject,
-    onSave: (table, ddl, project) => saver(table, ddl, project),
+    onSave: (table, ddl, project, occurrence, tags) =>
+      saver(lang, table, ddl, project, occurrence, tags),
   };
 }
 
@@ -91,11 +109,16 @@ function tipOptions(lang: TipLang, defaultProject?: string): DdlTipOptions | und
  * 0.39 起条目可挂多个标签，任一击中即算）。没有标签 / 对不上 → undefined
  * （退回第一条）。0.39.29 项目段落退役后条目的 project 全是未分组（""），
  * 这里返回**命中的标签本身**，ddlTip 按 tags.includes 对上默认条目。
+ *
+ * 0.39.38 用户反馈「ddl 默认显示当前文件标签中对应下的 ddl」（当前文件有
+ * `#中粮` 却默认落在别的条目）：此前标签从 `ctx.noteTags` 取——那是全仓库
+ * 标签索引，只在左侧「标签」视图/drawer 打开时才扫描，平时是空 Map，默认
+ * 选中等于永远不生效。改为**直接解析当前文档**（所见即所得）：编辑器里的
+ * 标签行就是判定依据，与索引是否扫过、扫描是否滞后无关。
  */
 function defaultProjectFor(view: EditorView, entries: DdlEntry[]): string | undefined {
   if (entries.length <= 1) return undefined;
-  const ctx = view.state.facet(livePreviewContext);
-  const tags = (ctx.noteTags?.get(ctx.notePath ?? "") ?? []).map((t) => t.toLowerCase());
+  const tags = noteTags(view.state.doc.toString()).map((t) => t.toLowerCase());
   if (tags.length === 0) return undefined;
   for (const entry of entries) {
     const tag = entry.tags.find((t) => tags.includes(t.toLowerCase()));

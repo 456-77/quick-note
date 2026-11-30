@@ -98,7 +98,7 @@ import { applyTheme, resolveTheme, watchSystemTheme } from "./lib/theme";
 import { applyBackground } from "./lib/background";
 import { clampRotateMinutes, nextRandom, nextSequential } from "./lib/bgRotate";
 import { deleteProgress, loadProgress, saveProgress } from "./lib/readProgress";
-import { collectLibraryTags, ddlNoteIntro, extractTableNames, locateDdlEntry, mergeDdlIntoNote, mergeProjectTagAt, migrateDdlSectionsToTags, nowStamp, parseDdlTables, removeDdlEntry, setDdlEntryTags, stripFenceLines, untaggedDdlAnchors } from "./lib/ddl";
+import { applyStatementTags, collectLibraryTags, ddlNoteIntro, extractTableNames, locateDdlEntry, mergeDdlIntoNote, mergeProjectTagAt, migrateDdlSectionsToTags, nowStamp, parseDdlTables, removeDdlEntry, setDdlEntryTags, stripFenceLines, untaggedDdlAnchors } from "./lib/ddl";
 import {
   extractClassNames,
   javaNoteIntro,
@@ -917,6 +917,18 @@ export default function App() {
   const [headingMenu, setHeadingMenu] = useState<{ x: number; y: number; text: string } | null>(
     null,
   );
+  /** 工作区右键菜单（0.39.38 用户需求「右键工作区页面时，可以出现一些功能，比如
+      清空工作区」）。两个入口：编辑器正文空白/非标题行（此前落 WebView2 原生菜单
+      ——返回/刷新/打印，与应用无关）、左栏「工作文件」面板空白处。scope 决定菜单
+      项；pos=编辑区右键处的文档坐标（粘贴插入点）。 */
+  const [workspaceMenu, setWorkspaceMenu] = useState<{
+    x: number;
+    y: number;
+    scope: "editor" | "working";
+    pos?: number;
+  } | null>(null);
+  /** 工作区菜单对应的编辑器视图（右键时锁定，粘贴/全选按它执行）。 */
+  const workspaceViewRef = useRef<EditorView | null>(null);
   /** 固定的标签页路径（本机 localStorage 按仓库分桶）。固定 = 置顶显示、不可误关。 */
   const [pinnedTabs, setPinnedTabs] = useState<string[]>([]);
 
@@ -3721,12 +3733,64 @@ export default function App() {
     [saveDdlStatements, saveJavaStatements],
   );
 
+  /**
+   * 悬浮卡编辑弹窗的精确落盘（0.39.38 用户反馈「这个 ddl 弹窗要支持编辑标签」
+   * +「默认显示当前文件标签对应下的 ddl」的多份场景）。与收录的 merge 通道分开：
+   * merge 是「找不到就追加」，这里是**在既有条目上做手术**——按 occurrence
+   * （弹窗下拉选中的第几份，文档序）精确定位后替换语句；定位不到直接报错，
+   * 不会误改别的同名条目。标签按 set 语义整组覆盖（允许删除）；tags=null
+   * 表示用户没动标签，元数据块（@tags/@time）原样保留。
+   */
+  const saveLibraryEntryEdit = useCallback(
+    async (
+      lang: "sql" | "java",
+      name: string,
+      ddl: string,
+      project: string,
+      occurrence: number,
+      tags: string[] | null,
+    ) => {
+      const dir = vaultRef.current;
+      if (!dir) throw new Error("打开仓库后才能保存");
+      const path =
+        lang === "java"
+          ? getSettings().javaEntityFilePath.trim()
+          : getSettings().ddlFilePath.trim() || "数据库表DDL.md";
+      if (!path) throw new Error("实体库路径为空（设置 → 编辑 可配置）");
+      const existing = await readNoteOptional(dir, path);
+      if (!existing) throw new Error(`库笔记不存在：${path}`);
+      const hit =
+        lang === "java"
+          ? locateClassEntry(existing.content, name, project, occurrence)
+          : locateDdlEntry(existing.content, name, project, occurrence);
+      if (!hit) {
+        throw new Error(
+          `没有在库里定位到这条${lang === "java" ? "类" : "语句"}（可能已被手动改动，重新打开悬浮卡再试）`,
+        );
+      }
+      let next = existing.content.slice(0, hit.from) + ddl + existing.content.slice(hit.to);
+      if (tags) next = applyStatementTags(next, hit.from, project, tags, lang, "set");
+      if (next === existing.content) return `没有变化：${name}`;
+      await writeNote(dir, path, next, existing.hasBom);
+      // 同 saveDdlStatements：防库笔记的自动保存把旧缓冲写回冲掉刚落的内容
+      syncLibraryNoteBuffers(path, existing.content, next);
+      await loadDdlLibrary(dir);
+      void refresh(dir);
+      const tagText = tags ? `（标签：${tags.join(" · ") || "无"}）` : "";
+      return `已保存 ${name}${tagText}`;
+    },
+    [loadDdlLibrary, refresh, syncLibraryNoteBuffers],
+  );
+
   // 悬浮卡的「编辑」走模块级钩子注入（ddlHover.ts 的 saver；卸载时清除）
   useEffect(() => {
-    // 悬浮卡「编辑」是对既有条目的修改，语义固定为替换（不受收录默认动作影响）
-    setDdlSaver((_table, ddl, project) => saveLibraryStatements(ddl, project, [], "replace"));
+    // 悬浮卡编辑是对既有条目的修改：按当前条目的 occurrence 精确替换
+    // （0.39.38 起带语言/序号/标签；此前多份同名永远改到最后一份、标签改不了）
+    setDdlSaver((lang, table, ddl, project, occurrence, tags) =>
+      saveLibraryEntryEdit(lang, table, ddl, project, occurrence, tags),
+    );
     return () => setDdlSaver(null);
-  }, [saveLibraryStatements]);
+  }, [saveLibraryEntryEdit]);
 
   /** 两种库的笔记路径（面板定位/删除/打开共用；实体库留空报配置错误）。 */
   const libraryPathOf = useCallback((kind: LibraryKind): string => {
@@ -8444,16 +8508,32 @@ export default function App() {
       }
 
       const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-      if (pos === null) return;
-      const line = view.state.doc.lineAt(pos);
-      const match = /^(#{1,6})\s+(.+?)\s*$/.exec(line.text);
-      if (!match) return;
-      // 围栏代码块里的 # 行（MySQL 注释等）不是标题
-      const docLines = view.state.sliceDoc().split("\n");
-      if (isInsideFence(docLines, line.number - 1)) return;
+      if (pos !== null) {
+        const line = view.state.doc.lineAt(pos);
+        const match = /^(#{1,6})\s+(.+?)\s*$/.exec(line.text);
+        // 围栏代码块里的 # 行（MySQL 注释等）不是标题
+        const docLines = view.state.sliceDoc().split("\n");
+        if (match && !isInsideFence(docLines, line.number - 1)) {
+          event.preventDefault();
+          setAiSelMenu(null);
+          setHeadingMenu({ x: event.clientX, y: event.clientY, text: match[2] });
+          return;
+        }
+      }
+      // 0.39.38 用户需求「右键工作区页面时，可以出现一些功能，比如清空工作区」：
+      // 无选区、非标题行的右键此前落 WebView2 原生菜单（返回/刷新/另存为/打印，
+      // 全部与应用无关）。接管成应用自己的工作区菜单（粘贴/全选 + 关闭当前标签/
+      // 清空工作区）；粘贴走菜单项（纯文本）补偿原生菜单里失去的入口
       event.preventDefault();
+      setHeadingMenu(null);
       setAiSelMenu(null);
-      setHeadingMenu({ x: event.clientX, y: event.clientY, text: match[2] });
+      workspaceViewRef.current = view;
+      setWorkspaceMenu({
+        x: event.clientX,
+        y: event.clientY,
+        scope: "editor",
+        pos: pos ?? undefined,
+      });
     };
     document.addEventListener("contextmenu", onContext);
     return () => document.removeEventListener("contextmenu", onContext);
@@ -8603,6 +8683,10 @@ export default function App() {
         setAiSelMenu(null);
         return;
       }
+      if (workspaceMenu) {
+        setWorkspaceMenu(null);
+        return;
+      }
       // 语句库整页：先让面板消费 Esc（关详情抽屉/菜单/批量态），不消费才回编辑器
       // （0.39 面板整体改成 Inbox 形态后，抽屉与弹层自己的 Esc 优先级更高）
       if (libraryPageOpen) {
@@ -8635,7 +8719,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [renaming, creating, menu, vaultMenu, tabMenu, headingMenu, aiSelMenu, libraryPageOpen, captureManagerOpen, addWordDialog, ddlDialogOpen, rightTabPaths, cancelRename, cancelCreate, closeRightPane]);
+  }, [renaming, creating, menu, vaultMenu, tabMenu, headingMenu, aiSelMenu, workspaceMenu, libraryPageOpen, captureManagerOpen, addWordDialog, ddlDialogOpen, rightTabPaths, cancelRename, cancelCreate, closeRightPane]);
 
   /** 命令面板的动作清单在 verifyRoundTrip 之后定义（动作里引用了它）。 */
 
@@ -8786,6 +8870,12 @@ export default function App() {
       onReveal={(p) => void revealInExplorer(p)}
       onMoveEntry={(p, dest) => void moveTreeEntry(p, dest)}
       onCopyEntry={(p, dest) => void copyTreeTo(p, dest)}
+      onBlankContext={(event) => {
+        // 0.39.38 用户需求「右键工作区页面时，可以出现一些功能，比如清空
+        // 工作区」：工作文件面板空白处 → 清空工作文件菜单
+        event.preventDefault();
+        setWorkspaceMenu({ x: event.clientX, y: event.clientY, scope: "working" });
+      }}
     />
   );
   const tagDashboardEl = (
@@ -8926,6 +9016,8 @@ export default function App() {
     vaultMenu !== null ||
     menu !== null ||
     headingMenu !== null ||
+    aiSelMenu !== null ||
+    workspaceMenu !== null ||
     conflict !== null;
 
   return (
@@ -10209,6 +10301,48 @@ export default function App() {
                 >
                   {workingFiles.includes(tabMenu.path) ? "从工作文件移除" : "添加到工作文件"}
                 </button>
+                {/* 0.39.38 用户反馈「右键标签头时，添加选项：复制文件，复制文件绝对，
+                    相对地址，在资源管理器中打开」——与文件树右键菜单同口径 */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const name = tabMenu.path.slice(tabMenu.path.lastIndexOf("/") + 1);
+                    void navigator.clipboard.writeText(name).then(
+                      () => setStatus(`已复制文件名：${name}`),
+                      () => setError("复制失败：剪贴板不可用"),
+                    );
+                    setTabMenu(null);
+                  }}
+                >
+                  复制文件名
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyEntryPaths(tabMenu.path, "absolute");
+                    setTabMenu(null);
+                  }}
+                >
+                  复制绝对路径
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyEntryPaths(tabMenu.path, "relative");
+                    setTabMenu(null);
+                  }}
+                >
+                  复制相对路径
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void revealInExplorer(tabMenu.path);
+                    setTabMenu(null);
+                  }}
+                >
+                  在资源管理器中显示
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -10340,6 +10474,119 @@ export default function App() {
             >
               复制选中内容
             </button>
+          </div>
+        </>
+      )}
+
+      {/* 0.39.38 用户需求「右键工作区页面时，可以出现一些功能，比如清空工作区」
+          （工作文件面板同款）：编辑器空白右键的菜单——粘贴/全选补偿被接管掉的
+          原生菜单，管理项收在下方；工作文件面板只出「清空工作文件」 */}
+      {workspaceMenu && (
+        <>
+          <div
+            className="menu-backdrop"
+            onClick={() => setWorkspaceMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setWorkspaceMenu(null);
+            }}
+          />
+          <div
+            className="context-menu"
+            ref={menuRefClampedToViewport(workspaceMenu.x, workspaceMenu.y)}
+            style={{ left: workspaceMenu.x, top: workspaceMenu.y }}
+          >
+            {workspaceMenu.scope === "editor" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const menu = workspaceMenu;
+                    setWorkspaceMenu(null);
+                    const view = workspaceViewRef.current;
+                    if (!view) return;
+                    void navigator.clipboard.readText().then(
+                      (text) => {
+                        if (!text) return;
+                        const at = Math.max(
+                          0,
+                          Math.min(
+                            menu.pos ?? view.state.selection.main.head,
+                            view.state.doc.length,
+                          ),
+                        );
+                        view.dispatch({
+                          changes: { from: at, insert: text },
+                          selection: { anchor: at + text.length },
+                          userEvent: "input.paste",
+                        });
+                        view.focus();
+                      },
+                      () => setError("粘贴失败：剪贴板不可用"),
+                    );
+                  }}
+                >
+                  粘贴
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenu(null);
+                    const view = workspaceViewRef.current;
+                    if (!view) return;
+                    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+                    view.focus();
+                  }}
+                >
+                  全选
+                </button>
+                <div className="context-menu-sep" />
+                <button
+                  type="button"
+                  disabled={!current}
+                  onClick={() => {
+                    const view = workspaceViewRef.current;
+                    const path =
+                      view && view === splitViewRef.current
+                        ? splitActiveRef.current
+                        : activeTabRef.current;
+                    setWorkspaceMenu(null);
+                    if (path) void closeTab(path);
+                  }}
+                >
+                  关闭当前标签
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={openTabs.length === 0 && previewTabs.length === 0 && previewTabsSplit.length === 0}
+                  onClick={() => {
+                    setWorkspaceMenu(null);
+                    const paths = openTabsRef.current.map((tab) => tab.path);
+                    // 预览标签先清（它们没有关闭前保存的语义），再批量关 md 标签
+                    setPreviewTabs([]);
+                    setPreviewTabsSplit([]);
+                    setActivePreview(null);
+                    setActivePreviewSplit(null);
+                    if (paths.length > 0) void closeTabsBatch(paths);
+                  }}
+                >
+                  清空工作区
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={workingFiles.length === 0}
+                onClick={() => {
+                  setWorkspaceMenu(null);
+                  persistWorkingFiles([]);
+                  setStatus("工作文件已清空");
+                }}
+              >
+                清空工作文件（{workingFiles.length}）
+              </button>
+            )}
           </div>
         </>
       )}

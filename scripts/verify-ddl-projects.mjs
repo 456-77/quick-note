@@ -975,3 +975,77 @@ console.log("同名 occurrence 定位断言全部通过");
 }
 
 console.log("@ExtendPOJO 追加断言全部通过");
+
+// ---------------- 0.39.38 解析层记录 occurrence（悬浮卡保存按选中条目精确落盘） ----------------
+{
+  const text = [
+    "# 库",
+    "",
+    "```sql",
+    "-- @tags: 海亮",
+    "CREATE TABLE twin (a int);",
+    "",
+    "-- @tags: 中粮",
+    "CREATE TABLE twin (b int);",
+    "",
+    "-- @tags: 海亮",
+    "CREATE TABLE twin (c int);",
+    "```",
+    "",
+  ].join("\n");
+  const entries = parseDdlTables(text).get("twin") ?? [];
+  assert(entries.length === 3, "occurrence 基线：三条同名都在", String(entries.length));
+  assert(
+    entries.map((entry) => entry.occurrence).join(",") === "0,1,2",
+    "未分组段 occurrence = 文档序（内容不同的多份全保留）",
+    entries.map((entry) => entry.occurrence).join(","),
+  );
+
+  // 跨项目段落：per-project 计数（与 locateDdlEntry 的 occurrence 同口径）
+  const cross = [
+    "## 海亮",
+    "",
+    "```sql",
+    "CREATE TABLE c1 (a int);",
+    "CREATE TABLE c1 (b int);",
+    "```",
+    "",
+    "## 中粮",
+    "",
+    "```sql",
+    "CREATE TABLE c1 (c int);",
+    "```",
+    "",
+  ].join("\n");
+  const crossEntries = parseDdlTables(cross).get("c1") ?? [];
+  assert(crossEntries.length === 3, "跨项目三条同名都在");
+  assert(
+    crossEntries.map((entry) => entry.occurrence).join(",") === "0,1,0",
+    "per-project occurrence（海亮 0/1，中粮 0）",
+    crossEntries.map((entry) => entry.occurrence).join(","),
+  );
+  const hit = locateDdlEntry(cross, "c1", "中粮", crossEntries[2].occurrence ?? 0);
+  assert(
+    !!hit && cross.slice(hit.from, hit.to).includes("(c int)"),
+    "occurrence 驱动 locate 精确命中中粮那份",
+    hit ? cross.slice(hit.from, hit.to) : "null",
+  );
+
+  // Java 同构
+  const java = [
+    "// @tags: 海亮",
+    "public class Dup { int a; }",
+    "",
+    "// @tags: 海亮",
+    "public class Dup { int b; }",
+    "",
+  ].join("\n");
+  const jEntries = parseClassLibrary(java).get("Dup") ?? [];
+  assert(
+    jEntries.length === 2 && jEntries[0].occurrence === 0 && jEntries[1].occurrence === 1,
+    "Java per-project occurrence",
+    jEntries.map((entry) => entry.occurrence).join(","),
+  );
+}
+
+console.log("occurrence 解析字段断言全部通过");

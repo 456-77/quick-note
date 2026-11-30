@@ -95,6 +95,13 @@ export interface DdlEntry {
   /** 收录时间（`@time` 行，"YYYY-MM-DD HH:mm"；老语句没有=undefined）。 */
   time?: string;
   ddl: string;
+  /**
+   * 同名条目在**所在项目段落内**的文档序（0 基；0.39.38）。悬浮卡编辑保存时
+   * 用它精确回到「用户正在看的那一份」——同项目同名多份时缺省的「最后一次
+   * 出现」会把切到海亮版的编辑保存到中粮版上（用户实锤）。计数与 locateDdlEntry
+   * 的 occurrence 同口径（per project），内容完全相同的去重条目也占序号。
+   */
+  occurrence?: number;
 }
 
 /** 表名（小写）→ 该表在各项目里的语句（出现顺序）。 */
@@ -554,6 +561,10 @@ export function endOfStatement(text: string): number {
 export function parseDdlTables(text: string): DdlLibrary {
   const out: DdlLibrary = new Map();
   const sections = ddlSections(text);
+  // 0.39.38：per (项目, 表名) 的出现计数——悬浮卡保存要把编辑精确写回下拉选中
+  // 的那一份（同项目同名多份时 locateDdlEntry 的 occurrence 就是这个口径）。
+  // 内容完全相同被去重的条目也占序号（它在文档里仍占一个位置）
+  const seenOccurrence = new Map<string, number>();
   CREATE_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = CREATE_RE.exec(text)) !== null) {
@@ -565,6 +576,9 @@ export function parseDdlTables(text: string): DdlLibrary {
     if (table && ddl) {
       const key = table;
       const project = sectionProjectAt(sections, match.index);
+      const occKey = `${project}\u0000${key}`;
+      const occurrence = seenOccurrence.get(occKey) ?? 0;
+      seenOccurrence.set(occKey, occurrence + 1);
       // 0.39：显式 `@tags` 行覆盖段落名；没有该行的老笔记回落到 `## 项目`；
       // `@time` 行带出收录时间
       const meta = metaBlockAbove(text, match.index);
@@ -581,6 +595,7 @@ export function parseDdlTables(text: string): DdlLibrary {
         time: meta?.time ?? undefined,
         ddl,
         name: cleanTableName(match[1]),
+        occurrence,
       });
       out.set(key, entries);
     }

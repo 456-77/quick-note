@@ -23,6 +23,7 @@
 
 import { parseDdlTables, tableCommentOf, tokenizeSql, type DdlEntry } from "./ddl.ts";
 import { parseClassLibrary, classCommentOf, tokenizeJava } from "./javaEntity.ts";
+import { normalizeTagName } from "./tags.ts";
 
 export type TipLang = "sql" | "java";
 
@@ -30,8 +31,16 @@ export type TipLang = "sql" | "java";
 type Hit = { from: number; to: number };
 
 export interface DdlTipOptions {
-  /** 保存整段编辑后的语句（含声明）。返回成功文案；抛错显示在弹窗里。project = 当前选中的项目。 */
-  onSave?: (table: string, ddl: string, project: string) => Promise<string>;
+  /** 保存整段编辑后的语句（含声明）。返回成功文案；抛错显示在弹窗里。
+      occurrence = 下拉选中的第几份同名条目（文档序）；tags = null 表示标签没改
+      （元数据块不动），数组 = 编辑后的完整标签集（set 语义，允许删除）。 */
+  onSave?: (
+    table: string,
+    ddl: string,
+    project: string,
+    occurrence: number,
+    tags: string[] | null,
+  ) => Promise<string>;
   /** 库语言：决定标题前缀与高亮 tokenizer（sql=建表语句，java=实体类）。 */
   lang?: TipLang;
   /** 默认选中的项目（当前笔记的标签匹配出来的，见 ddlHover）；不在条目里就退回第一条。 */
@@ -154,33 +163,107 @@ export function buildDdlTipDom(
     head.append(message, saveBtn);
   }
 
-  // ---- 语句切换下拉（0.39.8 引入；0.39.16 常驻；0.39.17 改自绘下拉 + 标签文案）--
+  // ---- 标签区（0.39.8 引入下拉；0.39.16 常驻；0.39.17 自绘下拉 + 标签文案；
+  //      0.39.38 用户反馈「这个 ddl 弹窗要支持编辑标签」：可直接改写当前条目
+  //      的标签）----------------------------------------------------------------
   // 0.39.16 前是原生 <select>（原生弹层在深色主题里泛白突兀，用户反馈「下拉框
   // 风格要对齐软件」）；0.39.17 同时把文案从物理段落名改成**标签**（语句有
   // `@tags: 海亮` 却显示「未分组」与「标签取代分组」相悖）。自绘形态对齐
   // ComboInput 的 .combo-list 观感：按钮开合、点外/Esc 收起、选项点选只重铺
-  // 体部不重建弹窗。单条语句时渲染成静态标签 chip（没有可切换的东西）。
-  {
-    const labels = entries.map((entry) => entryLabel(entry));
-    const duplicated = new Set(
-      labels.filter((label, index) => labels.indexOf(label) !== index),
+  // 体部不重建弹窗。单条语句时渲染成标签 chip。
+  //
+  // 0.39.38：标签改为**弹窗内可编辑**——单条的 chip 可直接点开、多条时下拉
+  // 按钮旁多一个 ✎ 编辑钮（编辑当前选中条目）。改动先落在会话草稿（draftTags）
+  // 里，点「保存」随语句一起落盘（set 语义，允许删除标签）；直接关窗则丢弃。
+  // 只读形态（没有 saver）保持静态展示。
+  const tagArea = document.createElement("span");
+  tagArea.className = "qn-ddl-tip-tagarea";
+  const draftTags = new Map<number, string[]>();
+  const tagsOf = (index: number): string[] => draftTags.get(index) ?? entries[index].tags;
+  const tagLabel = (index: number): string => {
+    const tags = tagsOf(index);
+    return tags.length > 0 ? tags.join(" · ") : "无标签";
+  };
+  /** 选项文案：标签优先；同名多份且标签相同时补段落名；同段落里再撞名
+   * （0.39.21 同名新增允许同段多份）就补序号 #2/#3。标签可编辑——文案每次现算 */
+  const optionTextOf = (index: number): string => {
+    const labels = entries.map((_entry, i) => tagLabel(i));
+    const duplicated = new Set(labels.filter((label, i) => labels.indexOf(label) !== i));
+    const base = labels.map((label, i) =>
+      duplicated.has(label) ? `${label}（${entries[i].project || "未分组"}）` : label,
     );
-    /** 选项文案：标签优先；同名多份且标签相同时补段落名；同段落里再撞名
-     * （0.39.21 同名新增允许同段多份）就补序号 #2/#3 区分。 */
-    const optionTexts = (() => {
-      const base = entries.map((entry, index) =>
-        duplicated.has(labels[index])
-          ? `${labels[index]}（${entry.project || "未分组"}）`
-          : labels[index],
-      );
-      const seen = new Map<string, number>();
-      return base.map((text) => {
-        const count = (seen.get(text) ?? 0) + 1;
-        seen.set(text, count);
-        return count > 1 ? `${text} #${count}` : text;
-      });
-    })();
-    const optionText = (index: number) => optionTexts[index];
+    let count = 0;
+    for (let i = 0; i <= index; i += 1) if (base[i] === base[index]) count += 1;
+    return count > 1 ? `${base[index]} #${count}` : base[index];
+  };
+  /** 标签输入解析：空格/逗号/顿号/分号分隔；`#` 前缀剥掉；非法词忽略。 */
+  const parseTagInput = (raw: string): string[] => {
+    const out: string[] = [];
+    for (const word of raw.split(/[\s,，、;；]+/)) {
+      const name = normalizeTagName(word);
+      if (name && !out.some((tag) => tag.toLowerCase() === name.toLowerCase())) out.push(name);
+    }
+    return out;
+  };
+
+  let editingTags = false;
+  let closeOpenList: (() => void) | null = null;
+  let renderTagArea = () => {};
+
+  const commitTagEdit = () => {
+    if (!editingTags) return;
+    editingTags = false;
+    const editInput = tagArea.querySelector<HTMLInputElement>(".qn-ddl-tip-tagedit-input");
+    draftTags.set(current, editInput ? parseTagInput(editInput.value) : tagsOf(current));
+    renderTagArea();
+  };
+
+  const beginTagEdit = () => {
+    if (!onSave || editingTags) return;
+    closeOpenList?.();
+    // 0.39.38 批测实锤：先把弹窗脱管钉住**再**挂编辑框。Chromium 把「已聚焦
+    // 节点 reparent」当失焦（同 0.34.5 textarea 的注释）——若先聚焦、focus
+    // 监听里才脱管，reparent 会立刻触发下面 input 的 blur 提交，输入框一闪就被
+    // 重建掉（程控点击/键盘导航到 ✎ 的路径必现；真实鼠标因 mousedown 已先脱管
+    // 而侥幸不触发）
+    detachToBody();
+    editingTags = true;
+    tagArea.replaceChildren();
+    const editInput = document.createElement("input");
+    editInput.type = "text";
+    editInput.className = "qn-ddl-tip-tagedit-input";
+    editInput.spellcheck = false;
+    editInput.placeholder = "标签（空格分隔，可留空）";
+    editInput.value = tagsOf(current).join(" ");
+    // 点击/按键不外传：CM 收卡走鼠标位置判定，打字会触发文档级隐藏通道
+    editInput.addEventListener("mousedown", (event) => event.stopPropagation());
+    editInput.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitTagEdit();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        editingTags = false;
+        renderTagArea();
+      }
+    });
+    // 失焦提交（点弹窗其他位置）：与保存钮同一语义——只改草稿，不落盘
+    editInput.addEventListener("blur", () => {
+      if (editingTags) commitTagEdit();
+    });
+    // 聚焦即脱管（同搜索框）：CM tooltip 生命周期会把整张卡收走
+    editInput.addEventListener("focus", () => detachToBody());
+    tagArea.appendChild(editInput);
+    editInput.focus();
+    editInput.select();
+  };
+
+  renderTagArea = () => {
+    closeOpenList?.();
+    closeOpenList = null;
+    editingTags = false;
+    tagArea.replaceChildren();
     if (entries.length > 1) {
       const wrap = document.createElement("span");
       wrap.className = "qn-ddl-tip-project";
@@ -190,7 +273,7 @@ export function buildDdlTipDom(
       btn.title = "同名表存在多份，点击按标签选择要查看的语句";
       const btnText = document.createElement("span");
       btnText.className = "qn-ddl-tip-project-label";
-      btnText.textContent = optionText(current);
+      btnText.textContent = optionTextOf(current);
       const caret = document.createElement("span");
       caret.className = "qn-ddl-tip-project-caret";
       caret.textContent = "▾";
@@ -198,12 +281,12 @@ export function buildDdlTipDom(
       const list = document.createElement("div");
       list.className = "qn-ddl-tip-project-list";
       list.style.display = "none";
-      const items = entries.map((entry, index) => {
+      entries.forEach((entry, index) => {
         const item = document.createElement("button");
         item.type = "button";
         item.className = `qn-ddl-tip-project-item${index === current ? " is-on" : ""}`;
-        item.textContent = optionText(index);
-        item.title = `标签：${entryLabel(entry)}；所在段落：${entry.project || "未分组"}`;
+        item.textContent = optionTextOf(index);
+        item.title = `标签：${tagLabel(index)}；所在段落：${entry.project || "未分组"}`;
         // mousedown 捕获阶段不外传：CM 收卡走鼠标位置判定，点弹窗内元素必须先按住
         item.addEventListener("mousedown", (event) => event.stopPropagation());
         item.addEventListener("click", (event) => {
@@ -211,13 +294,13 @@ export function buildDdlTipDom(
           pick(index);
         });
         list.appendChild(item);
-        return item;
       });
       const close = () => {
         if (list.style.display === "none") return;
         list.style.display = "none";
         document.removeEventListener("mousedown", onOutside, true);
         document.removeEventListener("keydown", onKey, true);
+        closeOpenList = null;
       };
       const onOutside = (event: MouseEvent) => {
         if (event.target instanceof Node && wrap.contains(event.target)) return;
@@ -234,13 +317,12 @@ export function buildDdlTipDom(
         list.style.display = "";
         document.addEventListener("mousedown", onOutside, true);
         document.addEventListener("keydown", onKey, true);
+        closeOpenList = close;
       };
       const pick = (index: number) => {
         close();
         if (index === current) return;
         current = index;
-        btnText.textContent = optionText(current);
-        items.forEach((item, i) => item.classList.toggle("is-on", i === current));
         render();
       };
       // mousedown 不外传（同上：防 CM 收卡）；click 开合
@@ -251,18 +333,48 @@ export function buildDdlTipDom(
         else close();
       });
       wrap.append(btn, list);
-      // 位置=用户截图里框的空位：↑↓ 命中按钮之后、消息与保存钮之前。
-      // 只读形态（saver 未注入）没有 message/saveBtn 在 head 里——
-      // insertBefore 的参照节点必须是 head 的子节点，否则 NotFoundError
-      head.insertBefore(wrap, message.isConnected ? message : null);
+      // 编辑标签钮（0.39.38）：只编辑**当前选中条目**的标签
+      if (onSave) {
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "qn-ddl-tip-tagedit";
+        edit.textContent = "✎";
+        edit.title = "编辑当前条目的标签";
+        edit.addEventListener("mousedown", (event) => event.stopPropagation());
+        edit.addEventListener("click", (event) => {
+          event.stopPropagation();
+          beginTagEdit();
+        });
+        wrap.appendChild(edit);
+      }
+      tagArea.appendChild(wrap);
     } else {
-      const chip = document.createElement("span");
-      chip.className = "qn-ddl-tip-tagchip";
-      chip.textContent = labels[current];
-      chip.title = `标签：${entryLabel(entries[current])}；所在段落：${entries[current].project || "未分组"}`;
-      head.insertBefore(chip, message.isConnected ? message : null);
+      if (onSave) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "qn-ddl-tip-tagchip is-editable";
+        chip.textContent = tagLabel(current);
+        chip.title = "点击编辑标签";
+        chip.addEventListener("mousedown", (event) => event.stopPropagation());
+        chip.addEventListener("click", (event) => {
+          event.stopPropagation();
+          beginTagEdit();
+        });
+        tagArea.appendChild(chip);
+      } else {
+        const chip = document.createElement("span");
+        chip.className = "qn-ddl-tip-tagchip";
+        chip.textContent = tagLabel(current);
+        chip.title = `标签：${tagLabel(current)}；所在段落：${entries[current].project || "未分组"}`;
+        tagArea.appendChild(chip);
+      }
     }
-  }
+  };
+  renderTagArea();
+  // 位置=用户截图里框的空位：↑↓ 命中按钮之后、消息与保存钮之前。
+  // 只读形态（saver 未注入）没有 message/saveBtn 在 head 里——
+  // insertBefore 的参照节点必须是 head 的子节点，否则 NotFoundError
+  head.insertBefore(tagArea, message.isConnected ? message : null);
 
   // ---- 体部 -----------------------------------------------------------------
   const body = document.createElement("div");
@@ -376,6 +488,8 @@ export function buildDdlTipDom(
     input.setSelectionRange(0, 0);
     computeHits();
     refreshHl();
+    // 0.39.38：标签区随当前条目/草稿一起重铺（下拉文案、chip 文案）
+    renderTagArea();
     syncComment();
     syncHitInfo();
   };
@@ -518,10 +632,21 @@ export function buildDdlTipDom(
     saveBtn!.disabled = true;
     saveBtn!.textContent = "保存中…";
     try {
-      const ok = await onSave(table, statement, entries[current].project);
+      // 0.39.38：保存按**当前下拉条目**的 occurrence 精确落盘（同名多份时此前
+      // 永远改到最后一份）；标签只在用户动过时提交（null=元数据块原样保留）。
+      // occurrence 来自解析层（per 项目段落内的同名序号），与 locateDdlEntry 同口径
+      const tagsArg = draftTags.has(current) ? [...tagsOf(current)] : null;
+      const occurrence = entries[current].occurrence ?? current;
+      const ok = await onSave(table, statement, entries[current].project, occurrence, tagsArg);
       message.className = "qn-ddl-tip-message";
       message.textContent = ok;
-      entries[current] = { project: entries[current].project, tags: entries[current].tags, time: entries[current].time, ddl: statement };
+      entries[current] = {
+        project: entries[current].project,
+        tags: tagsArg ?? entries[current].tags,
+        time: entries[current].time,
+        ddl: statement,
+        occurrence: entries[current].occurrence,
+      };
       render();
     } catch (e) {
       message.className = "qn-ddl-tip-message is-error";

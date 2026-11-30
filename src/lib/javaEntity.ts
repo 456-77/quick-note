@@ -65,6 +65,8 @@ export function parseClassLibrary(text: string): ClassLibrary {
   const sections = ddlSections(text);
   /** 文档序记录：@ExtendPOJO 子类要挂到它前面出现的父类条目上。 */
   const records: Array<{ name: string; project: string; entry: DdlEntry }> = [];
+  /** 0.39.38：per (项目, 类名) 出现计数（与 locateClassEntry 的 occurrence 同口径）。 */
+  const seenOccurrence = new Map<string, number>();
   CLASS_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = CLASS_RE.exec(text)) !== null) {
@@ -80,6 +82,9 @@ export function parseClassLibrary(text: string): ClassLibrary {
     if (name && code) {
       const key = name;
       const project = sectionProjectAt(sections, lineStart);
+      const occKey = `${project}\u0000${key}`;
+      const occurrence = seenOccurrence.get(occKey) ?? 0;
+      seenOccurrence.set(occKey, occurrence + 1);
       // 0.39 多标签 + 收录时间：类声明上方的 `// @tags:` / `// @time:` 元数据块
       // （0.39.19 起注解收进源码，元数据块在注解块之上）
       const meta = metaBlockAbove(text, lineStart);
@@ -89,7 +94,7 @@ export function parseClassLibrary(text: string): ClassLibrary {
       const entries = (out.get(key) ?? []).filter(
         (entry) => entry.project !== project || entry.ddl !== code,
       );
-      const entry: DdlEntry = { project, tags, time: meta?.time ?? undefined, ddl: code };
+      const entry: DdlEntry = { project, tags, time: meta?.time ?? undefined, ddl: code, occurrence };
       entries.push(entry);
       out.set(key, entries);
       records.push({ name, project, entry });
