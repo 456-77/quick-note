@@ -1152,6 +1152,37 @@ console.log("\n场景 K：裸围栏代码块头部条 + 块级换行覆盖 + 块
       ),
       "编辑态不再有替换式头部（不会一进块功能钮就消失）",
     );
+
+    // 0.39.40 用户反馈「点击代码块中内容，或者编辑代码块内容时，点击取消自动
+    // 换行，代码块内内容也需要取消自动换行」：编辑态关掉换行同样生效——行装饰、
+    // 行尾占位、底部滑杆都在，开围栏源码保持可见（滑杆挂行尾、不替换）。
+    const activeOff = activeState.update({
+      effects: setCodeBlockWrap.of({ pos: openAt, wrap: false }),
+    }).state;
+    const offItems = collectDoc(activeOff);
+    const editOffLines = offItems.filter((d) => d.kind === "line" && d.cls?.includes("cm-lp-codewrap-off"));
+    check(editOffLines.length === 4, "编辑态关换行：整块 4 行都挂 codewrap-off", JSON.stringify(editOffLines.map((d) => d.from)));
+    check(
+      editOffLines.every((d) => d.attrs?.["data-codewrap"] === String(openAt)),
+      "编辑态 codewrap-off 行也带 data-codewrap",
+    );
+    check(
+      offItems.filter((d) => d.widgetName === "CodeScrollPadWidget").length === 2,
+      "编辑态每个代码行尾仍有超宽占位",
+    );
+    const editBar = offItems.find(
+      (d) => d.widgetName === "CodeScrollBarWidget" && d.widget?.blockPos === openAt,
+    );
+    check(!!editBar, "编辑态底部滑杆仍在（挂在收尾围栏行尾）", JSON.stringify(offItems.filter((d) => d.widgetName)));
+    check(editBar?.widget?.inline === true && editBar?.to === closeAt + 3, "编辑态滑杆是行内模式、位置在收尾围栏之后");
+    check(
+      !offItems.some((d) => d.kind === "hide" && d.from === closeAt),
+      "编辑态收尾围栏源码不被隐藏（滑杆不替换它）",
+    );
+    check(
+      !offItems.some((d) => d.kind === "line" && d.cls?.includes("cm-lp-scrollrow")),
+      "编辑态收尾行不加 scrollrow（line-height:0 会压掉源码）",
+    );
   }
 }
 

@@ -990,15 +990,23 @@ export function tableCommentOf(ddl: string): string | null {
 /** 文本里第一个已收录的表名：单元格内容可能是「ids_task、ids_task_itf」这类
  * 复合文本，逐词试库；找不到返回 null。 */
 export function tableWordInText(text: string, tables: DdlLibrary): string | null {
-  for (const token of text.toLowerCase().split(/[^a-z0-9_$.]+/)) {
+  for (const rawToken of text.toLowerCase().split(/[^a-z0-9_$.]+/)) {
+    // 0.39.40 用户反馈「表名或者实体名后面紧跟一个 . 无法出现 ddl 弹窗」：
+    // 分割保留点（schema.表名 前缀），句尾点会留在 token 尾部（`tbl.`）——
+    // 整串和最后一段都查不到，剥掉尾点再查。
+    const token = rawToken.replace(/\.+$/, "");
     if (!token) continue;
     if (tables.has(token)) return token;
     // 0.39.16：文本里是 `schema.表名`、库里键是裸表名（或反过来）——按最后
     // 一段再查一次；返回库键（弹窗标题与保存目标都按它）
-    const dot = token.lastIndexOf(".");
-    if (dot >= 0) {
-      const base = token.slice(dot + 1);
-      if (base && tables.has(base)) return base;
+    // 0.39.40 用户反馈「表名或者实体名后面紧跟一个 . 无法出现 ddl 弹窗」：
+    // `表名.字段` 也要命中表名——按点拆段从**最后一段往前**依次试库（schema
+    // 前缀与字段后缀两个方向都覆盖，最近的裸名优先）。
+    const parts = token.split(".").filter((part) => part.length > 0);
+    if (parts.length > 1) {
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        if (tables.has(parts[i])) return parts[i];
+      }
     }
   }
   return null;

@@ -38,6 +38,10 @@ function javaEntriesFor(classes: Map<string, DdlEntry[]> | undefined, raw: strin
   for (const [key, value] of classes) {
     if (key.toLowerCase() === lower) return value;
   }
+  // 0.39.40 用户反馈「表名或者实体名后面紧跟一个 . 无法出现 ddl 弹窗」：词扩展
+  // 会把句尾/全限定名的点带进来（`Foo.`、`pkg.Foo`）——按最后一段再试一次。
+  const dot = raw.lastIndexOf(".");
+  if (dot >= 0 && dot < raw.length - 1) return javaEntriesFor(classes, raw.slice(dot + 1));
   return undefined;
 }
 
@@ -144,7 +148,11 @@ export function ddlHover(): Extension {
       while (from > 0 && isWordChar(text[from - 1])) from -= 1;
       while (to < text.length && isWordChar(text[to])) to += 1;
       if (from === to) return null;
-      const raw = text.slice(from, to);
+      // 0.39.40 用户反馈「表名或者实体名后面紧跟一个 . 无法出现 ddl 弹窗」：
+      // isWordChar 含点（为了 db.表名 前缀），词向两侧扩时会把句尾点括进来
+      //（`hsdt_basic_data_table.`），整串查库必然不中——查库前剥掉尾部点。
+      const raw = text.slice(from, to).replace(/\.+$/, "");
+      if (raw === "") return null;
       // 先查 DDL 库（裸表名小写键；0.39.16 起 `schema.表名` 退到裸名再查一次），
       // 再查 Java 实体库（原名→大小写不敏感兜底）
       const sqlEntries = tables?.get(raw.toLowerCase()) ?? tables?.get(baseTableName(raw));

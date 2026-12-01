@@ -8,6 +8,7 @@
  */
 
 import { httpRequest } from "./api.ts";
+import { collectModelIds, modelsUrlOf } from "./ai/models.ts";
 import { getSettings } from "./settings.ts";
 
 export interface AiVisionConfig {
@@ -108,6 +109,51 @@ function decodeBase64Utf8(base64: string): string {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return new TextDecoder().decode(bytes);
+}
+
+/**
+ * 拉取供应商支持的模型列表（0.39.40 用户需求「用户只需要输入 base url 和 api
+ * key 就行，剩下的有程序自动获取，并能够生成支持的模型列表」）。
+ *
+ * OpenAI 兼容的 `GET {base}/models`：兼容 `{data:[{id}]}`（标准）、
+ * `{models:[{id|name}]}` 与字符串数组三种形状，按返回顺序去重保留。
+ * Base URL 允许填到 `/chat/completions`（与 sendChat 同口径归一）。
+ */
+export async function fetchAiModels(cfg: AiVisionConfig): Promise<string[]> {
+  const url = modelsUrlOf(cfg.baseUrl);
+  const apiKey = cfg.apiKey.trim();
+  if (url === "") throw new Error("先填写 Base URL");
+  if (apiKey === "") throw new Error("先填写 API Key");
+  const response = await httpRequest({
+    method: "GET",
+    url,
+    headers: [
+      { name: "Authorization", value: `Bearer ${apiKey}` },
+      ...parseExtraHeaders(cfg.extraHeaders),
+    ],
+    // 与 chat/completions 同一条 TLS 链路（供应商证书链常带交叉签名根）
+    tls: "webpki",
+  });
+  const text = response.bodyBase64 ? decodeBase64Utf8(response.bodyBase64) : "";
+  if (response.status !== 200) {
+    let detail = text.slice(0, 300);
+    try {
+      const parsed = JSON.parse(text) as { error?: { message?: string }; message?: string };
+      detail = parsed.error?.message ?? parsed.message ?? detail;
+    } catch {
+      // 非 JSON 就原样展示
+    }
+    throw new Error(`HTTP ${response.status}：${detail}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("模型列表返回的不是 JSON（检查 Base URL 是否指向 OpenAI 兼容接口）");
+  }
+  const ids = collectModelIds(parsed);
+  if (ids.length === 0) throw new Error("供应商没有返回模型列表（可手动填写模型名）");
+  return ids;
 }
 
 /** 默认提示词：识图场景要「如实转录 + 简要结构化」，不让模型自由发挥。 */

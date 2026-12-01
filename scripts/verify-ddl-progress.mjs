@@ -178,6 +178,11 @@ const lib = new Map([["ids_task", "..."], ["ids_task_itf", "..."]]);
 check(tableWordInText("ids_task、ids_task_itf", lib) === "ids_task", "复合单元格命中第一个已收录表名");
 check(tableWordInText("普通中文说明", lib) === null, "无表名的单元格不命中");
 check(tableWordInText("看 ids_task_itf 详情", lib) === "ids_task_itf", "正文中混入表名也能命中");
+// 0.39.40 用户反馈「表名或者实体名后面紧跟一个 . 无法出现 ddl 弹窗」
+check(tableWordInText("ids_task.", lib) === "ids_task", "句尾点（表名.）命中");
+check(tableWordInText("ids_task.get_type()", lib) === "ids_task", "表名.字段/方法 命中表名");
+check(tableWordInText("lg_znxd.ids_task.", lib) === "ids_task", "限定名+尾点命中裸名键");
+check(tableWordInText("hsdt_basic_data_table.", lib) === null, "库外名字尾点不误命中");
 
 
 // ---------------------------------------------------------------- 阅读位置

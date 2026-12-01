@@ -3428,11 +3428,14 @@ export function buildLivePreviewDecorations(
           const blockClass = `cm-lp-codeblock${variant ? ` cm-lp-codeblock-${variant}` : ""}`;
           // 0.39.34 用户反馈「点击取消自动换行时，只有当前代码块取消换行，并且这个
           // 代码块底部有滑杆左右移动，而不是整个文件页面都取消换行」：
-          // 不折行只在**渲染态**生效（光标在块内时正常折行编辑——块内滚动容器里
-          // 光标跑到裁剪区外会看不见，编辑体验不保）。横向滚动完全在行内做，
-          // 页面级横滚仍被 .cm-scroller overflow-x:hidden 禁令挡住。
+          // 横向滚动完全在行内做，页面级横滚仍被 .cm-scroller overflow-x:hidden
+          // 禁令挡住。
+          // 0.39.40 用户反馈「点击代码块中内容，或者编辑代码块内容时，点击取消
+          // 自动换行，代码块内内容也需要取消自动换行，当前情况是始终是自动换行」：
+          // 不折行在编辑态（active）同样生效——光标跟随由 ensureCodeCursorVisible
+          // 把行内 scrollLeft 拉到光标可见处，否则裁剪区外的光标会看不见。
           const wrap = codeBlockWrapAt(state, node.from);
-          const codeWrapOff = !active && !wrap;
+          const codeWrapOff = !wrap;
           // 收尾围栏（有语言名的未闭合块只有一个 CodeMark，它也是收尾）
           const closing =
             codeMarks.length >= 2 || (codeInfo && codeMarks.length === 1)
@@ -3443,7 +3446,8 @@ export function buildLivePreviewDecorations(
           // .cm-lp-codeblock-first/-last；单行块两者叠加。
           const firstLine = doc.lineAt(node.from).number;
           const lastLine = doc.lineAt(node.to).number;
-          const scrollRowLine = codeWrapOff && closing ? doc.lineAt(closing.from).number : null;
+          const scrollRowLine =
+            codeWrapOff && !active && closing ? doc.lineAt(closing.from).number : null;
           for (let n = firstLine; n <= lastLine; n += 1) {
             let cls = blockClass;
             if (codeWrapOff) cls += " cm-lp-codewrap-off";
@@ -3517,6 +3521,19 @@ export function buildLivePreviewDecorations(
                 side: 1,
               }).range(openLine.to),
             );
+            // 0.39.40：编辑态不折行时，底部滑杆挂到收尾围栏行尾（源码 ``` 保留，
+            // 不替换不掉行）——点了头的换行钮后仍能直接拖动横移。
+            if (codeWrapOff && closing) {
+              const closeLine = doc.lineAt(closing.from);
+              if (closeLine.from === closing.from && closeLine.to === closing.to) {
+                marks.push(
+                  Decoration.widget({
+                    widget: new CodeScrollBarWidget(node.from, codeText, true),
+                    side: 1,
+                  }).range(closing.to),
+                );
+              }
+            }
           }
           // 不折行块：给每个代码行尾塞超宽占位，让短行也能和长行等量平移
           if (codeWrapOff && codeTextNode && codeTextNode.to > codeTextNode.from) {
@@ -3941,6 +3958,57 @@ function scheduleCodeScrollRefresh(view: EditorView): void {
   codeScrollRefreshPending.set(view, handle);
 }
 
+/**
+ * 0.39.40：编辑态不折行时的光标跟随——每行是独立的 overflow-x:hidden 容器，
+ * 浏览器不会替我们把光标滚进可见区。取光标所在行（data-codewrap 归属块）、
+ * 与行盒左右内边距比较横坐标，把该块的行内偏移移动到光标可见。
+ */
+const codeCursorFollowPending = new WeakMap<EditorView, number>();
+
+function scheduleCodeCursorFollow(view: EditorView): void {
+  if (codeCursorFollowPending.has(view)) return;
+  const handle = window.requestAnimationFrame(() => {
+    codeCursorFollowPending.delete(view);
+    ensureCodeCursorVisible(view);
+  });
+  codeCursorFollowPending.set(view, handle);
+}
+
+function ensureCodeCursorVisible(view: EditorView): void {
+  const sel = view.state.selection.main;
+  let domAt: { node: Node; offset: number } | null = null;
+  try {
+    domAt = view.domAtPos(sel.head);
+  } catch {
+    return;
+  }
+  if (!domAt) return;
+  const node = domAt.node;
+  const base = node instanceof HTMLElement ? node : node.parentElement;
+  const line = base?.closest?.(".cm-line[data-codewrap]") as HTMLElement | null;
+  if (!line) return;
+  const raw = line.dataset.codewrap;
+  if (raw === undefined) return;
+  const blockPos = Number(raw);
+  if (!Number.isFinite(blockPos)) return;
+  const metrics = codeScrollMetricsForBlock(view, blockPos);
+  if (!metrics || metrics.maxOffset <= 0) return;
+  const coords = view.coordsAtPos(sel.head);
+  if (!coords) return;
+  const rect = line.getBoundingClientRect();
+  const cs = getComputedStyle(line);
+  const padLeft = Number.parseFloat(cs.paddingLeft) || 0;
+  const padRight = Number.parseFloat(cs.paddingRight) || 0;
+  const margin = 6;
+  const left = rect.left + padLeft + margin;
+  const right = rect.right - padRight - margin;
+  let offset = currentCodeScroll(view, blockPos);
+  if (coords.left > right) offset += Math.ceil(coords.left - right);
+  else if (coords.left < left) offset -= Math.ceil(left - coords.left);
+  else return;
+  applyCodeScroll(view, blockPos, offset);
+}
+
 /** 横向滚轮/Shift+滚轮：只在代码块（或滑杆）上接管，纵向滚动照旧。 */
 function handleCodeScrollWheel(view: EditorView, event: WheelEvent): void {
   const target = event.target as HTMLElement | null;
@@ -3965,20 +4033,23 @@ function handleCodeScrollWheel(view: EditorView, event: WheelEvent): void {
 class CodeScrollBarWidget extends WidgetType {
   readonly blockPos: number;
   readonly code: string;
+  /** 编辑态：挂在收尾围栏行尾的源码行内（不替换围栏、不压行高）。 */
+  readonly inline: boolean;
 
-  constructor(blockPos: number, code: string) {
+  constructor(blockPos: number, code: string, inline = false) {
     super();
     this.blockPos = blockPos;
     this.code = code;
+    this.inline = inline;
   }
 
   eq(other: CodeScrollBarWidget) {
-    return other.blockPos === this.blockPos && other.code === this.code;
+    return other.blockPos === this.blockPos && other.code === this.code && other.inline === this.inline;
   }
 
   toDOM(view: EditorView) {
     const box = document.createElement("span");
-    box.className = "cm-lp-codescroll";
+    box.className = `cm-lp-codescroll${this.inline ? " is-inline" : ""}`;
     box.dataset.codewrap = String(this.blockPos);
     box.setAttribute("aria-hidden", "true");
 
@@ -4079,8 +4150,20 @@ export function livePreviewExtension() {
             update.startState.facet(EditorView.editable) !==
             update.state.facet(EditorView.editable);
           if (update.docChanged) {
-            // 位置全变了：偏移/指标缓存按块起点做键，继续用会套到别的块上
-            codeScrollOffsets.delete(update.view);
+            // 0.39.40：编辑态不折行时打字会连续 docChanged——旧逻辑把偏移整个
+            // 扔掉，每敲一个字就跳回左端。位置按每笔事务的 changes 映射
+            //（块内编辑块起点不变，块前插字也不会串到别的块）；指标（内容宽）
+            // 随内容变化必须重算。
+            const offsets = codeScrollOffsets.get(update.view);
+            if (offsets && offsets.size > 0) {
+              const next = new Map<number, number>();
+              for (const [pos, value] of offsets) {
+                let mapped = pos;
+                for (const tr of update.transactions) mapped = tr.changes.mapPos(mapped, -1);
+                next.set(mapped, value);
+              }
+              codeScrollOffsets.set(update.view, next);
+            }
             codeScrollMetrics.delete(update.view);
           } else if (update.geometryChanged) {
             // 视口宽度/字号变了：指标（可见内容宽）要重算，偏移由 refresh 夹取
@@ -4096,6 +4179,9 @@ export function livePreviewExtension() {
           ) {
             this.decorations = decorationsFor(update.view);
             scheduleCodeScrollRefresh(update.view);
+            // 0.39.40：编辑态不折行——光标移出裁剪区时把行内偏移拉过去（方向键/
+            // 鼠标点击/打字后的光标都走这里）
+            if (update.selectionSet || update.docChanged) scheduleCodeCursorFollow(update.view);
           }
         }
 

@@ -33,12 +33,13 @@ import type {
   EditorEditResult,
   ToolRuntime,
 } from "../lib/ai/types";
-import { aiConfigured } from "../lib/aiVision";
+import { aiConfig, aiConfigured, fetchAiModels } from "../lib/aiVision";
 import { isMobile } from "../lib/platform";
-import { getSettings } from "../lib/settings";
+import { getSettings, onSettingsChange, updateSettings } from "../lib/settings";
 import AiMarkdown from "./AiMarkdown";
 import {
   IconArrowUp,
+  IconCheck,
   IconChevronDown,
   IconClock,
   IconCopy,
@@ -452,6 +453,24 @@ export default function AiChatPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  /**
+   * 当前模型（0.39.40 用户需求「同时在对话框用户可以手动切换模型」）：面板里
+   * 直接下拉切换，写回 settings → 下一次请求（engine 每次读最新配置）立即生效。
+   */
+  const [modelValue, setModelValue] = useState(() => getSettings().aiModel);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [modelOptions, setModelOptions] = useState<string[]>(() => getSettings().aiModelList ?? []);
+  const [modelBusy, setModelBusy] = useState(false);
+  const [modelError, setModelError] = useState("");
+  // 设置页改了模型 / 重新拉了列表：面板里的 chip 与下拉同步
+  useEffect(
+    () =>
+      onSettingsChange((next) => {
+        setModelValue(next.aiModel);
+        setModelOptions(next.aiModelList ?? []);
+      }),
+    [],
+  );
   /** 通过下拉选中的引用文件（路径可能含空格，不能只靠文本解析）。 */
   const [pickedRefs, setPickedRefs] = useState<string[]>([]);
   /** 本轮附带的选中文本（发送后清空，内容已并进消息历史）。 */
@@ -1096,7 +1115,47 @@ export default function AiChatPanel({
     abortRef.current?.abort();
   };
 
-  const modelLabel = getSettings().aiModel || "未配置模型";
+  /** 重新拉取供应商模型列表（打开下拉时列表为空 / 点「刷新」）。 */
+  const refreshModelOptions = async () => {
+    const cfg = aiConfig();
+    if (cfg.baseUrl === "" || cfg.apiKey === "") {
+      setModelError("先在 设置 → AI 填写 Base URL / API Key");
+      return;
+    }
+    setModelBusy(true);
+    setModelError("");
+    try {
+      const list = await fetchAiModels(cfg);
+      setModelOptions(list);
+      updateSettings({ aiModelList: list });
+      if (list.length === 0) setModelError("供应商没有返回模型列表");
+    } catch (e) {
+      setModelError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setModelBusy(false);
+    }
+  };
+
+  const openModelMenu = () => {
+    if (modelMenuOpen) {
+      setModelMenuOpen(false);
+      return;
+    }
+    setModelMenuOpen(true);
+    setModelError("");
+    const cached = getSettings().aiModelList ?? [];
+    setModelOptions(cached);
+    // 列表还没拉过：打开即自动获取（0.39.40「剩下的有程序自动获取」）
+    if (cached.length === 0) void refreshModelOptions();
+  };
+
+  const pickModel = (id: string) => {
+    updateSettings({ aiModel: id });
+    setModelValue(id);
+    setModelMenuOpen(false);
+  };
+
+  const modelLabel = modelValue || "未配置模型";
 
   return (
     <section
@@ -1444,8 +1503,59 @@ export default function AiChatPanel({
               <IconChevronDown size={11} />
             </button>
             <span className="spacer" />
-            <span className="ai-model-chip" title={modelLabel}>
-              {modelLabel}
+            <span className="ai-model-wrap">
+              <button
+                type="button"
+                className={`ai-model-chip${modelMenuOpen ? " is-open" : ""}`}
+                title={`当前模型：${modelLabel}（点击切换）`}
+                aria-haspopup="listbox"
+                aria-expanded={modelMenuOpen}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={openModelMenu}
+              >
+                <span className="ai-model-label">{modelLabel}</span>
+                <IconChevronDown size={11} />
+              </button>
+              {modelMenuOpen && (
+                <>
+                  <div className="ai-model-backdrop" onMouseDown={() => setModelMenuOpen(false)} />
+                  <div className="ai-model-menu" role="listbox" aria-label="切换模型">
+                    <div className="ai-model-menu-head">
+                      <span>切换模型</span>
+                      <button
+                        type="button"
+                        className="ai-model-refresh"
+                        title="从供应商 /models 重新获取模型列表"
+                        disabled={modelBusy}
+                        onClick={() => void refreshModelOptions()}
+                      >
+                        {modelBusy ? "获取中…" : "刷新列表"}
+                      </button>
+                    </div>
+                    {modelError && <div className="ai-model-error">{modelError}</div>}
+                    <div className="ai-model-list">
+                      {modelOptions.length === 0 && !modelBusy && !modelError && (
+                        <div className="ai-model-hint">
+                          还没有模型列表：填好 Base URL / API Key 后点「刷新列表」。
+                        </div>
+                      )}
+                      {modelOptions.map((id) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="option"
+                          aria-selected={id === modelValue}
+                          className={`ai-model-row${id === modelValue ? " is-active" : ""}`}
+                          onClick={() => pickModel(id)}
+                        >
+                          <span className="ai-model-name">{id}</span>
+                          {id === modelValue && <IconCheck size={12} />}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
             </span>
             {busy ? (
               <button

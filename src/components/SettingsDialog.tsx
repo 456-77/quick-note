@@ -24,7 +24,7 @@ import { bgFilterCss } from "../lib/background";
 import { DAILY_CONFIG_FILE } from "../lib/daily";
 import { clearWebviewCache, pickDirectory, listSubdirs, listVaults, webviewCacheStat, openLocalPath, autostartIsEnabled, autostartEnable, autostartDisable, type AppDataPaths, type DirStat } from "../lib/api";
 import { bgSettingsFor, getSettings, DEFAULTS, type BgSettings, type Settings } from "../lib/settings";
-import { aiTestConnection } from "../lib/aiVision";
+import { aiTestConnection, fetchAiModels } from "../lib/aiVision";
 import type { DailyController } from "../lib/useDaily";
 import { issuePortalTicket, type SyncController } from "../lib/useSync";
 import { openExternal } from "../lib/markdownExtras";
@@ -568,6 +568,18 @@ export default function SettingsDialog({
   /** AI 测试连接的状态（0.39.24 用户需求「ai 添加测试连接功能」）。 */
   const [aiTest, setAiTest] = useState<{ busy: boolean; ok: boolean | null; text: string } | null>(null);
   /**
+   * 供应商模型列表（0.39.40 用户需求「用户只需要输入 base url 和 api key 就行，
+   * 剩下的有程序自动获取，并能够生成支持的模型列表」）：列表缓存在 settings 里，
+   * 打开 AI 分类时按地址/密钥指纹自动拉一次。
+   */
+  const [aiModels, setAiModels] = useState<string[]>(() => settings.aiModelList ?? []);
+  const [aiModelsState, setAiModelsState] = useState<{ busy: boolean; ok: string; error: string }>({
+    busy: false,
+    ok: "",
+    error: "",
+  });
+  const aiModelsFingerprintRef = useRef("");
+  /**
    * 移动端二级结构：true = 分类列表页，false = 分类详情页。
    * 打开面板时回到列表；点分类进详情；详情页头部「‹」返回。
    * 桌面端此状态无效（CSS 只在移动断点消费 is-detail）。
@@ -697,6 +709,64 @@ export default function SettingsDialog({
     },
     [applySettings],
   );
+
+  // 外部（AI 对话框的「刷新列表」）也可能更新缓存列表：同步到 datalist
+  useEffect(() => {
+    setAiModels(settings.aiModelList ?? []);
+  }, [settings.aiModelList]);
+
+  /** 拉取供应商模型列表（0.39.40；设置页「模型」行的「获取模型列表」与自动拉取共用）。 */
+  const refreshAiModels = useCallback(
+    async (manual: boolean) => {
+      const base = settings.aiBaseUrl.trim();
+      const key = settings.aiApiKey.trim();
+      if (base === "" || key === "") {
+        if (manual) setAiModelsState({ busy: false, ok: "", error: "先填写 Base URL 和 API Key" });
+        return;
+      }
+      setAiModelsState({ busy: true, ok: "", error: "" });
+      try {
+        const list = await fetchAiModels({
+          baseUrl: base,
+          apiKey: key,
+          model: "",
+          extraHeaders: settings.aiExtraHeaders,
+        });
+        setAiModels(list);
+        // 只填了 Base URL / API Key（模型还空）→ 自动选中第一个，用户无需再手填
+        const autoModel = settings.aiModel.trim() === "" && list.length > 0 ? list[0] : "";
+        saveWithFlash({
+          aiModelList: list,
+          ...(autoModel ? { aiModel: autoModel } : {}),
+        });
+        setAiModelsState({
+          busy: false,
+          ok: `已获取 ${list.length} 个模型${autoModel ? `，已自动选择 ${autoModel}` : ""}`,
+          error: "",
+        });
+      } catch (e) {
+        setAiModelsState({ busy: false, ok: "", error: e instanceof Error ? e.message : String(e) });
+      }
+    },
+    [settings.aiBaseUrl, settings.aiApiKey, settings.aiExtraHeaders, settings.aiModel, saveWithFlash],
+  );
+
+  // 打开 AI 分类自动获取模型列表（指纹=地址+密钥+请求头；同一次打开不重复请求）。
+  // 输 key 时每敲一个字都会改设置，600ms 防抖后才真正请求。
+  useEffect(() => {
+    if (active !== "ai") return;
+    const base = settings.aiBaseUrl.trim();
+    const key = settings.aiApiKey.trim();
+    if (base === "" || key === "") return;
+    const fingerprint = `${base}\u0000${key}\u0000${settings.aiExtraHeaders}`;
+    if (aiModelsFingerprintRef.current === fingerprint) return;
+    const timer = window.setTimeout(() => {
+      if (aiModelsFingerprintRef.current === fingerprint) return;
+      aiModelsFingerprintRef.current = fingerprint;
+      void refreshAiModels(false);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [active, settings.aiBaseUrl, settings.aiApiKey, settings.aiExtraHeaders, refreshAiModels]);
 
   /** 批量归组（0.34.13 多项目）：结果/错误走「已保存」闪现通道。 */
   const [ddlAssignBusy, setDdlAssignBusy] = useState(false);
@@ -2349,16 +2419,41 @@ export default function SettingsDialog({
           </Row>
           <Row
             label="模型"
-            desc="支持图片输入的多模态模型名（如 glm-4v-flash、gpt-4o-mini 等）。"
-            keywords="AI model 模型 多模态 vision"
+            desc="自动获取供应商的模型列表，下拉选择即可；不支持 /models 的网关也可手动填写（多模态模型如 glm-4v-flash、gpt-4o-mini）。"
+            keywords="AI model 模型 多模态 vision 列表 自动获取"
           >
-            <input
-              type="text"
-              className="settings-text"
-              value={settings.aiModel}
-              placeholder="glm-4v-flash"
-              onChange={(event) => saveWithFlash({ aiModel: event.target.value })}
-            />
+            <span className="settings-inline settings-ai-model">
+              <input
+                type="text"
+                className="settings-text"
+                list="qn-ai-model-options"
+                value={settings.aiModel}
+                placeholder={aiModels.length > 0 ? aiModels[0] : "glm-4v-flash"}
+                onChange={(event) => saveWithFlash({ aiModel: event.target.value })}
+              />
+              <datalist id="qn-ai-model-options">
+                {aiModels.map((id) => (
+                  <option key={id} value={id} />
+                ))}
+              </datalist>
+              <button
+                type="button"
+                className="btn btn-mini"
+                disabled={aiModelsState.busy}
+                title="从供应商的 /models 接口重新获取模型列表"
+                onClick={() => {
+                  aiModelsFingerprintRef.current = "";
+                  void refreshAiModels(true);
+                }}
+              >
+                {aiModelsState.busy ? "获取中…" : "获取模型列表"}
+              </button>
+            </span>
+            {(aiModelsState.ok || aiModelsState.error) && (
+              <span className={`ai-test-result${aiModelsState.error ? " is-error" : " is-ok"}`}>
+                {aiModelsState.error || aiModelsState.ok}
+              </span>
+            )}
           </Row>
           <Row
             label="识图系统提示词"

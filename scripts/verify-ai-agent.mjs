@@ -5,6 +5,7 @@ import { clipText, normalizeVaultPath, splitNotePath } from "../src/lib/ai/paths
 import { mapXsaiEvent } from "../src/lib/ai/events.ts";
 import { extractImageRefs } from "../src/lib/ai/images.ts";
 import { parseBingRss } from "../src/lib/ai/webSearch.ts";
+import { collectModelIds, modelsUrlOf } from "../src/lib/ai/models.ts";
 import {
   attachmentPromptBlock,
   attachmentTypeLabel,
@@ -179,6 +180,18 @@ for (const tool of catalog.tools) {
     assert(tool.confirm === "never", `${tool.name} 读工具不弹确认`);
   }
 }
+
+// ---- 供应商模型列表（0.39.40：只填 Base URL / API Key，程序自动获取模型） ----
+assert(modelsUrlOf("https://open.bigmodel.cn/api/paas/v4") === "https://open.bigmodel.cn/api/paas/v4/models", "Base URL 拼 /models");
+assert(modelsUrlOf("https://x.test/v1/chat/completions") === "https://x.test/v1/models", "填到 chat/completions 也能归一");
+assert(modelsUrlOf(" https://x.test/v1/// ") === "https://x.test/v1/models", "去尾斜杠与空白");
+assert(modelsUrlOf("  ") === "", "空 Base URL 返回空串");
+const openAiModels = collectModelIds({ object: "list", data: [{ id: "glm-4v-flash" }, { id: "deepseek-v4.1-flash" }] });
+assert(openAiModels.length === 2 && openAiModels[0] === "glm-4v-flash", "标准 {data:[{id}]} 解析");
+assert(collectModelIds({ models: [{ name: "qwen" }, { model: "kimi" }] })[1] === "kimi", "兼容 {models:[{name|model}]}");
+assert(collectModelIds(["a", "a", " b "])[1] === "b" && collectModelIds(["a", "a", " b "]).length === 2, "字符串数组去重去空白");
+assert(collectModelIds({ data: [42, null, { id: "" }, { id: "ok" }] }).join(",") === "ok", "垃圾项跳过");
+assert(collectModelIds({}).length === 0, "无列表返回空");
 
 if (failed > 0) {
   console.error(`\n验证失败：${failed} 条`);

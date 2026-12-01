@@ -181,6 +181,12 @@ export interface Settings {
   aiBaseUrl: string;
   aiApiKey: string;
   aiModel: string;
+  /**
+   * 供应商 /models 自动拉到的模型列表（0.39.40 用户需求「用户只需要输入 base
+   * url 和 api key 就行，剩下的有程序自动获取，并能够生成支持的模型列表，同时
+   * 在对话框用户可以手动切换模型」）。设置页与 AI 对话面板共用这份缓存。
+   */
+  aiModelList: string[];
   /** 附加请求头（0.39.24：部分网关要求自定义头，如 opencode 的
    *  `x-opencode-session: <任意会话串>`）。每行一条 `Key: Value`。 */
   aiExtraHeaders: string;
@@ -295,6 +301,7 @@ export const DEFAULTS: Settings = {
   aiBaseUrl: "",
   aiApiKey: "",
   aiModel: "",
+  aiModelList: [],
   aiExtraHeaders: "",
   aiVisionSystemPrompt: "",
   codeBlockWrap: true,

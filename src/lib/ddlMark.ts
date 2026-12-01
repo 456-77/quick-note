@@ -51,9 +51,11 @@ function buildWordRegex(tables: Map<string, unknown>, classes: Map<string, unkno
   if (names.length === 0) return null;
   // 表名字符集两侧封边（lookbehind Chromium 88+/Node 16.4+ 都支持）
   // 0.39.16：库键已归一到裸表名，文本里常写 `schema.表名`——左侧不能把点当
-  // 边界（否则点后面的表名永远不着色）；右侧仍禁点（避免把 `foo.bar` 里的
-  // foo 当成表名标记）
-  return new RegExp(`(?<![A-Za-z0-9_$#])(?:${names.join("|")})(?![A-Za-z0-9_$#.])`, "gi");
+  // 边界（否则点后面的表名永远不着色）。
+  // 0.39.40 用户反馈「表名或者实体名后面紧跟一个 . 无法出现 ddl 弹窗」：右侧
+  // 也放开点——`hsdt_basic_data_table.` 这类句尾点、`表名.字段` 都要能命中
+  // （0.39.16 旧注释担心的 `foo.bar` 误标由左侧边界兜住：bar 是库名时照样命中）。
+  return new RegExp(`(?<![A-Za-z0-9_$#])(?:${names.join("|")})(?![A-Za-z0-9_$#])`, "gi");
 }
 
 export function ddlKnownMarks(): Extension {
