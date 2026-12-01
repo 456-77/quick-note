@@ -52,6 +52,14 @@ pub async fn run_shell_command(
         .env("NO_COLOR", "1")
         .env("TERM", "dumb")
         .env("CI", "1");
+    // 0.39.41 用户反馈「agent 执行命令时，前台会跳终端弹窗」：GUI 子系统进程
+    // 启动控制台程序（bash.exe）默认会分配新控制台窗口——CREATE_NO_WINDOW 让
+    // 子进程没有自己的控制台，输出仍走管道。
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
 
     if let Some(dir) = cwd.filter(|value| !value.trim().is_empty()) {
         let path = PathBuf::from(dir);

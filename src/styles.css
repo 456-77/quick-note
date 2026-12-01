@@ -8277,7 +8277,10 @@ html.qn-mobile .ai-msg-tools {
 }
 /* 模型 chip（0.39.40）：从纯文本改成下拉按钮——对话框里可切换模型 */
 .ai-model-wrap {
-  position: relative;
+  /* static：菜单的绝对定位祖先改为 .ai-inputwrap（position:relative）——右缘
+     对齐输入框、向上弹出；若挂在 wrap 上，right:0 会贴着发送钮左侧，320px 宽
+     在窄右栏里向左溢出被裁（0.39.41 用户反馈「模型列表弹窗有点问题」）。 */
+  position: static;
   display: inline-flex;
   align-items: center;
   flex: 0 1 auto;
@@ -8287,7 +8290,7 @@ html.qn-mobile .ai-msg-tools {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  min-width: 0;
+  min-width: 72px;
   max-width: 150px;
   padding: 3px 5px;
   border: 0;
@@ -8325,8 +8328,13 @@ html.qn-mobile .ai-msg-tools {
   z-index: 41;
   display: flex;
   flex-direction: column;
-  width: min(320px, 78vw);
-  max-height: 300px;
+  /* 0.39.41 用户反馈「这个模型列表弹窗有点问题」（窄右栏下左侧被裁）：定位
+     祖先=.ai-inputwrap（面板宽），宽度取输入框宽与 320 的较小者，不再向左
+     溢出面板；移动端同样受 100vw 约束。 */
+  width: min(320px, 100%);
+  min-width: 200px;
+  max-width: calc(100vw - 24px);
+  max-height: min(300px, 52vh);
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -9071,7 +9079,10 @@ html.qn-mobile .ai-msg-tools {
 .ai-md .ai-table-wrap {
   margin: 0;
   overflow-x: auto;
-  overscroll-behavior: contain;
+  /* 0.39.41 用户反馈「光标聚焦到表格上时，滚动滚轮，页面无法上下移动」：
+     只限制横向链式滚动（防止横滑串到外层），纵向滚轮要放行给 .ai-log——
+     此前的 `overscroll-behavior: contain` 两轴都拦，表格上的纵向滚轮被吞掉。 */
+  overscroll-behavior-x: contain;
 }
 /* 右侧栏默认隐藏滚动条（0.34.8 的“右栏滚动条不占位”纪律）——AI 的宽表与
    不换行代码是例外：底部必须有一直可见、可拖的滑杆（0.39.37 用户明确要求，

@@ -1545,6 +1545,7 @@ export default function AiChatPanel({
                           type="button"
                           role="option"
                           aria-selected={id === modelValue}
+                          title={id}
                           className={`ai-model-row${id === modelValue ? " is-active" : ""}`}
                           onClick={() => pickModel(id)}
                         >
