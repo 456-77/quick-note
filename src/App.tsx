@@ -881,12 +881,15 @@ export default function App() {
     label: string;
   } | null>(null);
   const aiContextSeqRef = useRef(0);
-  /** 编辑器选中文本的右键菜单（「添加到 AI 对话」/复制）。 */
+  /** 编辑器选中文本的右键菜单（「添加到 AI 对话」/「复制该内容链接」/复制）。 */
   const [aiSelMenu, setAiSelMenu] = useState<{
     x: number;
     y: number;
     text: string;
     label: string;
+    /** 落点栏的笔记路径与选区上方最近的标题（0.39.42 复制内容链接用）。 */
+    path: string | null;
+    heading: string | null;
   } | null>(null);
   /** 左右栏收起状态（Obsidian 式；持久化）。 */
   const [leftCollapsed, setLeftCollapsed] = useState(() => {
@@ -5471,8 +5474,50 @@ export default function App() {
         if (targetSide === "split") setSplitActiveTab(path);
         else activateTab(path);
       };
-      // 存量状态且文件没被外部改过：直接换上去
-      if (stateStore.current.has(path) && !staleTabs.current.has(path)) {
+      /**
+       * 0.39.42 用户反馈「光标在分屏右侧，全局搜索点击后右侧显示选中内容，
+       * 但标签头还是源文件」：stateStore 里已有缓存（打开过/在另一栏）时会走
+       * 「直接激活」早退，只 setSplitActiveTab——目标栏标签组里根本没有它，
+       * 内容由右栏装载 effect 装上、标签栏却还是旧列表。这里把标签补挂进
+       * 目标栏；同一文件从另一栏移出（与 moveTabAcross 同口径，不得同现两栏）。
+       */
+      const ensureTabAttached = (note: NoteContent) => {
+        setOpenTabs((prev) =>
+          prev.some((tab) => tab.path === note.path)
+            ? prev.map((tab) => (tab.path === note.path ? note : tab))
+            : [...prev, note],
+        );
+        if (targetSide === "split") {
+          if (!rightTabsRef.current.includes(note.path)) {
+            const nextRight = [...rightTabsRef.current, note.path];
+            rightTabsRef.current = nextRight;
+            setRightTabPaths(nextRight);
+            paneOrderTouch("split", note.path);
+          }
+          setSplitActiveTab(note.path);
+          return;
+        }
+        if (rightTabsRef.current.includes(note.path)) {
+          const remaining = rightTabsRef.current.filter((p) => p !== note.path);
+          rightTabsRef.current = remaining;
+          setRightTabPaths(remaining);
+          if (splitActiveRef.current === note.path) setSplitActiveTab(remaining[0] ?? null);
+        }
+        paneOrderTouch("main", note.path);
+        activateTab(note.path);
+      };
+      // 存量状态、文件没被外部改过、且**已经在目标栏标签组里**：直接换上去。
+      // 不在目标栏标签组时不能早退（否则标签栏不更新，0.39.42）
+      const inTargetTabs =
+        targetSide === "split"
+          ? rightTabsRef.current.includes(path)
+          : openTabsRef.current.some((tab) => tab.path === path) &&
+            !rightTabsRef.current.includes(path);
+      if (
+        stateStore.current.has(path) &&
+        !staleTabs.current.has(path) &&
+        inTargetTabs
+      ) {
         activateInSide();
         setRoundTrip(null);
         return;
@@ -5487,26 +5532,21 @@ export default function App() {
           const dirtyTab = dirtyTabs.current.has(path);
           if (local !== note.content && dirtyTab) {
             staleTabs.current.delete(path);
-            setOpenTabs((prev) =>
-              prev.map((tab) => (tab.path === path ? note : tab)),
-            );
+            // 0.39.42：补挂标签（缓存笔记不在目标栏标签组时）再提示/弹横幅
+            ensureTabAttached(note);
             if (targetSide === "split") {
               // 右栏不走左栏的冲突横幅（横幅的采纳通道固定作用于左栏）：标脏提示，
               // 下次保存以本窗口为准（与右栏外部改动的兜底口径一致）
-              setSplitActiveTab(path);
               setStatus("分屏文件被外部修改，保存时以本窗口内容为准");
             } else {
-              activateTab(path);
               setConflict(note);
             }
             return;
           }
           if (local === note.content) {
             staleTabs.current.delete(path);
-            setOpenTabs((prev) =>
-              prev.map((tab) => (tab.path === path ? note : tab)),
-            );
-            activateInSide();
+            // 0.39.42：内容未变但标签可能不在目标栏（缓存笔记）——补挂后再激活
+            ensureTabAttached(note);
             return;
           }
           staleTabs.current.delete(path);
@@ -5570,6 +5610,13 @@ export default function App() {
           setRoundTrip(null);
           setError(null);
           return;
+        }
+        // 0.39.42：同一文件不得同现两栏——新装载进左栏时，把它从右栏标签组移出
+        if (rightTabsRef.current.includes(note.path)) {
+          const remaining = rightTabsRef.current.filter((p) => p !== note.path);
+          rightTabsRef.current = remaining;
+          setRightTabPaths(remaining);
+          if (splitActiveRef.current === note.path) setSplitActiveTab(remaining[0] ?? null);
         }
         resourcesRef.current.notePath = note.path;
         const newState = createEditorState(note.content, {
@@ -5643,7 +5690,7 @@ export default function App() {
         setError(String(e));
       }
     },
-    [vault, saveNow, handleDocChanged, mode, activateTab, createSplitState, reassignLeftActiveAfterMove],
+    [vault, saveNow, handleDocChanged, mode, activateTab, createSplitState, reassignLeftActiveAfterMove, paneOrderTouch],
   );
 
   /**
@@ -8575,8 +8622,27 @@ export default function App() {
           const fromLine = view.state.doc.lineAt(sel.from).number;
           const toLine = view.state.doc.lineAt(sel.to).number;
           const range = fromLine === toLine ? `第 ${fromLine} 行` : `第 ${fromLine}-${toLine} 行`;
+          // 0.39.42 用户需求「选中内容，右键直接复制该内容链接」：向上找最近的
+          // 标题（围栏代码块里的 # 注释不算），链接指到该标题；没有标题=整篇。
+          const docLines = view.state.sliceDoc().split("\n");
+          let heading: string | null = null;
+          for (let n = fromLine - 1; n >= 1; n -= 1) {
+            if (isInsideFence(docLines, n - 1)) continue;
+            const hit = /^#{1,6}\s+(.+?)\s*$/.exec(docLines[n - 1]);
+            if (hit) {
+              heading = hit[1];
+              break;
+            }
+          }
           setHeadingMenu(null);
-          setAiSelMenu({ x: event.clientX, y: event.clientY, text, label: `${name} · ${range}` });
+          setAiSelMenu({
+            x: event.clientX,
+            y: event.clientY,
+            text,
+            label: `${name} · ${range}`,
+            path,
+            heading,
+          });
           return;
         }
       }
@@ -8624,6 +8690,35 @@ export default function App() {
           : `[[${noteName}#${text}]]`;
       void navigator.clipboard.writeText(link).then(
         () => notice(`已复制标题链接：${link}`),
+        () => notice("复制失败：剪贴板不可用", "error"),
+      );
+    },
+    [notice],
+  );
+
+  /**
+   * 0.39.42 用户需求「选中内容，右键直接复制该内容链接」：复制指向选区所在
+   * 标题（没有标题=整篇笔记）的链接——wiki `[[笔记名#标题]]` / markdown
+   * `[笔记名 › 标题](笔记名.md#标题)`，格式跟设置里的 linkFormat 一致。
+   */
+  const copySelectionLink = useCallback(
+    (menu: { path: string | null; heading: string | null }) => {
+      if (!menu.path) {
+        notice("复制失败：没有打开的笔记", "error");
+        return;
+      }
+      const noteName = baseName(menu.path).replace(/\.md$/i, "");
+      const heading = menu.heading?.trim() ?? "";
+      const link =
+        getSettings().linkFormat === "markdown"
+          ? heading
+            ? `[${noteName} › ${heading}](${noteName}.md#${heading})`
+            : `[${noteName}](${noteName}.md)`
+          : heading
+            ? `[[${noteName}#${heading}]]`
+            : `[[${noteName}]]`;
+      void navigator.clipboard.writeText(link).then(
+        () => notice(`已复制内容链接：${link}`),
         () => notice("复制失败：剪贴板不可用", "error"),
       );
     },
@@ -8781,10 +8876,8 @@ export default function App() {
         setDdlDialogOpen(false);
         return;
       }
-      if (rightTabPaths.length > 0) {
-        closeRightPane();
-        return;
-      }
+      // 0.39.42 用户反馈「分屏时，按 esc，不要触发分屏关闭」：Esc 只关浮层，
+      // 不再收右栏（关闭分屏走标签关闭/右键菜单等显式操作）
       if (renaming) {
         cancelRename();
         return;
@@ -10535,6 +10628,16 @@ export default function App() {
               }}
             >
               添加到 AI 对话
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const menu = aiSelMenu;
+                setAiSelMenu(null);
+                copySelectionLink(menu);
+              }}
+            >
+              复制该内容链接
             </button>
             <button
               type="button"

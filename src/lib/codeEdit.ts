@@ -584,6 +584,9 @@ export function looseListEnterAt(
 
 // ---------------------------------------------------------------- Tab 缩进
 
+/** 行首是列表标记（有序 `1.` / 无序 `- * +`）；Tab 走整行缩进（列表降级）。 */
+const LIST_ITEM_LINE_RE = /^[ \t]*(?:[-*+]|\d+[.)])\s/;
+
 /**
  * Tab（Obsidian 式）：光标处插入缩进单位；有选区时缩进所选行。
  *
@@ -593,6 +596,12 @@ export function looseListEnterAt(
 export function editorTab(view: EditorView): boolean {
   const ranges = view.state.selection.ranges;
   if (!ranges.every((range) => range.empty)) {
+    return indentMore(view);
+  }
+  // 0.39.42 用户需求「光标所在序号按下 tab 键，自动将当前序号降级（类似
+  // obsidian 的效果，有序序号相同处理）」：光标在列表项行内（有序/无序/任务
+  // 同一口径）时，Tab 把**整行**缩进一级（嵌套子项），不再在光标处插缩进字符。
+  if (ranges.every((range) => LIST_ITEM_LINE_RE.test(view.state.doc.lineAt(range.from).text))) {
     return indentMore(view);
   }
   // 空选区：在每个光标处插入缩进单位（replaceSelection 原生支持多光标）
