@@ -61,3 +61,16 @@ export function parseBingRss(xml: string, limit = 5): WebSearchHit[] {
   }
   return hits;
 }
+
+/**
+ * 0.39.43 用户反馈「websearch 工具用起来好像每次只命中第一个关键词」：Bing
+ * RSS 对多词查询是 AND 语义，长查询常常只剩首个词的结果。查询序列=先完整
+ * 查询，多词时再补一条 `词1 OR 词2 …`（调用方合并去重后截到 limit）。
+ */
+export function buildBingQueries(query: string): string[] {
+  const base = query.trim().replace(/\s+/g, " ");
+  if (base === "") return [];
+  const words = [...new Set(base.split(" ").filter((word) => word.length > 0))];
+  if (words.length <= 1) return [base];
+  return [base, words.slice(0, 8).join(" OR ")];
+}

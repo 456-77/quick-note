@@ -187,6 +187,13 @@ export interface Settings {
    * 在对话框用户可以手动切换模型」）。设置页与 AI 对话面板共用这份缓存。
    */
   aiModelList: string[];
+  /**
+   * 联网搜索方式（0.39.43 用户需求「有些模型是自己支持 websearch」）：
+   * - tool：注入 Bing `web_search` 工具（默认，任何模型可用）；
+   * - native：模型自带联网搜索——不注入工具，系统提示引导它直接联网；
+   * - off：不提供联网能力（不注入工具，提示词要求不编造最新信息）。
+   */
+  aiWebMode: "tool" | "native" | "off";
   /** 附加请求头（0.39.24：部分网关要求自定义头，如 opencode 的
    *  `x-opencode-session: <任意会话串>`）。每行一条 `Key: Value`。 */
   aiExtraHeaders: string;
@@ -302,6 +309,7 @@ export const DEFAULTS: Settings = {
   aiApiKey: "",
   aiModel: "",
   aiModelList: [],
+  aiWebMode: "tool",
   aiExtraHeaders: "",
   aiVisionSystemPrompt: "",
   codeBlockWrap: true,

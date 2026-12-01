@@ -15,6 +15,7 @@ import { stepCountAtLeast, type Message } from "@xsai/shared-chat";
 import { streamText } from "@xsai/stream-text";
 import { rawTool } from "@xsai/tool";
 import { aiConfig, parseExtraHeaders } from "../aiVision";
+import { getSettings } from "../settings";
 import { mapXsaiEvent, type EventMapperState } from "./events";
 import { describeToolCall, executeTool } from "./executors";
 import { clipText } from "./paths";
@@ -46,7 +47,34 @@ export interface RunAgentOptions {
 }
 
 /** 工具循环上限：防止模型反复调用同一工具（第 N 步只出工具调用时不会再执行，留 2 步余量）。 */
-const MAX_STEPS = 10;
+// 0.39.43 用户反馈「这个执行着执行着为什么会自己停止下来？」：旧值 10 步对
+// 连续命令类任务（agent 反复 run_command 排查）太紧，一轮里超过 10 个工具调用
+// 就被 stopWhen 掐断，最后一个工具卡片永远停在「执行中」。提到 30 步，并在
+// 收尾时把未执行的工具补一条失败结果（见 runOnce）。
+const MAX_STEPS = 30;
+
+/** 达到步数上限/中途结束时，未收到结果的工具调用补一条说明（UI 卡片不再挂着）。 */
+function settlePendingTools(
+  pending: Map<string, string>,
+  onEvent: (event: AgentEvent) => void,
+  reason: string,
+): void {
+  if (pending.size === 0) return;
+  for (const [id, name] of pending) {
+    onEvent({
+      type: "tool.result",
+      id,
+      name,
+      ok: false,
+      result: JSON.stringify({
+        ok: false,
+        summary: reason,
+        error: reason,
+      }),
+    });
+  }
+  pending.clear();
+}
 
 function extraHeadersObject(raw: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -68,8 +96,17 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: 
   }
 }
 
-function buildTools(runtime: ToolRuntime, onEvent: (event: AgentEvent) => void) {
-  return TOOL_DEFS.map((def: ToolDef) =>
+function buildTools(
+  runtime: ToolRuntime,
+  onEvent: (event: AgentEvent) => void,
+  options: { dropWebSearch: boolean },
+) {
+  return TOOL_DEFS.filter(
+    // 0.39.43 用户需求「有些模型是自己支持 websearch」：模型自带联网时不再
+    // 注入 Bing 工具（避免模型退而求其次用 RSS 结果），由系统提示引导它直接
+    // 联网检索；彻底关闭联网时同样不注入。
+    (def: ToolDef) => !(options.dropWebSearch && def.name === "web_search"),
+  ).map((def: ToolDef) =>
     rawTool({
       name: def.name,
       description: def.description,
@@ -137,9 +174,14 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
   // 设置里允许填完整 /chat/completions 地址（识图链路支持），xsAI 需要的是 API 根
   const baseURL = cfg.baseUrl.replace(/\/+$/, "").replace(/\/chat\/completions$/i, "");
   const headers = extraHeadersObject(cfg.extraHeaders);
-  const tools = buildTools(options.runtime, options.onEvent);
+  // 0.39.43 用户需求「有些模型是自己支持 websearch」：AI 设置里选「模型自带」
+  // 或「关闭」时不再注入 Bing 工具，由系统提示引导模型的行为。
+  const webMode = getSettings().aiWebMode ?? "tool";
+  const tools = buildTools(options.runtime, options.onEvent, {
+    dropWebSearch: webMode !== "tool",
+  });
   const messages = [
-    { role: "system", content: buildSystemPrompt(options.context) },
+    { role: "system", content: buildSystemPrompt(options.context, { webMode }) },
     ...options.messages,
   ] as Message[];
 
@@ -149,6 +191,8 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
     let streamError: string | null = null;
     /** 是否已经向 UI 发过事件：发过就不能整轮重试（工具可能已执行）。 */
     let emitted = false;
+    /** 已开始但还没收到结果的工具（收尾时补一条失败结果，卡片不挂着「执行中」）。 */
+    const pendingTools = new Map<string, string>();
 
     const result = streamText({
       baseURL,
@@ -179,12 +223,16 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
         if (done) break;
         for (const event of mapXsaiEvent(value, state)) {
           emitted = true;
+          if (event.type === "tool.start") pendingTools.set(event.id, event.name);
+          if (event.type === "tool.result") pendingTools.delete(event.id);
           if (event.type === "text.delta") text += event.delta;
           if (event.type === "error") streamError = event.message;
           options.onEvent(event);
         }
       }
     } catch (error) {
+      // 中断/网络错误：已开始的工具不会再有结果——补失败结果，卡片不挂着
+      settlePendingTools(pendingTools, options.onEvent, "执行中断，该工具调用没有完成");
       if (options.signal.aborted) {
         const aborted = new Error("已停止生成");
         aborted.name = "AbortError";
@@ -197,14 +245,29 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
     }
 
     if (streamError) {
+      settlePendingTools(pendingTools, options.onEvent, "执行中断，该工具调用没有完成");
       const error = new Error(streamError) as Error & { emitted?: boolean };
       error.emitted = emitted;
       throw error;
     }
     if (options.signal.aborted) {
+      settlePendingTools(pendingTools, options.onEvent, "已停止，该工具调用没有执行");
       const aborted = new Error("已停止生成");
       aborted.name = "AbortError";
       throw aborted;
+    }
+
+    // stopWhen 达到步数上限（或流提前结束）时，最后一批工具调用不会被执行：
+    // 0.39.43 用户反馈「执行着执行着为什么自己停止下来」——补失败结果 + 可见提示
+    if (pendingTools.size > 0) {
+      settlePendingTools(
+        pendingTools,
+        options.onEvent,
+        "本轮工具调用达到上限，该调用未执行；可以继续发消息让我接着做。",
+      );
+      const hint = "\n\n（本轮工具调用达到上限，先停在这里；直接说「继续」我会接着做。）";
+      text += hint;
+      options.onEvent({ type: "text.delta", delta: hint });
     }
 
     options.onEvent({ type: "done", text });

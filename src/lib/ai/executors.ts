@@ -27,7 +27,7 @@ import {
 import { extractImageRefs, imageMimeOf, isImagePath, type ImageRef } from "./images";
 import { clipText, normalizeVaultPath, splitNotePath } from "./paths";
 import type { ToolDef, ToolResult, ToolRuntime } from "./types";
-import { parseBingRss } from "./webSearch";
+import { buildBingQueries, parseBingRss, type WebSearchHit } from "./webSearch";
 import { enqueueVaultWrite, releasePath, tryAcquirePath } from "./writeGateway";
 
 const OWNER = "agent-ts";
@@ -384,38 +384,56 @@ const SEARCH_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36";
 
 /** 联网搜索：Bing RSS（免 key），走现有 Rust http_request（rustls/WebPki）。 */
+/** 单次 Bing RSS 查询（HTTP + 解析）。 */
+async function fetchBingRss(query: string, limit: number): Promise<WebSearchHit[]> {
+  const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&count=${limit}`;
+  const response = await httpRequest({
+    method: "GET",
+    url,
+    headers: [{ name: "User-Agent", value: SEARCH_USER_AGENT }],
+    timeoutMs: 25_000,
+    tls: "webpki",
+  });
+  if (response.status !== 200) throw new Error(`Bing 返回 HTTP ${response.status}`);
+  return parseBingRss(decodeBase64Utf8(response.bodyBase64), limit);
+}
+
 async function webSearch(def: ToolDef, args: Record<string, unknown>): Promise<ToolResult> {
   const query = asString(args.query)?.trim();
   if (!query) return errorResult("搜索失败", "query 不能为空");
   const limit = asInt(args.limit, 5, 1, 10);
-  const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&count=${limit}`;
-  try {
-    const response = await httpRequest({
-      method: "GET",
-      url,
-      headers: [{ name: "User-Agent", value: SEARCH_USER_AGENT }],
-      timeoutMs: 25_000,
-      tls: "webpki",
-    });
-    if (response.status !== 200) {
-      return errorResult("搜索失败", `Bing 返回 HTTP ${response.status}`);
+  // 0.39.43 用户反馈「每次只命中第一个关键词」：先完整查询，多词时再用
+  // `词1 OR 词2 …` 补一轮，合并去重后截到 limit（详见 buildBingQueries）。
+  const hits: WebSearchHit[] = [];
+  const seen = new Set<string>();
+  let lastError: unknown = null;
+  for (const single of buildBingQueries(query)) {
+    if (hits.length >= limit) break;
+    try {
+      for (const hit of await fetchBingRss(single, limit)) {
+        if (seen.has(hit.link)) continue;
+        seen.add(hit.link);
+        hits.push(hit);
+        if (hits.length >= limit) break;
+      }
+    } catch (error) {
+      lastError = error;
     }
-    const xml = decodeBase64Utf8(response.bodyBase64);
-    const hits = parseBingRss(xml, limit);
-    if (hits.length === 0) {
-      return okResult(`没有搜到「${query}」`, "没有搜到结果，可以换个关键词。");
-    }
-    const data = hits
-      .map((hit, index) => `${index + 1}. ${hit.title}\n   ${hit.link}\n   ${hit.snippet}`)
-      .join("\n\n");
-    return okResult(`搜索「${query}」得到 ${hits.length} 条结果`, clipText(data, def.maxOutputChars));
-  } catch (error) {
-    const message = (error instanceof Error ? error.message : String(error)).replace(
-      "无法连接同步服务器",
-      "无法连接服务器",
-    );
-    return errorResult("搜索失败", message);
   }
+  if (hits.length === 0) {
+    if (lastError) {
+      const message = (lastError instanceof Error ? lastError.message : String(lastError)).replace(
+        "无法连接同步服务器",
+        "无法连接服务器",
+      );
+      return errorResult("搜索失败", message);
+    }
+    return okResult(`没有搜到「${query}」`, "没有搜到结果，可以换个关键词。");
+  }
+  const data = hits
+    .map((hit, index) => `${index + 1}. ${hit.title}\n   ${hit.link}\n   ${hit.snippet}`)
+    .join("\n\n");
+  return okResult(`搜索「${query}」得到 ${hits.length} 条结果`, clipText(data, def.maxOutputChars));
 }
 
 async function runCommand(

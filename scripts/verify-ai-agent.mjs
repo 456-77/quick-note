@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url";
 import { clipText, normalizeVaultPath, splitNotePath } from "../src/lib/ai/paths.ts";
 import { mapXsaiEvent } from "../src/lib/ai/events.ts";
 import { extractImageRefs } from "../src/lib/ai/images.ts";
-import { parseBingRss } from "../src/lib/ai/webSearch.ts";
+import { buildBingQueries, parseBingRss } from "../src/lib/ai/webSearch.ts";
 import { collectModelIds, modelsUrlOf } from "../src/lib/ai/models.ts";
+
 import {
   attachmentPromptBlock,
   attachmentTypeLabel,
@@ -192,6 +193,17 @@ assert(collectModelIds({ models: [{ name: "qwen" }, { model: "kimi" }] })[1] ===
 assert(collectModelIds(["a", "a", " b "])[1] === "b" && collectModelIds(["a", "a", " b "]).length === 2, "字符串数组去重去空白");
 assert(collectModelIds({ data: [42, null, { id: "" }, { id: "ok" }] }).join(",") === "ok", "垃圾项跳过");
 assert(collectModelIds({}).length === 0, "无列表返回空");
+
+// ---- web_search 多关键词（0.39.43：避免 Bing 只命中第一个词） ----
+assert(
+  JSON.stringify(buildBingQueries("分屏 滚动 修复")) === JSON.stringify(["分屏 滚动 修复", "分屏 OR 滚动 OR 修复"]),
+  "多词：完整查询 + OR 补充查询",
+);
+assert(JSON.stringify(buildBingQueries("quick-note")) === JSON.stringify(["quick-note"]), "单词：只有完整查询");
+assert(buildBingQueries("  a   b  ")[0] === "a b", "查询词空白归一");
+assert(buildBingQueries("a a b")[1] === "a OR b", "重复词去重");
+assert(buildBingQueries("").length === 0, "空查询返回空序列");
+assert(buildBingQueries("一 二 三 四 五 六 七 八 九 十")[1].split(" OR ").length === 8, "OR 查询最多 8 个词");
 
 if (failed > 0) {
   console.error(`\n验证失败：${failed} 条`);

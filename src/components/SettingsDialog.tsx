@@ -2456,6 +2456,32 @@ export default function SettingsDialog({
             )}
           </Row>
           <Row
+            label="联网搜索"
+            desc="Bing 工具：任何模型都能用（RSS 搜索）；模型自带：模型本身支持联网时选它，不再注入 Bing 工具；关闭：本次会话不联网。"
+            keywords="AI 联网 搜索 web search websearch 工具 native"
+          >
+            <span className="settings-segmented" role="tablist" aria-label="联网搜索方式">
+              {(
+                [
+                  ["tool", "Bing 工具"],
+                  ["native", "模型自带"],
+                  ["off", "关闭"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={(settings.aiWebMode ?? "tool") === value}
+                  className={`settings-segment${(settings.aiWebMode ?? "tool") === value ? " is-on" : ""}`}
+                  onClick={() => saveWithFlash({ aiWebMode: value })}
+                >
+                  {label}
+                </button>
+              ))}
+            </span>
+          </Row>
+          <Row
             label="识图系统提示词"
             desc="「AI 识别」发给模型的 system 消息，可规定输出格式（如只输出表格）。留空用内置默认。"
             tip="0.39.32 用户需求：设置后图片仍按框选范围识别，用户消息只保留一句中性任务描述。"

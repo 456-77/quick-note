@@ -966,6 +966,9 @@ export default function AiChatPanel({
     };
     runRef.current = run;
     setBusy(true);
+    // 0.39.43 用户反馈「手机上模型输出结果时，不要自动唤起输入弹窗」：发送后
+    // 就收起输入框焦点（手机键盘随之收起），输出期间不再顶着键盘看结果
+    if (isMobile()) inputRef.current?.blur();
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -1041,6 +1044,14 @@ export default function AiChatPanel({
         setError(e instanceof Error ? e.message : String(e));
       }
     } finally {
+      // 0.39.43：异常/中断路径下仍 running/waiting 的工具卡兜底标停（不再永远
+      // 显示「执行中」；引擎正常收尾时已补 tool.result）
+      for (const block of run.blocks) {
+        if (block.kind === "tool" && (block.status === "running" || block.status === "waiting")) {
+          block.status = "error";
+          block.summary = block.summary ?? "执行中断（已停止或达到单轮上限）";
+        }
+      }
       flushNow();
       runRef.current = null;
       abortRef.current = null;
@@ -1049,7 +1060,8 @@ export default function AiChatPanel({
         flushTimerRef.current = null;
       }
       setBusy(false);
-      requestAnimationFrame(() => inputRef.current?.focus());
+      // 移动端不自动聚焦输入框（会弹键盘挡结果）；桌面端保持历史行为
+      if (!isMobile()) requestAnimationFrame(() => inputRef.current?.focus());
     }
   };
 

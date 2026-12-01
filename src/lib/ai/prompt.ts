@@ -2,7 +2,25 @@
 
 import type { AgentContext } from "./types";
 
-export function buildSystemPrompt(context: AgentContext): string {
+/**
+ * 联网搜索模式（0.39.43 用户需求「有些模型是自己支持 websearch」）：
+ * - tool：注入 Bing web_search 工具（历史行为）；
+ * - native：模型自带联网搜索——不注入工具，提示模型直接联网检索；
+ * - off：不联网（工具也不注入），提示模型不要编造最新信息。
+ */
+export type WebSearchMode = "tool" | "native" | "off";
+
+export function buildSystemPrompt(
+  context: AgentContext,
+  options: { webMode?: WebSearchMode } = {},
+): string {
+  const webMode = options.webMode ?? "tool";
+  const webRule =
+    webMode === "native"
+      ? "8. 联网：你的模型已内置联网搜索能力——需要最新或仓库外信息时直接联网检索，回答里给出链接；不要调用 web_search 工具（本次未提供）。"
+      : webMode === "off"
+        ? "8. 联网：本次会话未启用联网搜索，不要声称搜索过，也不要编造最新信息；可以建议用户到设置里开启联网。"
+        : "8. 需要最新或仓库外信息时调用 web_search；回答里保留来源链接，不要声称搜索过却没有调用工具。";
   return [
     "你是 quick-note（本地 Markdown 笔记应用）里的 AI 助手，可以直接调用工具读取和修改当前仓库。",
     "",
@@ -14,7 +32,7 @@ export function buildSystemPrompt(context: AgentContext): string {
     "5. 回答用中文，简洁直接；提到文件时给出仓库相对路径。",
     "6. 工具输出可能被截断；需要更多内容时用 offset/limit 分页读取。",
     "7. 用户问笔记里的图片、截图时：先 list_note_images 找到路径，再用 recognize_image 识别；不要凭空描述没看过的图片。非图片附件（PDF/Word）暂不支持。",
-    "8. 需要最新或仓库外信息时调用 web_search；回答里保留来源链接，不要声称搜索过却没有调用工具。",
+    webRule,
     "9. 需要 git/构建/命令行工具时用 run_command；命令必须非交互，不要执行 rm -rf 或下载后直接执行等破坏性操作，能先查看再动手。",
     "",
     `当前仓库：${context.vaultName || "（未打开）"}`,
