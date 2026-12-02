@@ -11,12 +11,15 @@
  * 0.27：行内加了「重命名」（✎，就地输入新名，App 对所有带该标签的笔记做
  * `#旧 → #新` 多区间替换）与「置顶」（📌，置顶的标签排在自动标签之后、
  * 其余之前，按仓库记忆）。次要操作悬停才出现，不与标签名抢点击面积。
+ *
+ * 0.39.44：一级列表顶部加标签搜索（按名称过滤）；二级文件列表右键可置顶
+ * 文件（置顶的排最前，按仓库记忆）。
  */
 
 import { useEffect, useRef, useState } from "react";
 import { menuRefRightAlignedToViewport } from "../lib/menuClamp";
 import { normalizeTagName } from "../lib/tags";
-import { IconTag, IconX } from "./icons";
+import { IconPin, IconSearch, IconTag, IconX } from "./icons";
 
 export interface TagIndexEntry {
   name: string;
@@ -32,6 +35,10 @@ export default function TagDashboard({
   /** 置顶的标签名（App 按仓库分桶记忆）。 */
   pinnedTags,
   onTogglePin,
+  /** 二级文件列表里置顶的文件路径（0.39.44 用户需求「进入标签栏二级界面，
+   *  可以右键文件设置置顶」）。 */
+  pinnedFiles,
+  onToggleFilePin,
   /** 重命名：对所有带该标签的笔记做替换；名字合法性在这里校验。 */
   onRename,
   onPickTag,
@@ -46,6 +53,8 @@ export default function TagDashboard({
   activeTag: string | null;
   pinnedTags: string[];
   onTogglePin: (tag: string) => void;
+  pinnedFiles: string[];
+  onToggleFilePin: (path: string) => void;
   onRename: (from: string, to: string) => void;
   onPickTag: (tag: string) => void;
   onBack: () => void;
@@ -59,6 +68,10 @@ export default function TagDashboard({
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   /** 行尾 ⋯ 菜单：当前标签 + 锚点（视口坐标）。 */
   const [rowMenu, setRowMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
+  /** 一级列表的标签搜索词（0.39.44 用户需求「标签栏上面添加搜索功能」）。 */
+  const [query, setQuery] = useState("");
+  /** 二级文件行的右键菜单（置顶/取消置顶）。 */
+  const [fileMenu, setFileMenu] = useState<{ path: string; x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (renaming !== null) renameInputRef.current?.focus({ preventScroll: true });
@@ -114,6 +127,37 @@ export default function TagDashboard({
     </>
   ) : null;
 
+  /** 二级文件行的右键菜单（0.39.44）：置顶/取消置顶，与标签行菜单同款外观。 */
+  const fileMenuElement = fileMenu ? (
+    <>
+      <div
+        className="menu-backdrop"
+        onClick={() => setFileMenu(null)}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setFileMenu(null);
+        }}
+      />
+      <div
+        className="context-menu tag-dash-menu"
+        role="menu"
+        ref={menuRefRightAlignedToViewport(fileMenu.x, fileMenu.y)}
+        style={{ left: fileMenu.x, top: fileMenu.y }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onToggleFilePin(fileMenu.path);
+            setFileMenu(null);
+          }}
+        >
+          {pinnedFiles.includes(fileMenu.path) ? "取消置顶" : "置顶"}
+        </button>
+      </div>
+    </>
+  ) : null;
+
   const commitRename = () => {
     if (renaming === null) return;
     const next = normalizeTagName(draft);
@@ -137,6 +181,13 @@ export default function TagDashboard({
 
   if (activeTag !== null) {
     const entry = tags.find((tag) => tag.name === activeTag);
+    const notePaths = entry?.notes ?? [];
+    const pinSet = new Set(pinnedFiles);
+    // 0.39.44：置顶文件排最前（按置顶先后），其余保持标签索引原序
+    const orderedNotes = [
+      ...pinnedFiles.filter((path) => notePaths.includes(path)),
+      ...notePaths.filter((path) => !pinSet.has(path)),
+    ];
     return (
       <div className="tag-dash">
         <button type="button" className="tag-dash-back" onClick={onBack}>
@@ -188,19 +239,30 @@ export default function TagDashboard({
             <span className="tag-dash-rename-hint">回车确认 · Esc 取消</span>
           </div>
         )}
-        {(entry?.notes ?? []).map((path) => (
+        {orderedNotes.map((path) => (
           <div
             key={path}
             role="button"
             tabIndex={0}
-            className={`tree-item tree-file${path === activePath ? " is-active" : ""}`}
+            className={`tree-item tree-file${path === activePath ? " is-active" : ""}${
+              pinSet.has(path) ? " is-pinned" : ""
+            }`}
             onClick={() => onOpen(path)}
             onKeyDown={(event) => {
               if (event.key === "Enter") onOpen(path);
             }}
-            title={`${path}（点击打开）`}
+            onContextMenu={(event) => {
+              // 0.39.44 用户需求：二级界面右键文件设置置顶
+              event.preventDefault();
+              setFileMenu({ path, x: event.clientX, y: event.clientY });
+            }}
+            title={`${path}（点击打开 · 右键置顶）`}
           >
-            <IconTag size={13} className="tree-icon" />
+            {pinSet.has(path) ? (
+              <IconPin size={13} className="tree-icon tree-icon-pin" />
+            ) : (
+              <IconTag size={13} className="tree-icon" />
+            )}
             <span className="tree-label">{path.slice(path.lastIndexOf("/") + 1)}</span>
             <span className="tag-dash-chips">
               {(noteTags[path] ?? []).map((tag) => (
@@ -226,14 +288,51 @@ export default function TagDashboard({
           <div className="tree-empty">这个标签下暂时没有笔记。</div>
         )}
         {rowMenuElement}
+        {fileMenuElement}
       </div>
     );
   }
 
+  const searchTerm = query.trim().toLowerCase();
+  const visibleTags = searchTerm
+    ? tags.filter((tag) => tag.name.toLowerCase().includes(searchTerm))
+    : tags;
+
   return (
     <div className="tag-dash">
+      {/* 0.39.44 用户需求「标签栏上面添加搜索功能」：按标签名过滤 */}
+      <div className="tag-dash-search">
+        <IconSearch size={13} className="tag-dash-search-icon" />
+        <input
+          type="text"
+          className="tag-dash-search-input"
+          value={query}
+          spellCheck={false}
+          placeholder="搜索标签…"
+          aria-label="搜索标签"
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              setQuery("");
+            }
+          }}
+        />
+        {query !== "" && (
+          <button
+            type="button"
+            className="tag-dash-search-clear"
+            aria-label="清除标签搜索"
+            title="清除"
+            onClick={() => setQuery("")}
+          >
+            <IconX size={10} />
+          </button>
+        )}
+      </div>
       {loading && <div className="tree-empty">正在扫描仓库标签…</div>}
-      {tags.map((tag) => {
+      {visibleTags.map((tag) => {
         const isPinned = pinnedTags.includes(tag.name);
         return (
           <div
@@ -297,6 +396,9 @@ export default function TagDashboard({
           </div>
         );
       })}
+      {visibleTags.length === 0 && !loading && (
+        <div className="tree-empty">没有匹配「{query.trim()}」的标签</div>
+      )}
 
       {rowMenuElement}
     </div>

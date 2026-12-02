@@ -210,6 +210,16 @@ export interface Settings {
    */
   codeBlockWrap: boolean;
   /**
+   * Markdown 正文字号（px，0.39.44 用户需求「添加设置，可以设置 md 正文字体
+   * 大小」）：实时/阅读模式的正文与标题按它排；源码模式保持等宽小字号。
+   */
+  markdownFontSize: number;
+  /**
+   * 代码块字号（px，0.39.44 用户需求「代码块中字体大小」）：实时模式里围栏
+   * 代码块的绝对字号（旧观感是正文的 0.85 倍 ≈ 13.6px）。
+   */
+  codeBlockFontSize: number;
+  /**
    * 最近文件是否包含其他仓库（0.39.23 用户反馈「最近的文件为什么会显示别的仓库
    * 文件」）：默认只显示当前仓库；开启后「最近打开」模式下追加其他仓库的条目
    * （带仓库名标识，回车会切换到那个仓库打开）。
@@ -313,6 +323,8 @@ export const DEFAULTS: Settings = {
   aiExtraHeaders: "",
   aiVisionSystemPrompt: "",
   codeBlockWrap: true,
+  markdownFontSize: 16,
+  codeBlockFontSize: 14,
   mobileFontScale: 1,
   updateChannel: "stable",
 };

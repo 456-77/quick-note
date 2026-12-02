@@ -590,6 +590,9 @@ export default function FileTree({
   pinnedFavorites,
   recents,
   workingFiles,
+  workingGroups,
+  workingFileGroups,
+  onWorkingGroupMenu,
   hiddenDirs,
   focusDir,
   onFocusClear,
@@ -616,6 +619,11 @@ export default function FileTree({
   recents: string[];
   /** 工作文件（0.39.31）：按加入顺序展示的扁平列表。 */
   workingFiles?: string[];
+  /** 工作文件分类（0.39.44）：分类名（创建顺序）+ 文件→分类映射（缺省 = 根分类）。 */
+  workingGroups?: string[];
+  workingFileGroups?: Record<string, string>;
+  /** 分类头的 ⋯ / 右键菜单（重命名、删除），由 App 弹菜单。 */
+  onWorkingGroupMenu?: (group: string, x: number, y: number) => void;
   /** 被隐藏的一级目录集合（目录筛选，0.20 用户反馈：目录太多干扰阅读）。 */
   hiddenDirs?: ReadonlySet<string>;
   /** 「只显示选定目录」焦点（0.36.1 用户反馈，移动端大仓库）：只列该目录子树。 */
@@ -704,37 +712,101 @@ export default function FileTree({
     }
 
   if (view === "working") {
+    const groupOf = workingFileGroups ?? {};
+    const groupNames = workingGroups ?? [];
+    const knownGroups = new Set(groupNames);
+    const all = flatNotes ?? [];
+    // 0.39.44 用户需求「这个工作空间，右键新建一个分类。将文件添加到工作空间
+    // 时可以选择添加到哪一个分类下。默认是根分类」：按分类分组展示，分类内
+    // 保持加入顺序；分类被删/改名后残留映射的条目按根分类展示。
+    const groups = groupNames.map((name) => ({
+      name,
+      nodes: all.filter((node) => groupOf[node.path] === name),
+    }));
+    const rootNodes = all.filter((node) => !knownGroups.has(groupOf[node.path]));
+    const hasGroups = groups.length > 0;
+    const renderRow = (node: TreeNode) => (
+      <NoteRow
+        key={node.path}
+        node={node}
+        active={node.path === activePath}
+        favorite={favoriteSet.has(node.path)}
+        selected={selectedSet.has(node.path)}
+        dragPaths={[...selectedSet]}
+        onOpen={onOpen}
+        onEntryClick={onEntryClick}
+        onContext={onContext}
+        onReveal={onReveal}
+        kind={node.kind === "text" ? "text" : node.kind === "preview" ? "preview" : "markdown"}
+        leading={<IconBriefcase size={14} className="tree-icon" />}
+      />
+    );
     return (
       <div
         className="tree is-filtered"
         onContextMenu={(event) => {
           // 0.39.38：条目自己带右键菜单（冒泡上来直接放过），空白/空态区域
-          // 交给 App 的工作区菜单（清空工作文件）
+          // 交给 App 的工作区菜单（新建分类 / 清空工作文件）
           if ((event.target as HTMLElement).closest(".tree-item")) return;
           onBlankContext?.(event);
         }}
       >
-        {(!flatNotes || flatNotes.length === 0) && (
+        {all.length === 0 && !hasGroups && (
           <div className="tree-empty">
             工作文件还是空的。在文件或标签头上右键「添加到工作文件」。
           </div>
         )}
-        {flatNotes?.map((node) => (
-          <NoteRow
-            key={node.path}
-            node={node}
-            active={node.path === activePath}
-            favorite={favoriteSet.has(node.path)}
-            selected={selectedSet.has(node.path)}
-            dragPaths={[...selectedSet]}
-            onOpen={onOpen}
-            onEntryClick={onEntryClick}
-            onContext={onContext}
-            onReveal={onReveal}
-            kind={node.kind === "text" ? "text" : node.kind === "preview" ? "preview" : "markdown"}
-            leading={<IconBriefcase size={14} className="tree-icon" />}
-          />
-        ))}
+        {hasGroups && (
+          <>
+            {groups.map((group) => (
+              <div key={group.name} className="tree-group">
+                <div
+                  className="tree-item tree-group-head"
+                  title={`分类「${group.name}」：${group.nodes.length} 个文件（右键重命名 / 删除）`}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    onWorkingGroupMenu?.(group.name, event.clientX, event.clientY);
+                  }}
+                >
+                  <IconFolder size={14} className="tree-icon" />
+                  <span className="tree-label">{group.name}</span>
+                  <span className="tree-group-count">{group.nodes.length}</span>
+                  <button
+                    type="button"
+                    className="tree-more"
+                    aria-label={`分类 ${group.name} 的操作`}
+                    title="重命名 / 删除分类"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      onWorkingGroupMenu?.(group.name, rect.right, rect.bottom);
+                    }}
+                  >
+                    ⋯
+                  </button>
+                </div>
+                {group.nodes.map(renderRow)}
+                {group.nodes.length === 0 && (
+                  <div className="tree-empty tree-group-empty">
+                    分类为空。右键文件「移到分类…」放进来。
+                  </div>
+                )}
+              </div>
+            ))}
+            <div className="tree-group">
+              <div className="tree-item tree-group-head" title={`根分类：${rootNodes.length} 个文件`}>
+                <IconFolder size={14} className="tree-icon" />
+                <span className="tree-label">根分类</span>
+                <span className="tree-group-count">{rootNodes.length}</span>
+              </div>
+              {rootNodes.map(renderRow)}
+              {rootNodes.length === 0 && (
+                <div className="tree-empty tree-group-empty">根分类为空。</div>
+              )}
+            </div>
+          </>
+        )}
+        {!hasGroups && all.map(renderRow)}
       </div>
     );
   }

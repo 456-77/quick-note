@@ -183,8 +183,15 @@ const FAVORITES_PIN_KEY = "quicknote.favorites.pin.v2";
  * 相对路径，插入顺序即展示顺序（越加越靠后）。
  */
 const WORKING_FILES_KEY = "quicknote.workingFiles.v1";
+/** 工作文件分类（按仓库分桶；0.39.44 用户需求「这个工作空间，右键新建一个
+ *  分类。将文件添加到工作空间时可以选择添加到哪一个分类下。默认是根分类」）。
+ *  结构：groups = 分类名（创建顺序），paths = 文件路径 → 分类名（缺省 = 根分类）。 */
+const WORKING_GROUPS_KEY = "quicknote.workingFileGroups.v1";
+type WorkingGroupState = { groups: string[]; paths: Record<string, string> };
 /** 标签列表置顶的存储键（按仓库分桶；0.27 用户反馈：标签也要置顶+重命名）。 */
 const TAGS_PIN_KEY = "quicknote.tags.pin.v1";
+/** 标签二级文件列表置顶的存储键（按仓库分桶；0.39.44 用户需求）。 */
+const TAG_FILES_PIN_KEY = "quicknote.tags.files.pin.v1";
 /** 固定标签页的存储键（按仓库分桶，同收藏）。 */
 const PINNED_TABS_KEY = "quicknote.ui.pinnedTabs";
 
@@ -585,6 +592,19 @@ export default function App() {
   const [favorites, setFavorites] = useState<string[]>([]);
   /** 工作文件（0.39.31，按仓库分桶；右键文件/标签头加入，顺序即展示顺序）。 */
   const [workingFiles, setWorkingFiles] = useState<string[]>([]);
+  /** 工作文件分类（0.39.44）：分类名（创建顺序）+ 文件→分类映射。 */
+  const [workingGroups, setWorkingGroups] = useState<string[]>([]);
+  const [workingFileGroups, setWorkingFileGroups] = useState<Record<string, string>>({});
+  /** 分类相关浮层：文件选择器 / 新建(重命名)输入 / 分类头菜单（0.39.44）。 */
+  const [workingGroupPicker, setWorkingGroupPicker] = useState<{ path: string; x: number; y: number } | null>(null);
+  const [workingGroupEditor, setWorkingGroupEditor] = useState<{
+    x: number;
+    y: number;
+    path: string | null;
+    rename: string | null;
+  } | null>(null);
+  const [workingGroupDraft, setWorkingGroupDraft] = useState("");
+  const [workingGroupMenu, setWorkingGroupMenu] = useState<{ group: string; x: number; y: number } | null>(null);
   /** 置顶的收藏（按仓库分桶，同收藏；收藏视图里排在最前）。 */
   const [pinnedFavorites, setPinnedFavorites] = useState<string[]>([]);
   /** 最近打开的笔记（本机 localStorage，新的在前）。0.39.23 起每条带**仓库标注**
@@ -1204,16 +1224,152 @@ export default function App() {
     [vault],
   );
 
+  // 工作文件分类（0.39.44）：与工作文件同一套按仓库分桶存储
+  useEffect(() => {
+    if (!vault) return;
+    try {
+      const raw = localStorage.getItem(WORKING_GROUPS_KEY);
+      const map = raw ? (JSON.parse(raw) as Record<string, WorkingGroupState>) : {};
+      const entry = map[vault];
+      setWorkingGroups(Array.isArray(entry?.groups) ? entry.groups : []);
+      setWorkingFileGroups(entry?.paths && typeof entry.paths === "object" ? entry.paths : {});
+    } catch {
+      setWorkingGroups([]);
+      setWorkingFileGroups({});
+    }
+  }, [vault]);
+
+  const persistWorkingGroups = useCallback(
+    (groups: string[], paths: Record<string, string>) => {
+      try {
+        const raw = localStorage.getItem(WORKING_GROUPS_KEY);
+        const map = raw ? (JSON.parse(raw) as Record<string, WorkingGroupState>) : {};
+        if (vault) map[vault] = { groups, paths };
+        localStorage.setItem(WORKING_GROUPS_KEY, JSON.stringify(map));
+      } catch {
+        // 存不进去只影响下次启动的分类，不打断操作
+      }
+      setWorkingGroups(groups);
+      setWorkingFileGroups(paths);
+    },
+    [vault],
+  );
+
+  /** 把文件加入工作文件并归到指定分类（空串 = 根分类）。 */
+  const addWorkingFileToGroup = useCallback(
+    (path: string, group: string) => {
+      const known = group !== "" && workingGroups.includes(group);
+      const nextFiles = workingFiles.includes(path) ? workingFiles : [...workingFiles, path];
+      const nextPaths = { ...workingFileGroups };
+      if (known) nextPaths[path] = group;
+      else delete nextPaths[path];
+      if (nextFiles !== workingFiles) persistWorkingFiles(nextFiles);
+      persistWorkingGroups(workingGroups, nextPaths);
+      setStatus(known ? `已加入工作文件 · ${group}` : "已加入工作文件");
+    },
+    [workingFiles, workingFileGroups, workingGroups, persistWorkingFiles, persistWorkingGroups],
+  );
+
+  /** 新建分类（可同时把 path 加入该分类）。重名直接拒绝。 */
+  const createWorkingGroup = useCallback(
+    (name: string, path: string | null) => {
+      const trimmed = name.trim();
+      if (!trimmed) return false;
+      if (workingGroups.includes(trimmed)) {
+        setError("分类名已存在");
+        return false;
+      }
+      const nextGroups = [...workingGroups, trimmed];
+      const nextPaths = { ...workingFileGroups };
+      let nextFiles = workingFiles;
+      if (path) {
+        nextFiles = workingFiles.includes(path) ? workingFiles : [...workingFiles, path];
+        nextPaths[path] = trimmed;
+      }
+      if (nextFiles !== workingFiles) persistWorkingFiles(nextFiles);
+      persistWorkingGroups(nextGroups, nextPaths);
+      setStatus(`已新建分类「${trimmed}」`);
+      return true;
+    },
+    [workingFiles, workingFileGroups, workingGroups, persistWorkingFiles, persistWorkingGroups],
+  );
+
+  /** 重命名分类：文件映射跟着改。 */
+  const renameWorkingGroup = useCallback(
+    (from: string, to: string) => {
+      const trimmed = to.trim();
+      if (!trimmed || trimmed === from || workingGroups.includes(trimmed)) return;
+      const nextPaths: Record<string, string> = {};
+      for (const [path, group] of Object.entries(workingFileGroups)) {
+        nextPaths[path] = group === from ? trimmed : group;
+      }
+      persistWorkingGroups(
+        workingGroups.map((group) => (group === from ? trimmed : group)),
+        nextPaths,
+      );
+      setStatus(`分类「${from}」已重命名为「${trimmed}」`);
+    },
+    [workingFileGroups, workingGroups, persistWorkingGroups],
+  );
+
+  /** 删除分类：其中的文件回到根分类。 */
+  const deleteWorkingGroup = useCallback(
+    (name: string) => {
+      const nextPaths: Record<string, string> = {};
+      for (const [path, group] of Object.entries(workingFileGroups)) {
+        if (group !== name) nextPaths[path] = group;
+      }
+      persistWorkingGroups(
+        workingGroups.filter((group) => group !== name),
+        nextPaths,
+      );
+      setStatus(`已删除分类「${name}」，其中的文件回到根分类`);
+    },
+    [workingFileGroups, workingGroups, persistWorkingGroups],
+  );
+
+  /** 提交分类输入浮层（新建或重命名；新建时可带上来源文件）。 */
+  const commitWorkingGroupEditor = useCallback(() => {
+    const editor = workingGroupEditor;
+    if (!editor) return;
+    const name = workingGroupDraft.trim();
+    if (!name) {
+      setWorkingGroupEditor(null);
+      return;
+    }
+    if (editor.rename) {
+      if (name === editor.rename) {
+        setWorkingGroupEditor(null);
+        return;
+      }
+      if (workingGroups.includes(name)) {
+        setError("分类名已存在");
+        return;
+      }
+      renameWorkingGroup(editor.rename, name);
+      setWorkingGroupEditor(null);
+      return;
+    }
+    // 重名时 createWorkingGroup 报错并保留输入框，让用户直接改名
+    if (createWorkingGroup(name, editor.path)) setWorkingGroupEditor(null);
+  }, [workingGroupEditor, workingGroupDraft, workingGroups, renameWorkingGroup, createWorkingGroup]);
+
   /** 加入/移出工作文件（文件树右键、标签头右键、工作文件视图都走这里）。 */
   const toggleWorkingFile = useCallback(
     (path: string) => {
       const inList = workingFiles.includes(path);
-      persistWorkingFiles(
-        inList ? workingFiles.filter((p) => p !== path) : [...workingFiles, path],
-      );
+      if (inList) {
+        // 移出时清掉分类映射：下次加回按根分类处理，不跳回旧分类
+        const nextPaths = { ...workingFileGroups };
+        delete nextPaths[path];
+        persistWorkingFiles(workingFiles.filter((p) => p !== path));
+        persistWorkingGroups(workingGroups, nextPaths);
+      } else {
+        persistWorkingFiles([...workingFiles, path]);
+      }
       setStatus(inList ? "已从工作文件移除" : "已加入工作文件");
     },
-    [workingFiles, persistWorkingFiles],
+    [workingFiles, workingFileGroups, workingGroups, persistWorkingFiles, persistWorkingGroups],
   );
 
   /** 固定/取消固定标签：固定后置顶显示、不响应关闭，直到取消固定。 */
@@ -3288,6 +3444,9 @@ export default function App() {
     if (splitCtxRef.current) splitCtxRef.current.noteTags = map;
   }, [tagIndex.noteTags]);
   const [tagDashTag, setTagDashTag] = useState<string | null>(null);
+  /** 标签二级列表里置顶的文件（按仓库分桶；0.39.44 用户需求「进入标签栏二级
+   *  界面，可以右键文件设置置顶」）。 */
+  const [pinnedTagFiles, setPinnedTagFiles] = useState<string[]>([]);
   const [tagScanToken, setTagScanToken] = useState(0);
   /** 最近一次完成标签扫描的仓库：判断 loading 首显与静默刷新（0.36.1 防闪烁）。 */
   const lastTagScanVaultRef = useRef<string | null>(null);
@@ -3320,6 +3479,36 @@ export default function App() {
 
   const toggleTagPin = useCallback((name: string) => {
     setPinnedTagNames((prev) => (prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name]));
+  }, []);
+
+  // 标签二级文件置顶按仓库分桶读写（与标签置顶同一套模式）
+  useEffect(() => {
+    if (!vault) return;
+    try {
+      const raw = localStorage.getItem(TAG_FILES_PIN_KEY);
+      const map = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+      setPinnedTagFiles(Array.isArray(map[vault]) ? map[vault] : []);
+    } catch {
+      setPinnedTagFiles([]);
+    }
+  }, [vault]);
+
+  useEffect(() => {
+    if (!vault) return;
+    try {
+      const raw = localStorage.getItem(TAG_FILES_PIN_KEY);
+      const map = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+      map[vault] = pinnedTagFiles;
+      localStorage.setItem(TAG_FILES_PIN_KEY, JSON.stringify(map));
+    } catch {
+      // 存不进去只影响下次启动的置顶状态
+    }
+  }, [pinnedTagFiles, vault]);
+
+  const toggleTagFilePin = useCallback((path: string) => {
+    setPinnedTagFiles((prev) =>
+      prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path],
+    );
   }, []);
 
   // 标签扫描的输入键：只认 md 文件**路径清单的内容**，不认 entries 数组引用——
@@ -6597,6 +6786,15 @@ export default function App() {
     );
   }, [settings.mobileFontScale]);
 
+  // Markdown 正文字号 / 代码块字号（0.39.44 用户需求「添加设置，可以设置 md
+  // 正文字体大小，代码块中字体大小」）：写 CSS 变量，实时/阅读模式生效
+  // （源码模式保持等宽小字号——那是「源码」语义）。
+  useEffect(() => {
+    const root = document.documentElement.style;
+    root.setProperty("--qn-live-font-size", `${settings.markdownFontSize || 16}px`);
+    root.setProperty("--qn-code-font-size", `${settings.codeBlockFontSize || 14}px`);
+  }, [settings.markdownFontSize, settings.codeBlockFontSize]);
+
   // 沉浸进出伴随容器高度变化：过渡结束后补一次测量，防高度图陈旧导致
   // 行号/点击整体漂移（CM6 异步变高必须 requestMeasure 的铁律）
   useEffect(() => {
@@ -8852,6 +9050,19 @@ export default function App() {
         setAiSelMenu(null);
         return;
       }
+      // 0.39.44 工作文件分类浮层（输入框 > 分类选择器 > 分类头菜单，最上层先关）
+      if (workingGroupEditor) {
+        setWorkingGroupEditor(null);
+        return;
+      }
+      if (workingGroupPicker) {
+        setWorkingGroupPicker(null);
+        return;
+      }
+      if (workingGroupMenu) {
+        setWorkingGroupMenu(null);
+        return;
+      }
       if (workspaceMenu) {
         setWorkspaceMenu(null);
         return;
@@ -8886,7 +9097,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [renaming, creating, menu, vaultMenu, tabMenu, headingMenu, aiSelMenu, workspaceMenu, libraryPageOpen, captureManagerOpen, addWordDialog, ddlDialogOpen, rightTabPaths, cancelRename, cancelCreate, closeRightPane]);
+  }, [renaming, creating, menu, vaultMenu, tabMenu, headingMenu, aiSelMenu, workspaceMenu, workingGroupEditor, workingGroupPicker, workingGroupMenu, libraryPageOpen, captureManagerOpen, addWordDialog, ddlDialogOpen, rightTabPaths, cancelRename, cancelCreate, closeRightPane]);
 
   /** 命令面板的动作清单在 verifyRoundTrip 之后定义（动作里引用了它）。 */
 
@@ -9004,6 +9215,54 @@ export default function App() {
     return options;
   }, [vault, vaultRecents, settings]);
 
+  /**
+   * 工作文件菜单项（0.39.44 分类版）：不在列表 → 添加到工作文件（还没有分类
+   * 时直接进根分类，有分类时打开分类选择器）；已在列表 → 从工作文件移除 +
+   * 移到分类…。文件右键菜单与两种标签头菜单共用，close 负责收起当前菜单。
+   */
+  const workingFileMenuItems = (path: string, x: number, y: number, close: () => void) => {
+    if (workingFiles.includes(path)) {
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              toggleWorkingFile(path);
+              close();
+            }}
+          >
+            从工作文件移除
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setWorkingGroupPicker({ path, x, y });
+              close();
+            }}
+          >
+            移到分类…
+          </button>
+        </>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          if (workingGroups.length === 0) {
+            addWorkingFileToGroup(path, "");
+            close();
+            return;
+          }
+          setWorkingGroupPicker({ path, x, y });
+          close();
+        }}
+      >
+        添加到工作文件…
+      </button>
+    );
+  };
+
   // 0.34.0 移动端左抽屉分区化后，桌面侧栏与移动抽屉共用同一批内容组件——
   // Props 只写一份，两个分支各取所需。
   const renderTree = (view: "files" | "favorites" | "recents" | "working") => (
@@ -9016,6 +9275,9 @@ export default function App() {
       pinnedFavorites={pinnedFavorites}
       recents={recents}
       workingFiles={visibleWorkingFiles}
+      workingGroups={workingGroups}
+      workingFileGroups={workingFileGroups}
+      onWorkingGroupMenu={(group, x, y) => setWorkingGroupMenu({ group, x, y })}
       hiddenDirs={hiddenDirs}
       focusDir={treeFocusDir}
       onFocusClear={() => setTreeFocusDir(null)}
@@ -9053,6 +9315,8 @@ export default function App() {
       activeTag={tagDashTag}
       pinnedTags={pinnedTagNames}
       onTogglePin={toggleTagPin}
+      pinnedFiles={pinnedTagFiles}
+      onToggleFilePin={toggleTagFilePin}
       onRename={(from, to) => void renameTag(from, to)}
       onPickTag={setTagDashTag}
       onBack={() => setTagDashTag(null)}
@@ -9185,6 +9449,9 @@ export default function App() {
     headingMenu !== null ||
     aiSelMenu !== null ||
     workspaceMenu !== null ||
+    workingGroupEditor !== null ||
+    workingGroupPicker !== null ||
+    workingGroupMenu !== null ||
     conflict !== null;
 
   return (
@@ -10137,17 +10404,8 @@ export default function App() {
                 {favorites.includes(menu.path) ? "取消收藏" : "收藏"}
               </button>
             )}
-            {!menuMultiPaths && !menu.isDir && (
-              <button
-                type="button"
-                onClick={() => {
-                  toggleWorkingFile(menu.path);
-                  setMenu(null);
-                }}
-              >
-                {workingFiles.includes(menu.path) ? "从工作文件移除" : "添加到工作文件"}
-              </button>
-            )}
+            {!menuMultiPaths && !menu.isDir &&
+              workingFileMenuItems(menu.path, menu.x, menu.y, () => setMenu(null))}
             {!menuMultiPaths && favorites.includes(menu.path) && (
               <button
                 type="button"
@@ -10354,16 +10612,7 @@ export default function App() {
                   >
                     复制仓库相对路径
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      // 0.39.31 用户反馈「右键标签头可以将文件添加到工作文件中」
-                      toggleWorkingFile(tabMenu.path);
-                      setTabMenu(null);
-                    }}
-                  >
-                    {workingFiles.includes(tabMenu.path) ? "从工作文件移除" : "添加到工作文件"}
-                  </button>
+                  {workingFileMenuItems(tabMenu.path, tabMenu.x, tabMenu.y, () => setTabMenu(null))}
                   <button
                     type="button"
                     disabled={rightPreviews.length === 0}
@@ -10458,16 +10707,7 @@ export default function App() {
                 >
                   {isPinned ? "取消固定" : "固定标签"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    // 0.39.31 用户反馈「右键标签头可以将文件添加到工作文件中」
-                    toggleWorkingFile(tabMenu.path);
-                    setTabMenu(null);
-                  }}
-                >
-                  {workingFiles.includes(tabMenu.path) ? "从工作文件移除" : "添加到工作文件"}
-                </button>
+                {workingFileMenuItems(tabMenu.path, tabMenu.x, tabMenu.y, () => setTabMenu(null))}
                 {/* 0.39.38 用户反馈「右键标签头时，添加选项：复制文件，复制文件绝对，
                     相对地址，在资源管理器中打开」——与文件树右键菜单同口径 */}
                 <button
@@ -10752,18 +10992,179 @@ export default function App() {
                 </button>
               </>
             ) : (
+              <>
+                {/* 0.39.44 用户需求「这个工作空间，右键新建一个分类」 */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const menu = workspaceMenu;
+                    setWorkspaceMenu(null);
+                    setWorkingGroupDraft("");
+                    setWorkingGroupEditor({ x: menu.x, y: menu.y, path: null, rename: null });
+                  }}
+                >
+                  新建分类…
+                </button>
+                <div className="context-menu-sep" />
+                <button
+                  type="button"
+                  disabled={workingFiles.length === 0}
+                  onClick={() => {
+                    setWorkspaceMenu(null);
+                    persistWorkingFiles([]);
+                    // 分类定义保留（变成空分类），文件→分类映射一并清掉
+                    persistWorkingGroups(workingGroups, {});
+                    setStatus("工作文件已清空");
+                  }}
+                >
+                  清空工作文件（{workingFiles.length}）
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* 0.39.44 工作文件分类：添加/移动文件时选择目标分类（默认根分类） */}
+      {workingGroupPicker && (
+        <>
+          <div
+            className="menu-backdrop"
+            onClick={() => setWorkingGroupPicker(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setWorkingGroupPicker(null);
+            }}
+          />
+          <div
+            className="context-menu"
+            ref={menuRefClampedToViewport(workingGroupPicker.x, workingGroupPicker.y)}
+            style={{ left: workingGroupPicker.x, top: workingGroupPicker.y }}
+          >
+            <div className="context-menu-caption">添加到工作文件</div>
+            <button
+              type="button"
+              onClick={() => {
+                addWorkingFileToGroup(workingGroupPicker.path, "");
+                setWorkingGroupPicker(null);
+              }}
+            >
+              {workingFileGroups[workingGroupPicker.path] ? "根分类" : "根分类（默认）"}
+            </button>
+            {workingGroups.map((group) => (
               <button
+                key={group}
                 type="button"
-                disabled={workingFiles.length === 0}
                 onClick={() => {
-                  setWorkspaceMenu(null);
-                  persistWorkingFiles([]);
-                  setStatus("工作文件已清空");
+                  addWorkingFileToGroup(workingGroupPicker.path, group);
+                  setWorkingGroupPicker(null);
                 }}
               >
-                清空工作文件（{workingFiles.length}）
+                {workingFileGroups[workingGroupPicker.path] === group ? `✓ ${group}` : group}
               </button>
-            )}
+            ))}
+            <div className="context-menu-sep" />
+            <button
+              type="button"
+              onClick={() => {
+                const picker = workingGroupPicker;
+                setWorkingGroupPicker(null);
+                setWorkingGroupDraft("");
+                setWorkingGroupEditor({ x: picker.x, y: picker.y, path: picker.path, rename: null });
+              }}
+            >
+              ＋ 新建分类…
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* 0.39.44 工作文件分类：新建/重命名分类的输入浮层 */}
+      {workingGroupEditor && (
+        <>
+          <div
+            className="menu-backdrop"
+            onClick={() => setWorkingGroupEditor(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setWorkingGroupEditor(null);
+            }}
+          />
+          <div
+            className="context-menu working-group-editor"
+            ref={menuRefClampedToViewport(workingGroupEditor.x, workingGroupEditor.y)}
+            style={{ left: workingGroupEditor.x, top: workingGroupEditor.y }}
+          >
+            <div className="context-menu-caption">
+              {workingGroupEditor.rename ? "重命名分类" : "新建分类"}
+            </div>
+            <input
+              autoFocus
+              className="working-group-input"
+              value={workingGroupDraft}
+              spellCheck={false}
+              placeholder="分类名"
+              onChange={(event) => setWorkingGroupDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitWorkingGroupEditor();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setWorkingGroupEditor(null);
+                }
+              }}
+            />
+            <div className="working-group-actions">
+              <button type="button" className="is-primary" onClick={commitWorkingGroupEditor}>
+                确定
+              </button>
+              <button type="button" onClick={() => setWorkingGroupEditor(null)}>
+                取消
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* 0.39.44 工作文件分类头菜单：重命名 / 删除 */}
+      {workingGroupMenu && (
+        <>
+          <div
+            className="menu-backdrop"
+            onClick={() => setWorkingGroupMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setWorkingGroupMenu(null);
+            }}
+          />
+          <div
+            className="context-menu"
+            ref={menuRefClampedToViewport(workingGroupMenu.x, workingGroupMenu.y)}
+            style={{ left: workingGroupMenu.x, top: workingGroupMenu.y }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const menu = workingGroupMenu;
+                setWorkingGroupMenu(null);
+                setWorkingGroupDraft(menu.group);
+                setWorkingGroupEditor({ x: menu.x, y: menu.y, path: null, rename: menu.group });
+              }}
+            >
+              重命名分类…
+            </button>
+            <button
+              type="button"
+              className="danger"
+              onClick={() => {
+                deleteWorkingGroup(workingGroupMenu.group);
+                setWorkingGroupMenu(null);
+              }}
+            >
+              删除分类
+            </button>
           </div>
         </>
       )}

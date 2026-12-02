@@ -106,7 +106,9 @@ type Block = TextBlock | ToolBlock;
  *  （可能追加了 @ 引用文件/选中文本），历史里保留它，后续追问还能看到上下文。 */
 type Turn =
   | { role: "user"; content: string; display?: string; attachments?: AttachmentMeta[] }
-  | { role: "assistant"; content: string; blocks?: Block[] };
+  /** elapsedMs：本轮从发问到收尾的耗时（0.39.44 用户需求「生成完后才有复制选项
+   *  和生成时间」）；旧历史没有这个字段，渲染时不显示时间。 */
+  | { role: "assistant"; content: string; blocks?: Block[]; elapsedMs?: number };
 
 /** 一次会话（历史对话列表的一行）。 */
 type Session = { id: string; title: string; createdAt: number; updatedAt: number; turns: Turn[] };
@@ -114,13 +116,15 @@ type Session = { id: string; title: string; createdAt: number; updatedAt: number
 /** 本次输入附带的选中文本（不落进历史消息的 display，只并进 content）。 */
 type ContextChip = { id: number; label: string; text: string };
 
-/** 正在跑的一轮 agent：blocks/text 先写 ref，40ms 合帧刷进会话状态。 */
+/** 正在跑的一轮 agent：blocks/text 先写 ref，40ms 合帧刷进会话状态。
+ *  startedAt 用于收尾时计算生成耗时（0.39.44）。 */
 type RunState = {
   sessionId: string;
   turnIndex: number;
   blocks: Block[];
   text: string;
   hadTool: boolean;
+  startedAt: number;
 };
 
 const SESSION_KEY = "quicknote.aiChatSessions.v1";
@@ -150,6 +154,24 @@ const dirName = (path: string) => {
   const index = path.lastIndexOf("/");
   return index < 0 ? "" : path.slice(0, index);
 };
+
+/** 运行中计时（ZCode 同款「4 分 25 秒」；不足一分钟只显示秒）。 */
+function formatRunElapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest === 0 ? `${minutes} 分` : `${minutes} 分 ${rest} 秒`;
+}
+
+/** 回复生成耗时（ZCode 同款 `00:51`；超过一小时带小时段）。 */
+function formatReplyElapsed(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
+}
 
 function newSessionId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -214,7 +236,15 @@ function normalizeTurn(value: unknown): Turn | null {
     const blocks = Array.isArray(raw.blocks)
       ? raw.blocks.map(normalizeBlock).filter((block): block is Block => block !== null)
       : undefined;
-    return { role: "assistant", content: raw.content, blocks };
+    return {
+      role: "assistant",
+      content: raw.content,
+      blocks,
+      elapsedMs:
+        typeof raw.elapsedMs === "number" && Number.isFinite(raw.elapsedMs) && raw.elapsedMs >= 0
+          ? raw.elapsedMs
+          : undefined,
+    };
   }
   return null;
 }
@@ -451,6 +481,10 @@ export default function AiChatPanel({
 
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  /** 本轮开始时刻（0.39.44 运行中计时行用；null = 没有在跑）。 */
+  const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
+  /** 运行中已用秒数（每秒刷新一次）。 */
+  const [runElapsedSec, setRunElapsedSec] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   /**
@@ -694,6 +728,19 @@ export default function AiChatPanel({
     if (list) list.scrollTop = list.scrollHeight;
     return () => window.clearTimeout(timer);
   }, [active]);
+
+  // 运行中计时（0.39.44 用户需求「参考 zcode 要有运行提示。左侧动态动画，右侧
+  // 显示执行时间」）：从本轮发问起每秒刷新，收尾时归零。
+  useEffect(() => {
+    if (!busy || runStartedAt === null) {
+      setRunElapsedSec(0);
+      return;
+    }
+    const tick = () => setRunElapsedSec(Math.max(0, Math.floor((Date.now() - runStartedAt) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [busy, runStartedAt]);
 
   // 新消息 / 思考中占位 / 流式增量出现后滚到底
   useEffect(() => {
@@ -963,9 +1010,11 @@ export default function AiChatPanel({
       blocks: [],
       text: "",
       hadTool: false,
+      startedAt: Date.now(),
     };
     runRef.current = run;
     setBusy(true);
+    setRunStartedAt(run.startedAt);
     // 0.39.43 用户反馈「手机上模型输出结果时，不要自动唤起输入弹窗」：发送后
     // 就收起输入框焦点（手机键盘随之收起），输出期间不再顶着键盘看结果
     if (isMobile()) inputRef.current?.blur();
@@ -1053,6 +1102,18 @@ export default function AiChatPanel({
         }
       }
       flushNow();
+      // 0.39.44 用户需求「生成完回复后，才有复制选项，和生成时间」：收尾时把
+      // 本轮耗时写进 assistant 轮（历史持久化保留），完成后回复下方显示。
+      // 必须在 flushNow 之后——它整轮重建 turn，会丢掉这里写的字段。
+      const elapsedMs = Date.now() - run.startedAt;
+      patchSession(sessionId, (current) => {
+        const index = run.turnIndex;
+        const target = current.turns[index];
+        if (!target || target.role !== "assistant" || target.content === "") return current;
+        const nextTurns = current.turns.slice();
+        nextTurns[index] = { ...target, elapsedMs };
+        return { ...current, turns: nextTurns };
+      });
       runRef.current = null;
       abortRef.current = null;
       if (flushTimerRef.current !== null) {
@@ -1060,6 +1121,7 @@ export default function AiChatPanel({
         flushTimerRef.current = null;
       }
       setBusy(false);
+      setRunStartedAt(null);
       // 移动端不自动聚焦输入框（会弹键盘挡结果）；桌面端保持历史行为
       if (!isMobile()) requestAnimationFrame(() => inputRef.current?.focus());
     }
@@ -1169,6 +1231,10 @@ export default function AiChatPanel({
 
   const modelLabel = modelValue || "未配置模型";
 
+  /** 当前查看的会话是否就是正在跑的那一轮：切到别的历史会话时不显示运行行，
+   *  也不隐藏那个会话回复的操作条（runRef 不触发渲染，busy/计时刷新时读到最新值）。 */
+  const runningHere = busy && runRef.current?.sessionId === session?.id;
+
   return (
     <section
       className={`ai-panel${active ? " is-active" : " is-hidden"}`}
@@ -1262,12 +1328,7 @@ export default function AiChatPanel({
                         <ToolCard key={block.id} block={block} />
                       ),
                     )}
-                    {isPending && busy && index === turns.length - 1 && (
-                      <div className="ai-bubble is-pending">思考中…</div>
-                    )}
                   </div>
-                ) : isPending && busy && index === turns.length - 1 ? (
-                  <div className="ai-bubble is-pending">思考中…</div>
                 ) : (
                   <AiMarkdown text={turn.content} />
                 )
@@ -1286,7 +1347,12 @@ export default function AiChatPanel({
                   <div className="ai-bubble">{turn.display ?? turn.content}</div>
                 </>
               )}
-              {turn.role === "assistant" && !isPending && turn.content !== "" && (
+              {/* 0.39.44 用户需求「生成完回复后，才有复制选项和生成时间，而不是
+                  运行过程中就有复制选项」：正在跑的最后一条不显示操作条 */}
+              {turn.role === "assistant" &&
+                !isPending &&
+                turn.content !== "" &&
+                !(runningHere && index === turns.length - 1) && (
                 <div className="ai-msg-tools">
                   <button
                     type="button"
@@ -1306,11 +1372,25 @@ export default function AiChatPanel({
                       <IconPenLine size={13} />
                     </button>
                   )}
+                  {turn.elapsedMs !== undefined && (
+                    <span className="ai-msg-elapsed" title="生成耗时">
+                      {formatReplyElapsed(turn.elapsedMs)}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
           );
         })}
+        {/* 0.39.44 用户需求「agent 执行中，参考 zcode 要有运行提示。左侧动态
+            动画，右侧显示执行时间」：运行中在消息流末尾常驻一行（工具卡下方） */}
+        {runningHere && (
+          <div className="ai-running" role="status" aria-live="polite">
+            <span className="ai-running-spinner" aria-hidden />
+            <span className="ai-running-label">工作中</span>
+            <span className="ai-running-time">{formatRunElapsed(runElapsedSec)}</span>
+          </div>
+        )}
       </div>
 
       {error && <div className="ai-error">{error}</div>}

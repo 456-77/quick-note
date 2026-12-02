@@ -1159,6 +1159,42 @@ export default function SettingsDialog({
               }
             />
           </Row>
+          {/* 0.39.44 用户需求「添加设置，可以设置 md 正文字体大小，代码块中字体
+              大小」：实时/阅读模式的正文与代码块字号 */}
+          <Row
+            label="正文字号"
+            desc="Markdown 正文（实时/阅读模式）的字号，标题按比例跟随。"
+            tip="0.39.44 用户需求。13～22px；源码模式保持等宽小字号不受影响。"
+            keywords="字体 字号 正文 大小 font size"
+          >
+            <span className="settings-slider">
+              <DeferredSlider
+                min={13}
+                max={22}
+                step={1}
+                value={settings.markdownFontSize || 16}
+                onCommit={(value) => saveWithFlash({ markdownFontSize: value })}
+              />
+              <span className="settings-slider-value">{settings.markdownFontSize || 16}px</span>
+            </span>
+          </Row>
+          <Row
+            label="代码块字号"
+            desc="围栏代码块的绝对字号（行内代码仍按正文比例缩放）。"
+            tip="0.39.44 用户需求。11～20px；默认 14px 接近旧观感（正文的 0.85 倍）。"
+            keywords="代码块 字号 字体 大小 font code"
+          >
+            <span className="settings-slider">
+              <DeferredSlider
+                min={11}
+                max={20}
+                step={1}
+                value={settings.codeBlockFontSize || 14}
+                onCommit={(value) => saveWithFlash({ codeBlockFontSize: value })}
+              />
+              <span className="settings-slider-value">{settings.codeBlockFontSize || 14}px</span>
+            </span>
+          </Row>
 
           <Group>导出</Group>
           <Row
