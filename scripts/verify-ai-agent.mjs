@@ -220,6 +220,17 @@ const remoteUrls = extractRemoteImageUrls(
 assert(remoteUrls.length === 2, `远程图片去重（实际 ${remoteUrls.length}）`);
 assert(remoteUrls[0] === "https://x.test/a.png" && remoteUrls[1] === "https://x.test/b.jpg", "远程图片顺序");
 
+// ---- 0.39.47 文档阅读工具契约 ----
+{
+  const docTool = catalog.tools.find((tool) => tool.name === "read_document");
+  assert(docTool, "工具包含 read_document");
+  assert(docTool.parameters.properties.path, "read_document 需要 path");
+  assert(docTool.parameters.properties.page, "read_document 支持 page 续读");
+  const imageTool = catalog.tools.find((tool) => tool.name === "recognize_image");
+  assert(imageTool.parameters.properties.url, "recognize_image 支持远程 url");
+  assert(!(imageTool.parameters.required ?? []).includes("path"), "recognize_image 的 path 改为可选（与 url 二选一）");
+}
+
 // ---- 供应商模型列表（0.39.40：只填 Base URL / API Key，程序自动获取模型） ----
 assert(modelsUrlOf("https://open.bigmodel.cn/api/paas/v4") === "https://open.bigmodel.cn/api/paas/v4/models", "Base URL 拼 /models");
 assert(modelsUrlOf("https://x.test/v1/chat/completions") === "https://x.test/v1/models", "填到 chat/completions 也能归一");

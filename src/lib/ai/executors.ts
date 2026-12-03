@@ -12,6 +12,7 @@ import {
   httpRequest,
   listEntries,
   readBinary,
+  readDocxText,
   readNote,
   readNoteOptional,
   runShellCommand,
@@ -19,6 +20,7 @@ import {
   writeNote,
 } from "../api";
 import { aiRecognizeImage } from "../aiVision";
+import { extractPdfText } from "../pdfText";
 import {
   localAbsolutePath,
   resolveResourceRelative,
@@ -104,6 +106,8 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
       const target = String(args.url ?? args.path ?? "");
       return `识别图片 ${target}`;
     }
+    case "read_document":
+      return `阅读文档 ${String(args.path ?? "")}`;
     default:
       return name;
   }
@@ -513,11 +517,67 @@ async function recognizeRemoteImage(
   return okResult(`已识别远程图片（${text.length} 字）`, clipText(text, def.maxOutputChars), url);
 }
 
-function decodeBase64Utf8(base64: string): string {
+/**
+ * read_document（0.39.47 用户需求「agent 要支持阅读 pdf/word」）：
+ * PDF 走 pdfjs 文本层（扫描件明确提示）、docx 走 Rust zip 解析（纯文本结构）。
+ * 50MB 上限与 `read_note` 的截断口径一致，超长内容用 page 继续读。
+ */
+async function readDocument(
+  def: ToolDef,
+  args: Record<string, unknown>,
+  runtime: ToolRuntime,
+): Promise<ToolResult> {
+  const path = normalizeVaultPath(args.path);
+  if (!path) return errorResult("读取失败", "path 必须是仓库相对路径");
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".doc") && !lower.endsWith(".docx")) {
+    return errorResult("读取失败", "旧版 .doc 暂不支持；请先另存为 .docx 或导出 PDF");
+  }
+  if (!lower.endsWith(".pdf") && !lower.endsWith(".docx")) {
+    return errorResult("读取失败", "read_document 只支持 .pdf / .docx（Markdown 笔记用 read_note）");
+  }
+  const vault = requireVault(runtime);
+
+  if (lower.endsWith(".docx")) {
+    const text = await readDocxText(vault, path);
+    const body = clipText(text, def.maxOutputChars);
+    return okResult(`已读取 ${path}（Word，${text.length} 字）`, `${path}（Word 正文）\n\n${body}`, path);
+  }
+
+  const binary = await readBinary(vault, path);
+  if (binary.size > 50 * 1024 * 1024) {
+    return errorResult("读取失败", `PDF 太大（${Math.round(binary.size / 1024 / 1024)}MB），上限 50MB`);
+  }
+  const page = asInt(args.page, 1, 1, 100_000);
+  const result = await extractPdfText(base64ToBytes(binary.base64), page, def.maxOutputChars);
+  if (result.text.trim() === "") {
+    return errorResult(
+      "没有提取到文本",
+      `${path} 里没有可提取的文字（可能是扫描件/纯图片 PDF）。可以先把页面截图，再用 recognize_image 识别。`,
+    );
+  }
+  const header = `${path}（第 ${Math.min(page, result.totalPages)}-${result.lastPage} 页 / 共 ${result.totalPages} 页）`;
+  const continueHint =
+    result.truncated && result.lastPage < result.totalPages
+      ? `\n\n（内容超长已截断；继续读取请传 page=${result.lastPage + 1}）`
+      : "";
+  const data = clipText(`${header}\n${result.text}${continueHint}`, def.maxOutputChars);
+  return okResult(
+    `已读取 ${path}（${result.lastPage}/${result.totalPages} 页）`,
+    data,
+    path,
+  );
+}
+
+function base64ToBytes(base64: string): Uint8Array {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
+  return bytes;
+}
+
+function decodeBase64Utf8(base64: string): string {
+  return new TextDecoder().decode(base64ToBytes(base64));
 }
 
 const SEARCH_USER_AGENT =
@@ -627,6 +687,8 @@ async function runTool(def: ToolDef, args: Record<string, unknown>, runtime: Too
       return listNoteImages(def, args, runtime);
     case "recognize_image":
       return recognizeImage(def, args, runtime);
+    case "read_document":
+      return readDocument(def, args, runtime);
     default:
       return errorResult(`未知工具 ${def.name}`, `没有实现工具 ${def.name}`);
   }

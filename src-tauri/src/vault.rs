@@ -764,6 +764,16 @@ pub fn read_note(vault: String, path: String) -> Result<NoteContent, String> {
     read_note_at(&root, &path)
 }
 
+/// 提取 docx 正文（0.39.47 用户需求「agent 要支持阅读 pdf/word」）。
+/// 纯文本结构（段落/表格行），不保留样式；路径必须是仓库内文件。
+#[tauri::command(async)]
+pub fn read_docx_text(vault: String, path: String) -> Result<String, String> {
+    let root = vault_root(&vault)?;
+    let full = resolve_existing(&root, &path)?;
+    let bytes = fs::read(&full).map_err(|e| format!("读取文件失败: {e}"))?;
+    crate::docx::extract_docx_text(&bytes)
+}
+
 /// 读取一个**可能不存在**的文件：不存在时返回 `None`，而不是报错。
 ///
 /// 库内配置 `quick-daily-note.json` 属于可有可无的文件——用户可能从没用过

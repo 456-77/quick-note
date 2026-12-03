@@ -107,6 +107,10 @@ export const readNote = (vault: string, path: string) =>
 export const readNoteOptional = (vault: string, path: string) =>
   invoke<NoteContent | null>("read_note_optional", { vault, path });
 
+/** 提取 docx 正文（0.39.47 agent 阅读 Word；纯文本，不保留样式）。 */
+export const readDocxText = (vault: string, path: string) =>
+  invoke<string>("read_docx_text", { vault, path });
+
 /** 全文搜索的一个命中行。 */
 export interface SearchHit {
   path: string;

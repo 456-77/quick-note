@@ -1,4 +1,5 @@
 pub mod data_dir;
+pub mod docx;
 pub mod net;
 pub mod shell;
 pub mod open_vaults;
@@ -468,6 +469,7 @@ pub fn run() {
             vault::copy_external_into_vault,
             vault::read_note,
             vault::read_note_optional,
+            vault::read_docx_text,
             vault::search_vault,
             vault::write_note,
             vault::write_attachment,

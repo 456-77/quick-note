@@ -59,6 +59,24 @@
       }
     },
     {
+      "name": "read_document",
+      "description": "读取仓库内 PDF / Word(.docx) 的正文文本。PDF 按页提取（page 从指定页继续，默认第 1 页）；扫描件（没有文本层）会明确提示先转图片再用 recognize_image。旧版 .doc 不支持。Markdown 笔记请用 read_note。",
+      "owner": "ts",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 40000,
+      "timeoutMs": 120000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "PDF 或 .docx 的仓库相对路径" },
+          "page": { "type": "integer", "minimum": 1, "description": "PDF 起始页（1 基），默认 1；内容截断时用返回提示的页码继续" }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "list_notes",
       "description": "列出仓库内的文件路径，可按目录前缀过滤。只返回文件，不返回目录。",
       "owner": "rust",

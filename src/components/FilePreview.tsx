@@ -34,6 +34,7 @@ import type { ParsedSheet } from "../lib/xlsxWorkerHost";
 import SpreadsheetPreview from "./SpreadsheetPreview";
 import PreviewScrollbar from "./PreviewScrollbar";
 import { cropImageRegionBase64, selectionToRegion, SELECTION_MIN_DRAG, type PixelRegion } from "../lib/imageOcr";
+import { acquirePdfWorker, releasePdfWorker } from "../lib/pdfjsWorker";
 import { IconMinus, IconPlus, IconX } from "./icons";
 
 interface Props {
@@ -119,46 +120,11 @@ function base64ToBytes(base64: string): Uint8Array {
 }
 
 /**
- * pdfjs worker 单例（所有文档复用同一个 worker）。
- *
- * pdfjs 对外部传入的 workerPort 只用不还：loadingTask.destroy() 销毁文档传输层，
- * 但 terminate 不到这个 Worker 本体。此前每次打开 PDF 都 new 一个且不回收，每个
- * 常驻 20-40MB，连续预览就把渲染进程顶到 600MB+。
- *
- * 这里自持 **PDFWorker 包装层**并经 `getDocument({ worker })` 传入，而不是设
- * GlobalWorkerOptions.workerPort：后者创建的包装层会被任务 destroy 打上
- * _pendingDestroy 并在异步完成后才从端口缓存摘除，快速切换文件时下一次
- * getDocument 会撞上 "the worker is being destroyed"。自持实例任务碰不到，
- * 端口缓存也不再参与。
+ * pdfjs worker 单例已抽到 lib/pdfjsWorker.ts（0.39.47 agent 读 PDF 共用同一
+ * 个 worker；这里只保留注释与 import，见上方 import 处）。
  */
-let pdfWorker: import("pdfjs-dist").PDFWorker | null = null;
-let pdfWorkerRaw: Worker | null = null;
 /** 本会话是否加载过 pptx 渲染器（连带 echarts）；未加载时图表清理无事可做。 */
 let pptxChartsLoaded = false;
-
-async function acquirePdfWorker(pdfjs: typeof import("pdfjs-dist")) {
-  if (pdfWorker) return pdfWorker;
-  const PdfWorkerImpl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?worker&inline")).default;
-  // pdfjs 的 d.ts 由 JSDoc 生成，把 constructor 的 port 误标成 null|undefined，
-  // 运行时签名是 port?: Worker——这里按真实签名重述一遍
-  type PdfWorkerCtor = new (params: {
-    name?: string;
-    port?: Worker;
-    verbosity?: number;
-  }) => import("pdfjs-dist").PDFWorker;
-  const PDFWorkerC = pdfjs.PDFWorker as unknown as PdfWorkerCtor;
-  pdfWorkerRaw = new PdfWorkerImpl();
-  pdfWorker = new PDFWorkerC({ port: pdfWorkerRaw });
-  return pdfWorker;
-}
-
-/** 预览整体关闭时 terminate worker：只有线程真死掉，其堆内的字体/图片缓存才归还。 */
-function releasePdfWorker(): void {
-  pdfWorker?.destroy();
-  pdfWorkerRaw?.terminate();
-  pdfWorker = null;
-  pdfWorkerRaw = null;
-}
 
 /**
  * 闲置深度清理。按需加载的**模块代码**（pdfjs/echarts/docx-preview…）受平台限制
