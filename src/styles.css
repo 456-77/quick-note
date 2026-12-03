@@ -16946,3 +16946,145 @@ html.qn-mobile.qn-ime-open .cm-hints {
 html.qn-mobile .sidebar-resizer {
   display: none;
 }
+
+/* ==================== 0.39.47 终端面板（右栏第六项） ====================
+   轻量命令台：顶部目录 + 输出区 + 输入行。输出纯文本（不解析 ANSI），
+   错误行用 danger 色。面板常驻挂载、非激活时 display:none（见组件内联样式）。 */
+.terminal-panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.terminal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 7px 12px;
+  box-shadow: 0 1px 0 var(--border-soft);
+}
+.terminal-title {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.terminal-cwd {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-faint);
+  text-align: right;
+}
+.terminal-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.terminal-spinner-slot {
+  display: inline-block;
+  width: 0;
+}
+.terminal-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+.terminal-empty {
+  color: var(--text-faint);
+  font-family: inherit;
+  line-height: 1.7;
+  padding: 6px 2px;
+}
+.terminal-line {
+  margin: 0 0 4px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: inherit;
+}
+.terminal-line.is-input {
+  color: var(--accent);
+}
+.terminal-line.is-output {
+  color: var(--text);
+}
+.terminal-line.is-error {
+  color: var(--danger);
+}
+.terminal-line.is-note {
+  color: var(--text-faint);
+}
+.terminal-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-dim);
+  padding: 2px;
+}
+.terminal-spinner {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--border-soft);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: qnSpin 0.8s linear infinite;
+}
+@keyframes qnSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.terminal-inputrow {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  box-shadow: 0 -1px 0 var(--border-soft);
+}
+.terminal-prompt {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent);
+}
+.terminal-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  padding: 5px 8px;
+  outline: none;
+}
+.terminal-input:focus {
+  border-color: var(--accent);
+}
+.terminal-hint {
+  flex: none;
+  padding: 0 12px 9px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+/* 右栏全局隐藏滚动条（0.37 的 AI 宽表例外同款）：终端输出区保留细滚动条 */
+.sidebar-right .terminal-log {
+  scrollbar-width: thin;
+}

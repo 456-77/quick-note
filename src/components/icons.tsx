@@ -152,6 +152,13 @@ export const IconSparkles = ({ size, className }: IconProps) => (
   </svg>
 );
 
+export const IconTerminal = ({ size, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <path d="m4 17 6-6-6-6" />
+    <path d="M12 19h8" />
+  </svg>
+);
+
 export const IconX = ({ size, className }: IconProps) => (
   <svg {...base(size, className)}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
 );

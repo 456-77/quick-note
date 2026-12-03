@@ -139,6 +139,10 @@ echo "=== 18e/20 AI agent 工具契约/路径/事件映射（0.39.38） ==="
 node --experimental-strip-types --no-warnings scripts/verify-ai-agent.mjs
 
 echo
+echo "=== 18f/20 终端面板路径逻辑（0.39.47） ==="
+node --experimental-strip-types --no-warnings scripts/verify-terminal.mjs
+
+echo
 echo "=== 19/19 比对基线：确认文件未被改动 ==="
 bash scripts/verify-roundtrip.sh check "$VAULT"
 

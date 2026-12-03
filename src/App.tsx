@@ -18,6 +18,7 @@ import DdlDialog from "./components/DdlDialog";
 import LibraryManagerDialog, { type LibraryKind } from "./components/LibraryManagerDialog";
 import JsonFormatDialog from "./components/JsonFormatDialog";
 import AiChatPanel from "./components/AiChatPanel";
+import TerminalPanel from "./components/TerminalPanel";
 import SplitPane from "./components/SplitPane";
 import CaptureManager from "./components/CaptureManager";
 import ScreenshotDialog from "./components/ScreenshotDialog";
@@ -64,6 +65,7 @@ import {
   IconSquare,
   IconStar,
   IconTag,
+  IconTerminal,
   IconX,
 } from "./components/icons";
 import { allowAssetAnyDir, allowAssetDir, appDataPaths, betaUpdateInstall, copyEntry, copyExternalIntoVault, copyPathsToClipboard, createFolder, createNote, defaultVaultDir, deleteEntry, focusVaultWindow, ensureDirectory, listDirImages, listVaults, localSyncedVaults, listEntries, moveEntry, onScreenshotHotkey, onVaultChanged, openedVaults, openLocalPath, pickDirectory, pickVault, readBinary, readClipboardFilePaths, readNote, readNoteOptional, registerOpenVault, renameEntry, openNewWindow, screenshotCapture, searchVault, setCustomDataDir, setScreenshotHotkey, startupFile, startupVault, unregisterOpenVault, vaultHomeGet, watchVault, writeAttachment, writeNote } from "./lib/api";
@@ -538,9 +540,9 @@ export default function App() {
    * 布局与 Obsidian 对齐：文件树常驻左侧；围绕当前笔记的面板（日记、目录）
    * 与知识库统计放右侧。
    */
-  const [rightPanel, setRightPanel] = useState<"daily" | "outline" | "stats" | "vocab" | "ai">(() => {
+  const [rightPanel, setRightPanel] = useState<"daily" | "outline" | "stats" | "vocab" | "ai" | "terminal">(() => {
     const stored = localStorage.getItem(SIDEBAR_KEY);
-    return stored === "outline" || stored === "stats" || stored === "vocab" || stored === "ai"
+    return stored === "outline" || stored === "stats" || stored === "vocab" || stored === "ai" || stored === "terminal"
       ? stored
       : "daily";
   });
@@ -6858,7 +6860,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [mobileZen]);
 
-  const changeRightPanel = useCallback((next: "daily" | "outline" | "stats" | "vocab" | "ai") => {
+  const changeRightPanel = useCallback((next: "daily" | "outline" | "stats" | "vocab" | "ai" | "terminal") => {
     setRightPanel(next);
     localStorage.setItem(SIDEBAR_KEY, next);
   }, []);
@@ -12364,7 +12366,7 @@ export default function App() {
                 )}
               </div>
               <div className="inbox-side-hint">
-                日历 / 目录 / 统计 / AI 在关闭 Inbox（Esc 或 ✕）后照常可用。
+                日历 / 目录 / 统计 / AI / 终端在关闭 Inbox（Esc 或 ✕）后照常可用。
               </div>
             </div>
           ) : (
@@ -12404,6 +12406,16 @@ export default function App() {
               >
                 <IconSparkles size={13} />
                 AI
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightPanel === "terminal"}
+                className={`sidebar-tab${rightPanel === "terminal" ? " is-on" : ""}`}
+                onClick={() => changeRightPanel("terminal")}
+              >
+                <IconTerminal size={13} />
+                终端
               </button>
             </div>
           )}
@@ -12514,6 +12526,13 @@ export default function App() {
               };
             }}
           />
+          {/* 终端面板（0.39.47 用户需求「右边栏添加终端功能」）：与 AI 面板同样
+              常驻挂载，切走再回来输出还在（只有会话内内存，不持久化） */}
+          <TerminalPanel
+            active={!captureManagerOpen && !rightCollapsed && rightPanel === "terminal"}
+            vault={vault}
+            vaultName={vaultName ?? ""}
+          />
         </aside>
         {!isMobile() && (
           /* 0.39.30 用户反馈「修改左右侧边栏的ui布局，参考idea方式」：右缘竖向
@@ -12528,6 +12547,7 @@ export default function App() {
               { key: "vocab", label: "单词", icon: <IconLibrary size={17} /> },
               // 0.39.37 用户反馈「像已有的四个功能一样放到右侧面板」：AI 是第五项
               { key: "ai", label: "AI", icon: <IconSparkles size={17} /> },
+              { key: "terminal", label: "终端", icon: <IconTerminal size={17} /> },
             ] as const).map((v) => {
               const on = !rightCollapsed && !captureManagerOpen && rightPanel === v.key;
               return (
