@@ -544,6 +544,16 @@ export default function LibraryManagerDialog({
     }
   };
 
+  /** 0.39.46 用户需求「添加一个选项，复制名称」：只复制表名/实体类名（不带语句）。 */
+  const copyName = async (row: LibraryRow) => {
+    try {
+      await navigator.clipboard.writeText(row.name);
+      setToast({ text: `已复制名称「${row.name}」`, kind: "ok" });
+    } catch {
+      setToast({ text: "复制失败：剪贴板不可用", kind: "error" });
+    }
+  };
+
   const runDelete = async (row: LibraryRow) => {
     const id = rowIdOf(row);
     if (confirmKey !== id) {
@@ -1198,6 +1208,16 @@ export default function LibraryManagerDialog({
                             }}
                           >
                             编辑{row.kind === "ddl" ? "语句" : "源码"}
+                          </button>
+                          <button
+                            type="button"
+                            className="cm-pop-item"
+                            onClick={() => {
+                              setRowMenu(null);
+                              void copyName(row);
+                            }}
+                          >
+                            复制名称
                           </button>
                           <button
                             type="button"

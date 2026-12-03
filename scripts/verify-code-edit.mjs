@@ -12,6 +12,7 @@ import {
   wikiLinkToggleAt,
   codeBlockPadding,
   headingToggleAt,
+  clampHeadingText,
 } from "../src/lib/codeEdit.ts";
 
 let failures = 0;
@@ -111,6 +112,29 @@ console.log("\n三击选行钳制：\n");
   eq(clampLineBreakSelection(doc, 8, 8), null, "空选区 → 不动");
   const lastDoc = docOf("```bash\nlast line");
   eq(clampLineBreakSelection(lastDoc, 8, 18), null, "文档末行（没有换行可吞）→ 不动");
+}
+
+// ---------------------------------------------------------------- 标题钳制（Ctrl+N 粘贴，0.39.46）
+{
+  const text = "# 一级\n\n## 二级\n\n```md\n# 代码里的井号\n```\n\n#### 四级";
+  const clamped = clampHeadingText(text, 2);
+  check(
+    clamped.startsWith("## 一级") && clamped.includes("### 二级") && clamped.includes("##### 四级"),
+    "标题最高级钳到 2 级、其余相对平移",
+    JSON.stringify(clamped),
+  );
+  check(clamped.includes("# 代码里的井号"), "围栏代码块内的 # 不参与");
+  check(
+    clampHeadingText("# 已是最高\n## 三级", 1) === "# 已是最高\n## 三级",
+    "目标 1 级时最高级已是 1 级，原样返回",
+  );
+  check(
+    clampHeadingText("## 二级\n### 三级", 1) === "# 二级\n## 三级",
+    "最高级 2 → 目标 1 时整体上移一级",
+  );
+  check(clampHeadingText("没有标题", 2) === "没有标题", "没有标题原样返回");
+  check(clampHeadingText("## 二级", 2) === "## 二级", "已是目标级别原样返回");
+  check(clampHeadingText("# a\r\n## b", 3) === "### a\r\n#### b", "CRLF 换行保留");
 }
 
 console.log(failures === 0 ? "\n代码切换逻辑验证通过 ✓" : `\n共 ${failures} 项失败 ✗`);

@@ -121,6 +121,22 @@ function nameHits(name: string, terms: string[]): boolean {
   return terms.every((term) => lowered.includes(term));
 }
 
+/**
+ * 文件条目的图标（0.39.46 用户反馈「全局搜索为什么不支持搜索预览文件」）：
+ * 文件名匹配不再只认 .md——pdf/word/excel/图片等预览文件也要能搜到并打开。
+ */
+function fileIcon(name: string): string {
+  const dot = name.lastIndexOf(".");
+  const ext = dot < 0 ? "" : name.slice(dot + 1).toLowerCase();
+  if (["pdf"].includes(ext)) return "📕";
+  if (["doc", "docx", "rtf", "odt"].includes(ext)) return "📘";
+  if (["xls", "xlsx", "csv"].includes(ext)) return "📊";
+  if (["ppt", "pptx"].includes(ext)) return "📽️";
+  if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico"].includes(ext)) return "🖼️";
+  if (["md", "markdown"].includes(ext)) return "📄";
+  return "📎";
+}
+
 function formatTime(ms: number): string {
   if (!ms) return "";
   const date = new Date(ms);
@@ -390,8 +406,11 @@ export default function CommandPalette({
     }
 
     if (terms.length > 0) {
+      // 0.39.46 用户反馈「全局搜索为什么不支持搜索预览文件」：文件名匹配放开到
+      // 所有非目录文件（pdf/word/excel/图片等），打开走同一个 openNote（预览类
+      // 自动进预览标签）；内容全文搜索仍由 searchVault 决定范围。
       const notes = entries
-        .filter((entry) => !entry.isDir && entry.name.toLowerCase().endsWith(".md"))
+        .filter((entry) => !entry.isDir)
         .filter((entry) => nameHits(entry.name, terms))
         .sort((a, b) => b.modified - a.modified)
         .slice(0, NAME_LIMIT);
@@ -399,7 +418,7 @@ export default function CommandPalette({
         out.push({
           key: `note-${note.path}`,
           group: "笔记",
-          icon: "📄",
+          icon: fileIcon(note.name),
           title: note.name,
           detail: note.path,
           meta: formatTime(note.modified),
@@ -413,12 +432,12 @@ export default function CommandPalette({
       for (const item of otherVaults) {
         const vaultBase = item.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item;
         for (const note of otherEntries[item] ?? []) {
-          if (note.isDir || !note.name.toLowerCase().endsWith(".md")) continue;
+          if (note.isDir) continue;
           if (!nameHits(note.name, terms)) continue;
           otherNotes.push({
             key: `note-v-${item}-${note.path}`,
             group: "笔记",
-            icon: "📄",
+            icon: fileIcon(note.name),
             title: note.name,
             detail: note.path,
             meta: vaultBase,

@@ -220,6 +220,13 @@ export interface Settings {
    */
   codeBlockFontSize: number;
   /**
+   * 「粘贴并规范标题」（Ctrl+N）的最大标题等级（0.39.46 用户需求「使用 ctrl+n
+   * 直接粘贴内容，同时设置内容最大标题等级」）：0 = 不调整标题；1..6 = 粘贴内容
+   * 里最高级标题设为该级、其余按差值平移（层级关系保留，6 级封顶），避免 AI
+   * 生成内容带 H1/H2 打乱笔记结构。普通 Ctrl+V 不受影响。
+   */
+  pasteHeadingLevel: number;
+  /**
    * 最近文件是否包含其他仓库（0.39.23 用户反馈「最近的文件为什么会显示别的仓库
    * 文件」）：默认只显示当前仓库；开启后「最近打开」模式下追加其他仓库的条目
    * （带仓库名标识，回车会切换到那个仓库打开）。
@@ -325,6 +332,7 @@ export const DEFAULTS: Settings = {
   codeBlockWrap: true,
   markdownFontSize: 16,
   codeBlockFontSize: 14,
+  pasteHeadingLevel: 0,
   mobileFontScale: 1,
   updateChannel: "stable",
 };

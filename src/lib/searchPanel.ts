@@ -15,6 +15,8 @@
 
 import { Prec, type EditorState, type Extension, RangeSetBuilder } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, keymap, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { syntaxTree } from "@codemirror/language";
+import type { SyntaxNode } from "@lezer/common";
 import {
   findNext,
   findPrevious,
@@ -56,6 +58,9 @@ interface PanelState {
   fieldMode: boolean;
   wholeWord: boolean;
   replaceOpen: boolean;
+  /** 只搜索光标所在的围栏代码块（0.39.46 用户需求「当光标在代码块中时，只搜索
+   *  代码块中内容」）。开关持久化；光标不在代码块时导航不动、计数提示。 */
+  codeOnly: boolean;
 }
 
 const panelState: PanelState = {
@@ -66,6 +71,7 @@ const panelState: PanelState = {
   fieldMode: false,
   wholeWord: false,
   replaceOpen: false,
+  codeOnly: false,
 };
 
 /**
@@ -87,6 +93,7 @@ function persistPanelState(): void {
         fieldMode: panelState.fieldMode,
         wholeWord: panelState.wholeWord,
         replaceOpen: panelState.replaceOpen,
+        codeOnly: panelState.codeOnly,
       }),
     );
   } catch {
@@ -107,6 +114,7 @@ function loadPanelState(): void {
     if (typeof parsed.fieldMode === "boolean") panelState.fieldMode = parsed.fieldMode;
     if (typeof parsed.wholeWord === "boolean") panelState.wholeWord = parsed.wholeWord;
     if (typeof parsed.replaceOpen === "boolean") panelState.replaceOpen = parsed.replaceOpen;
+    if (typeof parsed.codeOnly === "boolean") panelState.codeOnly = parsed.codeOnly;
   } catch {
     // 坏数据按默认值走
   }
@@ -156,6 +164,75 @@ function buildQuery(): SearchQuery {
     wholeWord: panelState.wholeWord,
     test: MATCH_ALL,
   });
+}
+
+// ------------------------------------------------- 代码块内搜索（0.39.46）
+//
+// 用户需求「优化文件内搜索，添加一个选项：当光标在代码块中时，只搜索代码块中
+// 内容」。CM 的 findNext/findPrevious 不支持范围限制，这里在围栏节点范围内用
+// 同一套 SearchQuery 自己找命中并跳转；高亮与计数也限定在块内。
+
+/** 光标所在的围栏代码块范围（不在代码块内返回 null）。 */
+function codeBlockRangeAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1);
+  for (; node; node = node.parent) {
+    if (node.name === "FencedCode") return { from: node.from, to: node.to };
+    if (node.name === "Document") break;
+  }
+  return null;
+}
+
+/** 面板当前是否处于「仅代码块」且光标真的在代码块里；是则返回块范围。 */
+function activeCodeRange(view: EditorView): { from: number; to: number } | null {
+  if (!panelState.codeOnly) return null;
+  return codeBlockRangeAt(view.state, view.state.selection.main.head);
+}
+
+/** 代码块内导航（与 CM findNext/findPrevious 同语义：到头环绕）。 */
+function findInCodeBlock(view: EditorView, backward: boolean): boolean {
+  const range = activeCodeRange(view);
+  if (!range || !panelState.query) return false;
+  const query = buildQuery();
+  const matches: { from: number; to: number }[] = [];
+  try {
+    const cursor = query.getCursor(view.state, range.from, range.to);
+    for (let step = cursor.next(); !step.done; step = cursor.next()) {
+      matches.push({ from: step.value.from, to: step.value.to });
+      if (matches.length >= MATCH_LIMIT) break;
+    }
+  } catch {
+    return false;
+  }
+  if (matches.length === 0) return false;
+  const head = view.state.selection.main.head;
+  let target: { from: number; to: number } | undefined;
+  if (backward) {
+    for (let i = matches.length - 1; i >= 0; i -= 1) {
+      if (matches[i].from < head) {
+        target = matches[i];
+        break;
+      }
+    }
+    target ??= matches[matches.length - 1];
+  } else {
+    target = matches.find((match) => match.from > head) ?? matches[0];
+  }
+  if (!target) return false;
+  view.dispatch({
+    selection: { anchor: target.from, head: target.to },
+    effects: EditorView.scrollIntoView(target.from, { y: "center" }),
+  });
+  return true;
+}
+
+/** 查找导航统一入口：仅代码块模式下走块内查找，其余照旧走 CM 命令。 */
+function navigate(view: EditorView, backward: boolean): void {
+  if (panelState.codeOnly) {
+    // 光标不在代码块 / 块内无命中：保持光标不动，「当前/总数」会提示原因
+    findInCodeBlock(view, backward);
+    return;
+  }
+  centeredFind(view, backward ? findPrevious : findNext);
 }
 
 /** 把当前查询同步给 CM（驱动查找替换命令）。 */
@@ -210,23 +287,29 @@ const searchMatchHighlighter = ViewPlugin.fromClass(
 
     private build(view: EditorView): DecorationSet {
       if (!panelState.query || panelView !== view) return Decoration.none;
+      // 0.39.46 仅代码块模式：块外命中不画；光标不在代码块时整体不画
+      const codeRange = activeCodeRange(view);
+      if (panelState.codeOnly && !codeRange) return Decoration.none;
       const query = buildQuery();
       const builder = new RangeSetBuilder<Decoration>();
       const main = view.state.selection.main;
       let count = 0;
       for (const range of view.visibleRanges) {
+        const from = codeRange ? Math.max(range.from, codeRange.from) : range.from;
+        const to = codeRange ? Math.min(range.to, codeRange.to) : range.to;
+        if (from >= to) continue;
         let cursor;
         try {
-          cursor = query.getCursor(view.state, range.from, range.to);
+          cursor = query.getCursor(view.state, from, to);
         } catch {
           return Decoration.none; // 正则无效（输入中），不画
         }
         for (let step = cursor.next(); !step.done; step = cursor.next()) {
           if (count >= MATCH_LIMIT) return builder.finish();
           count += 1;
-          const { from, to } = step.value;
-          const selected = main.from === from && main.to === to;
-          builder.add(from, to, selected ? selectedMatchMark : matchMark);
+          const { from: matchFrom, to: matchTo } = step.value;
+          const selected = main.from === matchFrom && main.to === matchTo;
+          builder.add(matchFrom, matchTo, selected ? selectedMatchMark : matchMark);
         }
       }
       return builder.finish();
@@ -239,15 +322,21 @@ interface MatchInfo {
   total: number;
   current: number;
   invalid: boolean;
+  /** 仅代码块模式下光标不在代码块里（面板给明确提示）。 */
+  outsideCode?: boolean;
 }
 
 /** 统计匹配总数与当前选中序号（正则非法时 invalid）。 */
 function countMatches(view: EditorView): MatchInfo {
   if (!panelState.query) return { total: 0, current: 0, invalid: false };
+  const codeRange = panelState.codeOnly ? activeCodeRange(view) : null;
+  if (panelState.codeOnly && !codeRange) {
+    return { total: 0, current: 0, invalid: false, outsideCode: true };
+  }
   const query = buildQuery();
   let cursor;
   try {
-    cursor = query.getCursor(view.state);
+    cursor = query.getCursor(view.state, codeRange?.from, codeRange?.to);
   } catch {
     return { total: 0, current: 0, invalid: true };
   }
@@ -268,9 +357,15 @@ function updateCount(view: EditorView): void {
   if (!panel) return;
   const counter = panel.querySelector<HTMLElement>(".qn-search-count");
   if (!counter) return;
-  const { total, current, invalid } = countMatches(view);
-  counter.textContent = invalid ? "正则无效" : total === 0 ? "无结果" : `${current || "-"} / ${total}`;
-  counter.classList.toggle("is-invalid", invalid);
+  const { total, current, invalid, outsideCode } = countMatches(view);
+  counter.textContent = outsideCode
+    ? "不在代码块"
+    : invalid
+      ? "正则无效"
+      : total === 0
+        ? "无结果"
+        : `${current || "-"} / ${total}`;
+  counter.classList.toggle("is-invalid", invalid || !!outsideCode);
 }
 
 function refresh(view: EditorView): void {
@@ -367,6 +462,11 @@ function buildPanel(view: EditorView): HTMLElement {
         title="字段联动：user_name 与 userName 两种写法一并匹配（忽略大小写；替换按正则语义）"
       >a_b</button>
       <button type="button" data-toggle="word" title="全词匹配">ab</button>
+      <button
+        type="button"
+        data-toggle="codeOnly"
+        title="只搜索当前代码块（光标需在代码块内；0.39.46 用户需求）"
+      >{ }</button>
       <span class="qn-search-sep"></span>
       <button type="button" data-act="replace-toggle" title="替换">⇄</button>
       <button type="button" data-act="close" title="关闭（Esc）">×</button>
@@ -384,7 +484,12 @@ function buildPanel(view: EditorView): HTMLElement {
   queryInput.value = panelState.query;
   replaceInput.value = panelState.replace;
   for (const toggle of el.querySelectorAll<HTMLElement>("[data-toggle]")) {
-    const key = toggle.dataset.toggle as "caseSensitive" | "regexp" | "fieldMode" | "wholeWord";
+    const key = toggle.dataset.toggle as
+      | "caseSensitive"
+      | "regexp"
+      | "fieldMode"
+      | "wholeWord"
+      | "codeOnly";
     if (panelState[key]) toggle.classList.add("is-on");
   }
   if (panelState.replaceOpen) openReplaceRow();
@@ -397,7 +502,7 @@ function buildPanel(view: EditorView): HTMLElement {
   queryInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
-      centeredFind(view, event.shiftKey ? findPrevious : findNext);
+      navigate(view, event.shiftKey);
       updateCount(view);
     } else if (event.key === "Escape") {
       event.preventDefault();
@@ -425,7 +530,7 @@ function buildPanel(view: EditorView): HTMLElement {
     if (!button) return;
     const act = button.dataset.act;
     const toggle = button.dataset
-      .toggle as "caseSensitive" | "regexp" | "fieldMode" | "wholeWord" | undefined;
+      .toggle as "caseSensitive" | "regexp" | "fieldMode" | "wholeWord" | "codeOnly" | undefined;
     if (toggle) {
       panelState[toggle] = !panelState[toggle];
       // 字段联动与正则互斥（联动的实现就是正则）：开一个要关掉另一个
@@ -447,11 +552,11 @@ function buildPanel(view: EditorView): HTMLElement {
     }
     switch (act) {
       case "next":
-        centeredFind(view, findNext);
+        navigate(view, false);
         updateCount(view);
         break;
       case "prev":
-        centeredFind(view, findPrevious);
+        navigate(view, true);
         updateCount(view);
         break;
       case "replace-toggle":
@@ -563,7 +668,7 @@ export function openSearchPanelOn(view: EditorView, query?: string): void {
 /** 面板开着时跳到下一处（F3 / Ctrl+G 从窗口层路由进来）。面板没开返回 false。 */
 export function searchPanelFindNext(view: EditorView): boolean {
   if (!panel || panelView !== view) return false;
-  centeredFind(view, findNext);
+  navigate(view, false);
   updateCount(view);
   return true;
 }

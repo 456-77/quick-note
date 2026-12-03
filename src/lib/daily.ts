@@ -38,6 +38,14 @@ export interface DailySettings {
   weeklyTemplateEnabled: boolean;
   weeklyTemplatePath: string;
   /**
+   * 周记存放目录（仓库内相对路径，空串 = 与日记同目录）。
+   *
+   * 0.39.46 用户需求「添加一个设置，用来设置周记的存放位置，日历栏或者用快捷键
+   * 创建的周记文件自动存放到那个目录中」：周记与日记经常想分开放（日记按天流、
+   * 周记单独归档）。
+   */
+  weeklyFolder: string;
+  /**
    * 粘贴附件的保存目录（仓库内相对路径）。
    *
    * 与 Obsidian 插件共用同一个键（`pastedImageFolder`）、同一份文件：两边换用时这一项
@@ -74,6 +82,7 @@ export function defaultDailySettings(): DailySettings {
     dailyTemplatePath: "",
     weeklyTemplateEnabled: false,
     weeklyTemplatePath: "",
+    weeklyFolder: "",
     pastedImageFolder: "attachments",
     autoDetectCodeLang: true,
     todoReminderEnabled: false,
@@ -143,7 +152,11 @@ export function dailyNotePath(settings: DailySettings, dateStr: string, name: st
 }
 
 export function weeklyNotePath(settings: DailySettings, weekKey: string): string {
-  return underFolder(settings.folder, `${weeklyTitle(weekKey)}.md`);
+  // 0.39.46：周记目录可单独设置（空 = 与日记同目录）。旧调用方传入的设置对象
+  // 可能还没有 weeklyFolder 字段，按空串兜底（纯函数要能被老夹具直接调用）。
+  const weeklyFolder = typeof settings.weeklyFolder === "string" ? settings.weeklyFolder.trim() : "";
+  const folder = weeklyFolder ? weeklyFolder : settings.folder;
+  return underFolder(folder, `${weeklyTitle(weekKey)}.md`);
 }
 
 // ------------------------------------------------------------------ ISO 周

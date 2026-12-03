@@ -134,6 +134,7 @@ import {
   dailyTitle,
   defaultNoteContent,
   expandTemplate,
+  isoWeekKey,
   parseDateStrict,
   validateDailyName,
   weeklyNotePath,
@@ -149,7 +150,7 @@ import {
   insertRowBelow,
   isCursorInTable,
 } from "./lib/tableEdit";
-import { clampHeadings, codeAtCursor, toggleBold, toggleBulletList, toggleCodeBlock, toggleHeading, toggleInlineCode, toggleNumberList, toggleTaskList, toggleWikiLink } from "./lib/codeEdit";
+import { clampHeadingText, clampHeadings, codeAtCursor, toggleBold, toggleBulletList, toggleCodeBlock, toggleHeading, toggleInlineCode, toggleNumberList, toggleTaskList, toggleWikiLink } from "./lib/codeEdit";
 import { formatJsonText } from "./lib/formatJson";
 import { useDaily } from "./lib/useDaily";
 import { useSync, type SyncController } from "./lib/useSync";
@@ -478,6 +479,8 @@ export default function App() {
   }, [activeTab]);
   const [settings, setSettings] = useState<Settings>(getSettings);
   const [showSettings, setShowSettings] = useState(false);
+  /** 打开设置时直接落到的分类（0.39.46：AI 面板齿轮 → AI 设置）。 */
+  const [settingsInitialSection, setSettingsInitialSection] = useState<"ai" | null>(null);
   // 0.38 用户反馈「光标聚焦在设置页左侧，操作滚轮发现，笔记显示内容会上下移动」：
   // 设置面板悬浮在编辑区上方（absolute 面板，无全屏遮罩），滚轮的默认行为会滚到
   // 底下的笔记——设置开着时在捕获阶段拦掉面板以外的滚轮。0.39.29 用户反馈「光标
@@ -8651,12 +8654,48 @@ export default function App() {
     setPaletteOpen((value) => !value);
   }, []);
 
+  // 0.39.46 用户需求「未选中内容，使用 Ctrl+N 直接粘贴内容，同时设置内容最大
+  // 标题等级」：读取剪贴板直接插入光标处（有选区则替换），按 设置 → 编辑 的
+  // 「粘贴内容最大标题等级」把标题钳到目标级别，避免 AI 生成内容带 H1/H2 打乱
+  // 笔记结构。焦点在输入框（AI 输入框/搜索框等）时让位，不抢它们的键。
+  const pasteNormalizedText = useCallback(async () => {
+    const active = document.activeElement as HTMLElement | null;
+    if (
+      active &&
+      active !== document.body &&
+      !active.closest(".cm-content") &&
+      active.matches("input, textarea, select, [contenteditable]")
+    ) {
+      return;
+    }
+    const view =
+      (focusedPaneRef.current === "split" ? splitViewRef.current : viewRef.current) ?? viewRef.current;
+    if (!view) return;
+    let text = "";
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      notice("无法读取剪贴板（系统拒绝了访问）", "error");
+      return;
+    }
+    if (!text) {
+      notice("剪贴板为空", "error");
+      return;
+    }
+    const rawLevel = getSettings().pasteHeadingLevel;
+    const level = Number.isFinite(rawLevel) ? Math.max(0, Math.min(6, Math.round(rawLevel))) : 0;
+    const insert = level > 0 ? clampHeadingText(text, level) : text;
+    view.dispatch({ ...view.state.replaceSelection(insert), scrollIntoView: true });
+    view.focus();
+    notice(level > 0 ? `已粘贴（标题钳到 ${level} 级）` : "已粘贴");
+  }, [notice]);
+
   /** 快捷键动作表。命令面板按同一份文案生成动作项，这里集中定义避免两处漂移。 */
   const shortcuts = useMemo(
     () => ({
       palette: () => openPalette(),
       newNote: () => beginCreate("note"),
-      newDiary: () => beginCreate("diary"),
+      pasteNormalized: () => void pasteNormalizedText(),      newDiary: () => beginCreate("diary"),
       newFolder: () => beginCreate("folder"),
       save: () => void saveRef.current(),
       toggleMode: () => changeMode(modeRef.current === "live" ? "source" : "live"),
@@ -8725,7 +8764,7 @@ export default function App() {
       },
     }),
     // 这些回调内部要么读 ref、要么函数式 setState，身份变化不会造成额外开销
-    [beginCreate, changeMode, openVault, insertAtCursor, gotoDocEnd, daily.today, notice, addWordToVocabulary, vault, openPalette, changeRightPanel],
+    [beginCreate, changeMode, openVault, insertAtCursor, gotoDocEnd, daily.today, notice, addWordToVocabulary, vault, openPalette, changeRightPanel, pasteNormalizedText],
   );
 
   /** 编辑器内命令的统一分发：命令面板搜到的快捷键命令（标题/列表/行内代码等）从这里走。 */
@@ -8751,6 +8790,11 @@ export default function App() {
       // 选区标题归一：0.20 起改为弹窗选级别（不再每级一条命令）
       if (id === "clampHeading") {
         setHeadingDialogOpen(true);
+        return;
+      }
+      // 0.39.46：Ctrl+N 粘贴并规范标题（应用级动作，不依赖编辑器内部命令表）
+      if (id === "pasteNormalized") {
+        shortcuts.pasteNormalized();
         return;
       }
       const headingMatch = /^heading([1-6])$/.exec(id);
@@ -10108,8 +10152,12 @@ export default function App() {
 
       <SettingsDialog
         open={showSettings}
-        onClose={() => setShowSettings(false)}
+        onClose={() => {
+          setShowSettings(false);
+          setSettingsInitialSection(null);
+        }}
         backConsumerRef={settingsBackRef}
+        initialSection={settingsInitialSection}
         settings={settings}
         applySettings={applySettings}
         /* 0.33.1 用户反馈：主页打开的设置**只显示全局设置**（按仓库的分区与
@@ -12425,6 +12473,27 @@ export default function App() {
             editorAppend={agentEditorAppend}
             pendingContext={aiPendingContext}
             onPendingConsumed={consumeAiContext}
+            onOpenSettings={() => {
+              setSettingsInitialSection("ai");
+              setShowSettings(true);
+            }}
+            weekInfo={(mondayISO) => {
+              // 0.39.46：read_week_diaries 的素材通道（日记路径 + 周记目标路径）
+              const monday = moment(mondayISO, "YYYY-MM-DD", true).startOf("isoWeek");
+              const weekKey = isoWeekKey(monday);
+              const paths: string[] = [];
+              for (let offset = 0; offset < 7; offset += 1) {
+                const key = monday.clone().add(offset, "day").format(daily.settings.dateFormat);
+                for (const path of daily.dailyNotesOn(key)) {
+                  if (!paths.includes(path)) paths.push(path);
+                }
+              }
+              return {
+                weekKey,
+                dailyPaths: paths,
+                weeklyPath: weeklyNotePath(daily.settings, weekKey),
+              };
+            }}
           />
         </aside>
         {!isMobile() && (

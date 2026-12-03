@@ -39,6 +39,26 @@
       }
     },
     {
+      "name": "read_week_diaries",
+      "description": "汇总某一周（周一至周日）的日记与周记：返回周标识、该周每篇日记的路径与正文（按天排序）、周记文件的目标路径与现有内容。用于总结一周的日记、生成或更新周记。默认当前周。",
+      "owner": "ts",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 40000,
+      "timeoutMs": 30000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "week": {
+            "type": "string",
+            "description": "可选：目标周。支持 2026-W45（ISO 周）或该周任意一天的日期（YYYY-MM-DD）；省略 = 当前周"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "list_notes",
       "description": "列出仓库内的文件路径，可按目录前缀过滤。只返回文件，不返回目录。",
       "owner": "rust",

@@ -298,6 +298,46 @@ export function clampHeadings(view: EditorView, level: number): boolean {
   return true;
 }
 
+/**
+ * 文本级标题钳制（0.39.46「Ctrl+N 粘贴并规范标题」）：与 clampHeadings 同一
+ * 口径，但作用于**一段还没插入的文本**——把文本内最高级标题设为 level 级，
+ * 其余标题按同一差值平移（6 级封顶），围栏代码块内的行不参与。没有标题或
+ * 已是目标级别时原样返回；保留原文换行风格（\r\n 原样拼回）。
+ */
+export function clampHeadingText(text: string, level: number): string {
+  const target = Math.min(6, Math.max(1, Math.round(level)));
+  const lines = text.split(/\r?\n/);
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const headingLevels: number[] = [];
+  let inBlock = false;
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inBlock = !inBlock;
+      continue;
+    }
+    if (inBlock) continue;
+    const match = /^(\s*)(#{1,6})(\s|$)/.exec(line);
+    if (match) headingLevels.push(match[2].length);
+  }
+  if (headingLevels.length === 0) return text;
+  const delta = target - Math.min(...headingLevels);
+  if (delta === 0) return text;
+
+  inBlock = false;
+  const out = lines.map((line) => {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inBlock = !inBlock;
+      return line;
+    }
+    if (inBlock) return line;
+    const match = /^(\s*)(#{1,6})(\s|$)/.exec(line);
+    if (!match) return line;
+    const newLevel = Math.min(6, Math.max(1, match[2].length + delta));
+    return `${match[1]}${"#".repeat(newLevel)}${line.slice(match[1].length + match[2].length)}`;
+  });
+  return out.join(eol);
+}
+
 // ---------------------------------------------------------------- 列表
 
 /** 列表项行：缩进 + 标记（`-`/`*`/`+` 或 `1.`/`1)`）+ 空白 + 内容。 */

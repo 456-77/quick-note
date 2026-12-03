@@ -36,7 +36,16 @@ export interface CommandKeys {
 /** 支持重绑定的命令清单。顺序即设置面板里的展示顺序。 */
 export const COMMAND_KEYS: CommandKeys[] = [
   { id: "save", label: "保存当前笔记", desc: "立即落盘一次（平时自动保存）", group: "edit", keys: ["Mod-S"] },
-  { id: "newNote", label: "新建笔记", desc: "可写 子目录/名称", group: "edit", keys: ["Mod-N"] },
+  // 0.39.46 用户需求「未选中内容，使用 Ctrl+N 直接粘贴内容，同时设置内容最大
+  // 标题等级」：Mod-N 让位给「粘贴并规范标题」，新建笔记改到 Mod-Shift-N。
+  { id: "newNote", label: "新建笔记", desc: "可写 子目录/名称（0.39.46 起 Ctrl+Shift+N；Ctrl+N 改为粘贴并规范标题）", group: "edit", keys: ["Mod-Shift-N"] },
+  {
+    id: "pasteNormalized",
+    label: "粘贴并规范标题",
+    desc: "直接读剪贴板插入光标处（有选区则替换）；按 设置 → 编辑 的「粘贴内容最大标题等级」把标题钳到该级（0 = 不调整），避免 AI 生成内容打乱笔记层级",
+    group: "edit",
+    keys: ["Mod-N"],
+  },
   { id: "quickCapture", label: "快速笔记（收件箱）", desc: "速记追加到收件仓库，不切当前仓库（Ctrl+Shift+I/J 是 DevTools 保留键，勿绑）", group: "edit", keys: ["Mod-Alt-N"] },
   { id: "captureManager", label: "速记管理（收件箱）", desc: "标签筛选、按目标笔记归档、批量整理收件仓库的速记", group: "edit", keys: ["Mod-Alt-M"] },
   { id: "newDiary", label: "新建今日日记", desc: "按日期命名，落到日记目录", group: "edit", keys: [] },

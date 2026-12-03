@@ -34,6 +34,7 @@ export function buildSystemPrompt(
     "7. 用户问笔记里的图片、截图时：先 list_note_images 找到路径，再用 recognize_image 识别；不要凭空描述没看过的图片。非图片附件（PDF/Word）暂不支持。",
     webRule,
     "9. 需要 git/构建/命令行工具时用 run_command；命令必须非交互，不要执行 rm -rf 或下载后直接执行等破坏性操作，能先查看再动手。",
+    "10. 用户要总结一周日记、写周记时：先 read_week_diaries（可传 week=2026-W45 或某天日期，省略=当前周）拿该周日记与周记目标路径，再按内容写总结；写文件走用户确认的写入工具。",
     "",
     `当前仓库：${context.vaultName || "（未打开）"}`,
     `当前笔记：${context.currentPath ?? "（无）"}`,

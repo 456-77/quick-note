@@ -80,6 +80,12 @@ export interface ToolRuntime {
   vault: string | null;
   vaultName: string;
   currentPath: string | null;
+  /**
+   * 周记素材通道（read_week_diaries 工具，0.39.46）：给「周一日期」
+   * （YYYY-MM-DD）返回周标识、该周日记路径与周记文件路径；正文读取复用
+   * read_note 通道，不在这里再开一份读盘。
+   */
+  weekInfo?: (mondayISO: string) => { weekKey: string; dailyPaths: string[]; weeklyPath: string };
   getContext: () => AgentContext;
   isOpenPath: (path: string) => boolean;
   openNote: (path: string) => void;

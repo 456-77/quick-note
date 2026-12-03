@@ -3317,7 +3317,7 @@ dependencies = [
 
 [[package]]
 name = "quick-note"
-version = "0.39.45"
+version = "0.39.46"
 dependencies = [
  "base64 0.22.1",
  "calamine",

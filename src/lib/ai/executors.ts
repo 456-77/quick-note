@@ -6,6 +6,7 @@
  * 直接调 Rust 函数，写工具仍回来走这里的同一套语义。
  */
 
+import moment from "moment";
 import {
   createNote,
   httpRequest,
@@ -129,6 +130,69 @@ async function readNoteTool(def: ToolDef, args: Record<string, unknown>, runtime
   const header = `${path}（第 ${start}-${end} 行 / 共 ${lines.length} 行）`;
   const data = clipText(`${header}\n\n${body}`, def.maxOutputChars);
   return okResult(`已读取 ${path}（${start}-${end}/${lines.length} 行）`, data, path);
+}
+
+/**
+ * read_week_diaries（0.39.46 用户需求「给 agent 添加一个工具调用，专门用来总结
+ * 一周的日记，生成一份周记，同时可以让用户选择哪一周，默认当前一周」）：
+ * 把一周的日记正文、周记目标路径与现有周记内容一次交给模型，模型据此写周记。
+ */
+async function readWeekDiaries(def: ToolDef, args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
+  if (!runtime.weekInfo) return errorResult("读取失败", "周记模块未连接（当前环境没有日记配置）");
+  const vault = requireVault(runtime);
+  const raw = asString(args.week)?.trim() ?? "";
+  const monday = resolveMondayISO(raw);
+  if (!monday) {
+    return errorResult("读取失败", "week 需要 2026-W45 或 2026-11-03 这样的格式（省略 = 当前周）");
+  }
+  const info = runtime.weekInfo(monday);
+  const parts: string[] = [];
+  parts.push(`周标识：${info.weekKey}（周一 ${monday}）`);
+  parts.push(`周记文件：${info.weeklyPath}`);
+  parts.push(`日记数量：${info.dailyPaths.length}`);
+  let total = 0;
+  let clipped = false;
+  for (const path of info.dailyPaths) {
+    try {
+      const note = await readNote(vault, path);
+      const text = note.content.trim();
+      if (!text) continue;
+      if (total + text.length > 30000) {
+        clipped = true;
+        break;
+      }
+      parts.push(`\n===== ${path} =====\n${text}`);
+      total += text.length;
+    } catch {
+      // 单篇读失败跳过，不影响整周汇总
+    }
+  }
+  if (clipped) parts.push("\n（日记总长超过 30000 字符，后续日记已省略；需要细节可再用 read_note 精读）");
+  if (info.dailyPaths.length === 0) parts.push("\n（该周没有日记文件）");
+  const existing = await readNoteOptional(vault, info.weeklyPath).catch(() => null);
+  if (existing) {
+    parts.push(`\n===== 现有周记（${info.weeklyPath}）=====\n${existing.content.trim()}`);
+  } else {
+    parts.push(`\n（该周还没有周记文件；可用 create_note 或 insert_at_cursor 把总结写到 ${info.weeklyPath}）`);
+  }
+  return okResult(
+    `已汇总 ${info.weekKey} 周记素材（${info.dailyPaths.length} 篇日记）`,
+    clipText(parts.join("\n"), def.maxOutputChars),
+    info.weeklyPath,
+  );
+}
+
+/** 把工具参数里的 week 归一成该周周一的 YYYY-MM-DD（空 = 当前周）。 */
+function resolveMondayISO(raw: string): string | null {
+  if (!raw) return moment().startOf("isoWeek").format("YYYY-MM-DD");
+  const weekMatch = /^(\d{4})-w(\d{1,2})$/i.exec(raw);
+  if (weekMatch) {
+    const parsed = moment(`${weekMatch[1]}-W${weekMatch[2].padStart(2, "0")}`, "GGGG-[W]WW", true);
+    return parsed.isValid() ? parsed.startOf("isoWeek").format("YYYY-MM-DD") : null;
+  }
+  const day = moment(raw, ["YYYY-MM-DD", "YYYY/MM/DD"], true);
+  if (!day.isValid()) return null;
+  return day.startOf("isoWeek").format("YYYY-MM-DD");
 }
 
 async function listNotes(def: ToolDef, args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
@@ -463,6 +527,8 @@ async function runTool(def: ToolDef, args: Record<string, unknown>, runtime: Too
       return searchNotes(def, args, runtime);
     case "read_note":
       return readNoteTool(def, args, runtime);
+    case "read_week_diaries":
+      return readWeekDiaries(def, args, runtime);
     case "list_notes":
       return listNotes(def, args, runtime);
     case "get_current_context":

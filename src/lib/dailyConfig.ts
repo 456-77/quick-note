@@ -53,6 +53,8 @@ const OWNED_KEYS = [
   "dailyTemplatePath",
   "weeklyTemplateEnabled",
   "weeklyTemplatePath",
+  // 0.39.46 用户需求「设置周记的存放位置」：按仓库的周记目录。
+  "weeklyFolder",
   // 粘贴附件目录：插件与 Quick Note 各写各的，两边换用就要设两次。
   // M3 统一到库内配置（与插件同一个键名），同步一开，两边自动一致。
   "pastedImageFolder",
@@ -90,6 +92,7 @@ function settingsFrom(raw: Record<string, unknown>): DailySettings {
     dailyTemplatePath: text("dailyTemplatePath") ?? defaults.dailyTemplatePath,
     weeklyTemplateEnabled: raw.weeklyTemplateEnabled === true,
     weeklyTemplatePath: text("weeklyTemplatePath") ?? defaults.weeklyTemplatePath,
+    weeklyFolder: text("weeklyFolder") ?? defaults.weeklyFolder,
     pastedImageFolder: text("pastedImageFolder") ?? defaults.pastedImageFolder,
     autoDetectCodeLang: raw.autoDetectCodeLang !== false,
     todoReminderEnabled: raw.todoReminderEnabled === true,
@@ -180,6 +183,7 @@ export function serializeDailyConfig(state: DailyConfigState, update: DailyConfi
     values.dailyTemplatePath = settings.dailyTemplatePath;
     values.weeklyTemplateEnabled = settings.weeklyTemplateEnabled;
     values.weeklyTemplatePath = settings.weeklyTemplatePath;
+    values.weeklyFolder = settings.weeklyFolder;
     values.pastedImageFolder = settings.pastedImageFolder;
     values.autoDetectCodeLang = settings.autoDetectCodeLang;
     values.todoReminderEnabled = settings.todoReminderEnabled;

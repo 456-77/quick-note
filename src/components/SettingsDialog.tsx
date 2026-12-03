@@ -44,7 +44,8 @@ import {
   IconSparkles,
 } from "./icons";
 
-type SectionId = "general" | "appearance" | "daily" | "sync" | "ai" | "storage" | "shortcuts" | "about";
+export type SettingsSectionId = "general" | "appearance" | "daily" | "sync" | "ai" | "storage" | "shortcuts" | "about";
+type SectionId = SettingsSectionId;
 
 const SECTIONS: { id: SectionId; label: string; icon: ReactNode }[] = [
   { id: "general", label: "通用", icon: <IconSettings size={14} /> },
@@ -104,6 +105,8 @@ interface Props {
   /** Android 系统返回消费（0.34.6 用户反馈：二级详情页按返回应回到分类列表，
       而不是直接退出设置）——二级页时消费返回 true，一级页返回 false 让外层关面板。 */
   backConsumerRef?: MutableRefObject<(() => boolean) | null>;
+  /** 打开时直接落到的分类（0.39.46 AI 面板齿轮按钮 → AI 设置）。 */
+  initialSection?: SettingsSectionId | null;
 }
 
 /** 设置行：标签 + 一句话说明 + 右侧控件；完整说明放 title tooltip。
@@ -563,11 +566,11 @@ export default function SettingsDialog({
   attachmentCount,
   onDdlAssignProject,
   backConsumerRef,
+  initialSection,
 }: Props) {
   const [active, setActive] = useState<SectionId>("general");
   /** AI 测试连接的状态（0.39.24 用户需求「ai 添加测试连接功能」）。 */
-  const [aiTest, setAiTest] = useState<{ busy: boolean; ok: boolean | null; text: string } | null>(null);
-  /**
+  const [aiTest, setAiTest] = useState<{ busy: boolean; ok: boolean | null; text: string } | null>(null);  /**
    * 供应商模型列表（0.39.40 用户需求「用户只需要输入 base url 和 api key 就行，
    * 剩下的有程序自动获取，并能够生成支持的模型列表」）：列表缓存在 settings 里，
    * 打开 AI 分类时按地址/密钥指纹自动拉一次。
@@ -910,14 +913,17 @@ export default function SettingsDialog({
     }
   }, [open, shotRecording]);
 
-  // 打开时重置到第一页并清空搜索（快捷键分区的录入态随其组件卸载自动结束）
+  // 打开时重置到第一页并清空搜索（快捷键分区的录入态随其组件卸载自动结束）。
+  // 0.39.46 用户需求「右上角最右边添加设置，直接跳转到 AI 设置」：带 initialSection
+  // 打开时直接落到该分类（必须与「重置到 general」合并——两个 effect 一起跑时
+  // 后声明的会赢，拆开会永远停在通用页）。
   useEffect(() => {
     if (open) {
-      setActive("general");
+      setActive(initialSection ?? "general");
       setQuery("");
       setJumpTarget(null);
     }
-  }, [open]);
+  }, [open, initialSection]);
 
   // 进入存储分区时取一次缓存体积（递归扫描有成本，不随面板常驻跑）
   useEffect(() => {
@@ -1157,6 +1163,29 @@ export default function SettingsDialog({
               onChange={(event) =>
                 saveWithFlash({ codeBlockWrap: event.target.checked })
               }
+            />
+          </Row>
+          {/* 0.39.46 用户需求「未选中内容使用 Ctrl+N 直接粘贴内容，同时设置内容
+              最大标题等级」：避免 AI 生成内容带 H1/H2 打乱笔记结构。 */}
+          <Row
+            label="Ctrl+N 粘贴标题等级"
+            desc="Ctrl+N 直接粘贴剪贴板内容时，把内容里的最高级标题钳到该级；0 = 不调整（等同普通粘贴）。"
+            tip="0.39.46 用户需求。只影响 Ctrl+N（粘贴并规范标题），普通 Ctrl+V 不受影响；标题之间的层级关系保持不变，6 级封顶。"
+            keywords="粘贴 标题 等级 ctrl+n paste heading 最大标题"
+          >
+            <SettingsSelect
+              ariaLabel="Ctrl+N 粘贴标题等级"
+              value={String(settings.pasteHeadingLevel ?? 0)}
+              options={[
+                { value: "0", label: "不调整" },
+                { value: "1", label: "最多 1 级（#）" },
+                { value: "2", label: "最多 2 级（##）" },
+                { value: "3", label: "最多 3 级（###）" },
+                { value: "4", label: "最多 4 级（####）" },
+                { value: "5", label: "最多 5 级（#####）" },
+                { value: "6", label: "最多 6 级（######）" },
+              ]}
+              onChange={(value) => saveWithFlash({ pasteHeadingLevel: Number(value) })}
             />
           </Row>
           {/* 0.39.44 用户需求「添加设置，可以设置 md 正文字体大小，代码块中字体
@@ -2229,6 +2258,20 @@ export default function SettingsDialog({
               value={daily.settings.folder}
               placeholder="日记（留空即仓库根目录）"
               onChange={(event) => daily.updateSettings({ folder: event.target.value })}
+            />
+          </Row>
+          {/* 0.39.46 用户需求「添加一个设置，用来设置周记的存放位置，日历栏或者
+              用快捷键创建的周记文件自动存放到那个目录中」 */}
+          <Row
+            label="周记目录"
+            desc="周记（2026-Wxx 周记.md）落在这个目录；留空 = 与日记同目录。"
+            keywords="周记 目录 weekly review folder"
+          >
+            <input
+              type="text"
+              value={daily.settings.weeklyFolder}
+              placeholder="留空 = 与日记同目录"
+              onChange={(event) => daily.updateSettings({ weeklyFolder: event.target.value })}
             />
           </Row>
           <Row

@@ -16,7 +16,7 @@ import type { Extension } from "@codemirror/state";
 import { livePreviewContext } from "./paths.ts";
 import { getSettings } from "./settings.ts";
 import { buildDdlTipDom, revealDdlLine, type DdlTipOptions, type TipLang } from "./ddlTip.ts";
-import { baseTableName, tableWordInText, type DdlEntry } from "./ddl.ts";
+import { baseTableName, javaEntriesFor, tableWordInText, type DdlEntry } from "./ddl.ts";
 import { noteTags } from "./tags.ts";
 
 /** 表名词法字符：字母数字下划线 $ # 与库名前缀的点。 */
@@ -24,26 +24,8 @@ function isWordChar(ch: string | undefined): boolean {
   return !!ch && /[A-Za-z0-9_$#.]/.test(ch);
 }
 
-/**
- * Java 实体库查词：先原名精确命中，再退到大小写不敏感匹配（0.35.3 用户反馈
- * 「光标已经聚焦到实体上，为什么没有显示弹窗」——手打的 hocrTaskItf 与库里的
- * HocrTaskItf 大小写不同；着色层 ddlMark 的交替正则带 gi 不区分大小写，悬浮
- * 查库同口径，否则出现「有下划线却不弹窗」的割裂）。撞键时取先遍历到的一条。
- */
-function javaEntriesFor(classes: Map<string, DdlEntry[]> | undefined, raw: string): DdlEntry[] | undefined {
-  if (!classes) return undefined;
-  const exact = classes.get(raw);
-  if (exact) return exact;
-  const lower = raw.toLowerCase();
-  for (const [key, value] of classes) {
-    if (key.toLowerCase() === lower) return value;
-  }
-  // 0.39.40 用户反馈「表名或者实体名后面紧跟一个 . 无法出现 ddl 弹窗」：词扩展
-  // 会把句尾/全限定名的点带进来（`Foo.`、`pkg.Foo`）——按最后一段再试一次。
-  const dot = raw.lastIndexOf(".");
-  if (dot >= 0 && dot < raw.length - 1) return javaEntriesFor(classes, raw.slice(dot + 1));
-  return undefined;
-}
+// 0.39.46：Java 实体库查词（含「类名.字段名」从右往左逐段回退）已迁到
+// ddl.ts 的纯函数 javaEntriesFor——悬浮与批测共用同一份实现。
 
 // -------------------------------------------------------- 悬浮卡直接编辑（0.34.2）
 //

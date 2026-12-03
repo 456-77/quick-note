@@ -2881,14 +2881,30 @@ html.qn-line-numbers .editor-host .cm-gutters:hover .cm-foldGutter .cm-gutterEle
   overflow-y: hidden;
 }
 
-/* 行尾超宽占位：不占高度、不拦鼠标，只补出可滚动宽度（滚出去的部分被行裁掉）。 */
+/* 行尾超宽占位：不占高度、不拦鼠标，只补出可滚动宽度（滚出去的部分被行裁掉）。
+   0.39.46 用户反馈「取消自动换行后，选中一行内容时外面的区域为什么也是选中
+   状态」：此前是 inline-block 12000px，行内文本流宽度被撑到 12000px，选中整行
+   时 CM 的选区矩形把占位也算进去，高亮一直铺到面板右缘（用户截图）。
+   现在用 **零宽 inline-block + 溢出的 ::after**：占位本身不占行内前进量
+   （行尾 pos 坐标仍在文本末尾，选区高亮不延伸），12000px 的宽度由伪元素
+   溢出产生——inline-block 的内容溢出会计入行的滚动区域，横滑照旧。
+   （float/absolute/负边距/直接宽 inline-block 方案都已实测：前三种横滑失效，
+   第四种高亮延伸到 12000px。） */
 .editor-host .cm-lp-codepad {
   display: inline-block;
-  width: 12000px;
+  width: 0;
   height: 0;
   line-height: 0;
   vertical-align: baseline;
   pointer-events: none;
+}
+
+.editor-host .cm-lp-codepad::after {
+  content: "";
+  display: inline-block;
+  width: 12000px;
+  height: 0;
+  vertical-align: baseline;
 }
 
 /* 收尾围栏行改当滑杆行：行高压到 widget 高度（12px），不再压成 0（cm-lp-fence
@@ -8693,6 +8709,69 @@ html.qn-mobile .ai-msg-tools {
 .ai-history-meta {
   font-size: 10.5px;
   color: var(--text-faint);
+}
+/* 0.39.46 历史对话搜索 + 归档（用户需求「历史对话添加搜索功能 / 归档功能」） */
+.ai-history-search {
+  flex: none;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.ai-history-search-input {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+}
+.ai-history-search-input:focus {
+  border-color: var(--accent);
+}
+.ai-history-row-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+.ai-history-row-wrap .ai-history-row {
+  flex: 1;
+  min-width: 0;
+}
+.ai-history-arch {
+  flex: none;
+  align-self: center;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ai-history-arch:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.ai-history-arch-toggle {
+  width: 100%;
+  margin-top: 4px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.ai-history-arch-toggle:hover {
+  background: var(--hover);
+}
+.ai-history-empty {
+  padding: 10px 8px;
+  color: var(--text-faint);
+  font-size: 11.5px;
 }
 
 /* ---------------------------------------------------------------- 选中文本上下文 */

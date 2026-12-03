@@ -48,6 +48,7 @@ import {
   IconPaperclip,
   IconPenLine,
   IconPlus,
+  IconSettings,
   IconShield,
   IconSparkles,
   IconStop,
@@ -86,6 +87,11 @@ export interface AiChatPanelProps {
   /** 右键菜单「添加到 AI 对话」投递的上下文（一次性消费）。 */
   pendingContext: { id: number; text: string; label: string } | null;
   onPendingConsumed: () => void;
+  /** 打开设置并定位到 AI 分类（0.39.46 用户需求「右上角最右边加设置，直接跳 AI 设置」）。 */
+  onOpenSettings?: () => void;
+  /** 周记素材通道（0.39.46 用户需求「agent 工具总结一周日记」）：给周一日期
+   *  返回周标识、该周日记路径与周记文件路径。 */
+  weekInfo?: (mondayISO: string) => { weekKey: string; dailyPaths: string[]; weeklyPath: string };
 }
 
 type ToolStatus = "running" | "waiting" | "ok" | "denied" | "error";
@@ -110,8 +116,16 @@ type Turn =
    *  和生成时间」）；旧历史没有这个字段，渲染时不显示时间。 */
   | { role: "assistant"; content: string; blocks?: Block[]; elapsedMs?: number };
 
-/** 一次会话（历史对话列表的一行）。 */
-type Session = { id: string; title: string; createdAt: number; updatedAt: number; turns: Turn[] };
+/** 一次会话（历史对话列表的一行）。archived = 归档（0.39.46 用户需求「历史
+ *  对话添加归档功能」）：从主列表收起，底部「已归档」分组里可恢复。 */
+type Session = {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  turns: Turn[];
+  archived?: boolean;
+};
 
 /** 本次输入附带的选中文本（不落进历史消息的 display，只并进 content）。 */
 type ContextChip = { id: number; label: string; text: string };
@@ -262,6 +276,7 @@ function normalizeSession(value: unknown): Session | null {
     createdAt,
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : createdAt,
     turns,
+    archived: raw.archived === true ? true : undefined,
   };
 }
 
@@ -468,6 +483,8 @@ export default function AiChatPanel({
   editorAppend,
   pendingContext,
   onPendingConsumed,
+  onOpenSettings,
+  weekInfo,
 }: AiChatPanelProps) {
   const [store, setStore] = useState<{ sessions: Session[]; activeId: string }>(loadSessions);
   const activeIdRef = useRef(store.activeId);
@@ -487,6 +504,10 @@ export default function AiChatPanel({
   const [runElapsedSec, setRunElapsedSec] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  /** 历史对话搜索词（0.39.46 用户需求「agent 历史对话添加搜索功能」）。 */
+  const [historyQuery, setHistoryQuery] = useState("");
+  /** 已归档分组是否展开（0.39.46 用户需求「历史对话添加归档功能」）。 */
+  const [archiveOpen, setArchiveOpen] = useState(false);
   /**
    * 当前模型（0.39.40 用户需求「同时在对话框用户可以手动切换模型」）：面板里
    * 直接下拉切换，写回 settings → 下一次请求（engine 每次读最新配置）立即生效。
@@ -1057,6 +1078,7 @@ export default function AiChatPanel({
         vault,
         vaultName,
         currentPath,
+        weekInfo,
         getContext: getAgentContext,
         isOpenPath,
         openNote,
@@ -1168,6 +1190,32 @@ export default function AiChatPanel({
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
+  /** 归档 / 取消归档（0.39.46：归档只影响历史列表，不切当前会话也不删内容）。 */
+  const toggleArchived = (id: string, archived: boolean) => {
+    setStore((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((item) =>
+        item.id === id ? { ...item, archived: archived || undefined } : item,
+      ),
+    }));
+  };
+
+  /** 历史列表的搜索匹配：标题 + 用户消息正文（含首条提问）。 */
+  const historyHit = (item: Session) => {
+    const query = historyQuery.trim().toLowerCase();
+    if (!query) return true;
+    if (item.title.toLowerCase().includes(query)) return true;
+    return item.turns.some(
+      (turn) => turn.role === "user" && (turn.display ?? turn.content).toLowerCase().includes(query),
+    );
+  };
+  const historyActive = [...store.sessions]
+    .filter((item) => !item.archived && historyHit(item))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const historyArchived = [...store.sessions]
+    .filter((item) => item.archived && historyHit(item))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+
   const addSelection = () => {
     const selected = getSelection();
     if (!selected) return;
@@ -1267,6 +1315,17 @@ export default function AiChatPanel({
         >
           <IconPlus size={14} />
         </button>
+        {onOpenSettings && (
+          <button
+            type="button"
+            className="icon-btn ai-head-btn"
+            title="AI 设置"
+            aria-label="AI 设置"
+            onClick={onOpenSettings}
+          >
+            <IconSettings size={14} />
+          </button>
+        )}
       </div>
 
       {historyOpen && (
@@ -1277,12 +1336,29 @@ export default function AiChatPanel({
               <span>历史对话</span>
               <span className="ai-history-count">{store.sessions.length}</span>
             </div>
+            {/* 0.39.46 用户需求「agent 历史对话添加搜索功能」：按标题与用户消息正文过滤 */}
+            <div className="ai-history-search">
+              <input
+                type="text"
+                className="ai-history-search-input"
+                placeholder="搜索对话…"
+                spellCheck={false}
+                value={historyQuery}
+                onChange={(event) => setHistoryQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (historyQuery) setHistoryQuery("");
+                    else setHistoryOpen(false);
+                  }
+                }}
+              />
+            </div>
             <div className="ai-history-list">
-              {[...store.sessions]
-                .sort((a, b) => b.updatedAt - a.updatedAt)
-                .map((item) => (
+              {historyActive.map((item) => (
+                <div key={item.id} className="ai-history-row-wrap">
                   <button
-                    key={item.id}
                     type="button"
                     className={`ai-history-row${item.id === store.activeId ? " is-active" : ""}`}
                     onClick={() => openSession(item.id)}
@@ -1292,7 +1368,57 @@ export default function AiChatPanel({
                       {whenLabel(item.updatedAt)} · {item.turns.filter((turn) => turn.role === "user").length} 问
                     </span>
                   </button>
-                ))}
+                  {/* 0.39.46 用户需求「历史对话添加归档功能」 */}
+                  <button
+                    type="button"
+                    className="ai-history-arch"
+                    title="归档（从列表收起，可在「已归档」里恢复）"
+                    onClick={() => toggleArchived(item.id, true)}
+                  >
+                    归档
+                  </button>
+                </div>
+              ))}
+              {historyActive.length === 0 && (
+                <div className="ai-history-empty">
+                  {historyQuery.trim() ? "没有匹配的对话" : "还没有历史对话"}
+                </div>
+              )}
+              {historyArchived.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="ai-history-arch-toggle"
+                    onClick={() => setArchiveOpen((value) => !value)}
+                    aria-expanded={archiveOpen}
+                  >
+                    已归档（{historyArchived.length}）{archiveOpen ? " ▾" : " ▸"}
+                  </button>
+                  {archiveOpen &&
+                    historyArchived.map((item) => (
+                      <div key={item.id} className="ai-history-row-wrap">
+                        <button
+                          type="button"
+                          className={`ai-history-row${item.id === store.activeId ? " is-active" : ""}`}
+                          onClick={() => openSession(item.id)}
+                        >
+                          <span className="ai-history-title">{item.title}</span>
+                          <span className="ai-history-meta">
+                            {whenLabel(item.updatedAt)} · {item.turns.filter((turn) => turn.role === "user").length} 问
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ai-history-arch"
+                          title="取消归档（回到历史列表）"
+                          onClick={() => toggleArchived(item.id, false)}
+                        >
+                          恢复
+                        </button>
+                      </div>
+                    ))}
+                </>
+              )}
             </div>
           </div>
         </>

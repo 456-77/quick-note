@@ -1090,3 +1090,37 @@ export function tokenizeSql(sql: string): SqlToken[] {
   }
   return out;
 }
+
+/**
+ * Java 实体库查词（0.39.46 从 ddlHover 迁到纯函数模块，供悬浮与批测共用）：
+ * 先原名精确命中，再退到大小写不敏感匹配（0.35.3「手打的 hocrTaskItf 与库里的
+ * HocrTaskItf 大小写不同」——着色层 ddlMark 不区分大小写，悬浮查库必须同口径）；
+ * 都失败时按点拆段**从右往左逐段试**：`pkg.Foo`（前缀限定）、`Foo.`（句尾点）、
+ * `Foo.field`（类名.字段名，12-03 17:19 用户实锤）三种形态都能命中。
+ */
+export function javaEntriesFor(
+  classes: Map<string, DdlEntry[]> | undefined,
+  raw: string,
+): DdlEntry[] | undefined {
+  if (!classes) return undefined;
+  const lookup = (name: string): DdlEntry[] | undefined => {
+    const exact = classes.get(name);
+    if (exact) return exact;
+    const lower = name.toLowerCase();
+    for (const [key, value] of classes) {
+      if (key.toLowerCase() === lower) return value;
+    }
+    return undefined;
+  };
+  const direct = lookup(raw);
+  if (direct) return direct;
+  const segments = raw.split(".");
+  if (segments.length < 2) return undefined;
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const candidate = segments[i].trim();
+    if (!candidate || candidate === raw.trim()) continue;
+    const hit = lookup(candidate);
+    if (hit) return hit;
+  }
+  return undefined;
+}

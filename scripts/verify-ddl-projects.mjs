@@ -15,6 +15,7 @@ import {
   setDdlEntryTags,
   tableCommentOf,
   tableWordInText,
+  javaEntriesFor,
   ddlEntryName,
   baseTableName,
   removeDdlEntry,
@@ -1046,6 +1047,39 @@ console.log("@ExtendPOJO 追加断言全部通过");
     "Java per-project occurrence",
     jEntries.map((entry) => entry.occurrence).join(","),
   );
+}
+
+// 0.39.46 用户反馈「DataCompareResultVO、Task 光标悬停依然不出现 ddl 弹窗」：
+// 类名.字段名形态要从右往左逐段回退到类名（实测用户库里的真实实体）。
+{
+  const java = [
+    "```java",
+    "public class DataCompareResultVO<T> {",
+    "    private String compareResult;",
+    "}",
+    "",
+    "public class Task extends AuditDomain {",
+    "    private String taskResult;",
+    "}",
+    "```",
+    "",
+  ].join("\n");
+  const classes = parseClassLibrary(java);
+  assert(
+    (javaEntriesFor(classes, "DataCompareResultVO.compareResult") ?? []).length === 1,
+    "类名.字段名：回退到前面的类名命中（DataCompareResultVO.compareResult）",
+  );
+  assert(
+    (javaEntriesFor(classes, "Task.taskResult") ?? []).length === 1,
+    "类名.字段名：短类名同样命中（Task.taskResult）",
+  );
+  assert(
+    (javaEntriesFor(classes, "com.example.dto.DataCompareResultVO") ?? []).length === 1,
+    "全限定名：最后一个包段命中",
+  );
+  assert((javaEntriesFor(classes, "DataCompareResultVO.") ?? []).length === 1, "尾点：去掉空段后命中");
+  assert((javaEntriesFor(classes, "Unknown.field") ?? []).length === 0, "不存在的类名与字段不误命中");
+  assert(javaEntriesFor(classes, "compareResult") === undefined, "裸字段名不命中（不是类名）");
 }
 
 console.log("occurrence 解析字段断言全部通过");

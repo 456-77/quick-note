@@ -64,6 +64,8 @@ const settings = (patch = {}) => ({
   dailyTemplatePath: "",
   weeklyTemplateEnabled: false,
   weeklyTemplatePath: "",
+  // 0.39.46 周记目录（空 = 与日记同目录）
+  weeklyFolder: "",
   ...patch,
 });
 
@@ -111,6 +113,15 @@ check(weeklyTitle("2026-W37") === "2026-W37 周记", "周记标题固定为「�
 check(
   weeklyNotePath(settings({ folder: "日记" }), "2026-W37") === "日记/2026-W37 周记.md",
   "周记路径",
+);
+// 0.39.46 用户需求「设置周记的存放位置」：单独目录优先生效，留空回落日记目录
+check(
+  weeklyNotePath(settings({ folder: "日记", weeklyFolder: "周记" }), "2026-W37") === "周记/2026-W37 周记.md",
+  "周记目录单独设置时周记落在该目录",
+);
+check(
+  weeklyNotePath(settings({ folder: "日记", weeklyFolder: "  " }), "2026-W37") === "日记/2026-W37 周记.md",
+  "周记目录为空白时回落日记目录",
 );
 check(normalizeFolder(" 日记 ") === "日记", "目录名去首尾空格");
 check(normalizeFolder("/日记/") === "日记", "目录名去首尾斜杠");
@@ -631,7 +642,7 @@ console.log("\n库内配置（quick-daily-note.json）\n");
   });
   check(
     Object.keys(JSON.parse(fresh)).join(",") ===
-      "folder,dateFormat,todos,todosUpdatedAt,dailyTemplateEnabled,dailyTemplatePath,weeklyTemplateEnabled,weeklyTemplatePath",
+      "folder,dateFormat,todos,todosUpdatedAt,dailyTemplateEnabled,dailyTemplatePath,weeklyTemplateEnabled,weeklyTemplatePath,weeklyFolder",
     "新建文件按插件的键序排布",
     Object.keys(JSON.parse(fresh)).join(","),
   );
