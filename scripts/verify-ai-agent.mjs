@@ -21,6 +21,7 @@ import {
   resolveActiveAi,
 } from "../src/lib/ai/providers.ts";
 import { contentText, estimateTokens, formatTokens } from "../src/lib/ai/tokens.ts";
+import { AI_PROVIDER_PRESETS, presetById } from "../src/lib/ai/providerPresets.ts";
 import {
   appendMemoryEntry,
   countMemoryEntries,
@@ -328,6 +329,16 @@ assert(contentText([{ type: "text", text: "hi" }, { type: "image_url" }]).includ
     usageEvents[0].type === "step.done" && usageEvents[0].usage?.inputTokens === 12,
     "step.done 透传 usage",
   );
+}
+
+// ---- 对话式配置厂商预设（0.39.47） ----
+assert(AI_PROVIDER_PRESETS.length >= 1, "厂商预设非空");
+assert(presetById("deepseek")?.baseUrl === "https://api.deepseek.com/v1", "DeepSeek 预设 Base URL");
+assert(presetById("deepseek")?.defaultModel === "deepseek-chat", "DeepSeek 默认模型");
+assert((presetById("opencode")?.extraHeaders ?? "").includes("x-opencode-session"), "OpenCode 预设带头");
+assert(presetById("nope") === null, "未知厂商返回 null");
+for (const preset of AI_PROVIDER_PRESETS) {
+  assert(preset.name !== "" && /^https?:\/\//.test(preset.baseUrl), `预设 ${preset.id} 字段完整`);
 }
 
 // ---- agent 记忆（0.39.47：ZCode 式跨会话记忆） ----

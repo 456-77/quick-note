@@ -33,11 +33,12 @@ import type {
   EditorEditResult,
   ToolRuntime,
 } from "../lib/ai/types";
-import { aiConfig, aiConfigured, fetchAiModels } from "../lib/aiVision";
-import { activeModelContextWindow, mergeModelInfos, providerGroups, type ProviderGroup } from "../lib/ai/providers";
+import { aiConfig, aiConfigured, aiTestConnection, fetchAiModels } from "../lib/aiVision";
+import { activeModelContextWindow, mergeModelInfos, newProviderId, providerGroups, type ProviderGroup } from "../lib/ai/providers";
+import { AI_PROVIDER_PRESETS, type AiProviderPreset } from "../lib/ai/providerPresets";
 import { formatTokens, type TokenUsage } from "../lib/ai/tokens";
 import { isMobile } from "../lib/platform";
-import { getSettings, onSettingsChange, updateSettings } from "../lib/settings";
+import { getSettings, onSettingsChange, updateSettings, type AiProvider } from "../lib/settings";
 import AiMarkdown from "./AiMarkdown";
 import {
   IconArrowUp,
@@ -538,6 +539,17 @@ export default function AiChatPanel({
   );
   /** 通过下拉选中的引用文件（路径可能含空格，不能只靠文本解析）。 */
   const [pickedRefs, setPickedRefs] = useState<string[]>([]);
+  /**
+   * 对话式配置模型（0.39.47 用户需求「配置模型学习成本太高……未配置模型时，
+   * 用户发送一个消息……列出一些模型厂商……输入 apikey → 测试连接」）。
+   * 独立区块，不写进会话历史；配置成功后隐藏。
+   */
+  const [wizard, setWizard] = useState<
+    { step: "provider" } | { step: "key"; preset: AiProviderPreset } | { step: "done"; preset: AiProviderPreset; model: string } | null
+  >(null);
+  const [wizardKey, setWizardKey] = useState("");
+  const [wizardBusy, setWizardBusy] = useState(false);
+  const [wizardError, setWizardError] = useState("");
   /** 本轮附带的选中文本（发送后清空，内容已并进消息历史）。 */
   const [chips, setChips] = useState<ContextChip[]>([]);
   const chipSeq = useRef(0);
@@ -999,7 +1011,9 @@ export default function AiChatPanel({
     const text = input.trim();
     if ((!text && attachments.length === 0) || busy) return;
     if (!aiConfigured()) {
-      setError("先在 设置 → AI 配置模型供应商（Base URL / API Key / 模型名）");
+      // 0.39.47：不报错，进入对话式配置向导（消息与附件留在输入区）
+      setError(null);
+      setWizard((prev) => prev ?? { step: "provider" });
       return;
     }
     if (!session) return;
@@ -1326,6 +1340,77 @@ export default function AiChatPanel({
     setModelMenuOpen(false);
   };
 
+  // ---------------------------------------------------------------- 配置向导
+  const cancelWizard = () => {
+    setWizard(null);
+    setWizardKey("");
+    setWizardError("");
+    setWizardBusy(false);
+  };
+
+  const chooseWizardPreset = (preset: AiProviderPreset) => {
+    setWizard({ step: "key", preset });
+    setWizardKey("");
+    setWizardError("");
+  };
+
+  /**
+   * 输入 Key 后：先拉 /models（拿不到就用预设默认模型），再测试连接；
+   * 成功才写 settings（新供应商卡片 + 设为当前使用）。
+   */
+  const submitWizardKey = async () => {
+    if (wizard?.step !== "key" || wizardBusy) return;
+    const preset = wizard.preset;
+    const key = wizardKey.trim();
+    if (key === "") {
+      setWizardError("请输入 API Key");
+      return;
+    }
+    setWizardBusy(true);
+    setWizardError("");
+    const config = {
+      baseUrl: preset.baseUrl,
+      apiKey: key,
+      model: preset.defaultModel,
+      extraHeaders: preset.extraHeaders ?? "",
+    };
+    let list: string[] = [];
+    let listError = "";
+    try {
+      list = await fetchAiModels(config);
+    } catch (e) {
+      listError = e instanceof Error ? e.message : String(e);
+    }
+    const model = list[0] ?? preset.defaultModel;
+    try {
+      await aiTestConnection({ ...config, model });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setWizardBusy(false);
+      setWizardError(listError ? `获取模型列表失败：${listError}\n测试连接失败：${message}` : message);
+      return;
+    }
+    const provider: AiProvider = {
+      id: newProviderId(),
+      name: preset.name,
+      baseUrl: preset.baseUrl,
+      apiKey: key,
+      extraHeaders: preset.extraHeaders ?? "",
+      models: mergeModelInfos([], list.length > 0 ? list : [model]),
+    };
+    updateSettings({
+      aiProviders: [...getSettings().aiProviders, provider],
+      aiActive: { providerId: provider.id, modelId: model },
+      aiBaseUrl: preset.baseUrl,
+      aiApiKey: key,
+      aiModel: model,
+      aiModelList: list,
+    });
+    setWizardBusy(false);
+    setWizardKey("");
+    setWizard({ step: "done", preset, model });
+  };
+
   const modelLabel = modelValue || "未配置模型";
   /** 当前激活供应商（模型下拉分组高亮用；空 = 旧单供应商）。 */
   const activeProviderId = aiConfig().providerId ?? "";
@@ -1641,6 +1726,115 @@ export default function AiChatPanel({
         </div>
       )}
 
+      {wizard && (
+        <div className="ai-setup-wizard" role="dialog" aria-label="配置 AI 模型">
+          {wizard.step === "provider" && (
+            <>
+              <div className="ai-wizard-title">还没有配置模型</div>
+              <div className="ai-wizard-text">选择一个供应商，我会带你完成配置（只需一次）。</div>
+              <div className="ai-wizard-providers">
+                {AI_PROVIDER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="ai-wizard-provider"
+                    onClick={() => chooseWizardPreset(preset)}
+                  >
+                    <span className="ai-wizard-provider-name">{preset.name}</span>
+                    {preset.note && <span className="ai-wizard-provider-note">{preset.note}</span>}
+                  </button>
+                ))}
+              </div>
+              <div className="ai-wizard-actions">
+                <button type="button" className="btn btn-mini" onClick={cancelWizard}>
+                  取消
+                </button>
+              </div>
+            </>
+          )}
+          {wizard.step === "key" && (
+            <>
+              <div className="ai-wizard-title">配置 {wizard.preset.name}</div>
+              <div className="ai-wizard-text">
+                接口地址：<code>{wizard.preset.baseUrl}</code>。在供应商控制台创建 API Key 后粘贴到这里。
+              </div>
+              <input
+                type="password"
+                className="ai-wizard-input"
+                value={wizardKey}
+                placeholder="粘贴 API Key"
+                autoFocus={!isMobile()}
+                onChange={(event) => setWizardKey(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void submitWizardKey();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    cancelWizard();
+                  }
+                }}
+              />
+              {wizardError && <div className="ai-wizard-error">{wizardError}</div>}
+              <div className="ai-wizard-actions">
+                <button
+                  type="button"
+                  className="btn btn-mini btn-primary"
+                  disabled={wizardBusy || wizardKey.trim() === ""}
+                  onClick={() => void submitWizardKey()}
+                >
+                  {wizardBusy ? "测试连接中…" : "连接"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-mini"
+                  onClick={() => {
+                    setWizard({ step: "provider" });
+                    setWizardKey("");
+                    setWizardError("");
+                  }}
+                >
+                  返回
+                </button>
+                <button type="button" className="btn btn-mini" onClick={cancelWizard}>
+                  取消
+                </button>
+              </div>
+            </>
+          )}
+          {wizard.step === "done" && (
+            <>
+              <div className="ai-wizard-title">配置成功</div>
+              <div className="ai-wizard-text">
+                已添加「{wizard.preset.name} · {wizard.model}」，现在可以正常对话了。
+              </div>
+              <div className="ai-wizard-actions">
+                <button
+                  type="button"
+                  className="btn btn-mini btn-primary"
+                  onClick={() => {
+                    setWizard(null);
+                    requestAnimationFrame(() => inputRef.current?.focus());
+                  }}
+                >
+                  开始对话
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-mini"
+                  onClick={() => {
+                    setWizard(null);
+                    onOpenSettings?.();
+                  }}
+                >
+                  打开 AI 设置
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       <div className="ai-compose">
         {mention && suggestions.length > 0 && (
           <div className="ai-mention" role="listbox" aria-label="引用文件">
@@ -1719,7 +1913,7 @@ export default function AiChatPanel({
             rows={2}
             spellCheck={false}
             value={input}
-            placeholder="提出后续修改要求"
+            placeholder={aiConfigured() ? "提出后续修改要求" : "发送任意消息开始配置模型…"}
             onPaste={handlePaste}
             onChange={(event) => {
               const value = event.target.value;
