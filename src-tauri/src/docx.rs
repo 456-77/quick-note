@@ -204,7 +204,7 @@ fn push_xml_text(raw: &str, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::document_xml_to_text;
+    use super::{document_xml_to_text, extract_docx_text};
 
     #[test]
     fn paragraphs_and_entities() {
@@ -234,5 +234,33 @@ mod tests {
     fn unknown_entities_are_kept() {
         let xml = r#"<w:p><w:r><w:t>a&nbsp;b</w:t></w:r></w:p>"#;
         assert_eq!(document_xml_to_text(xml), "a&nbsp;b");
+    }
+
+    #[test]
+    fn reads_docx_zip() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buffer);
+            writer
+                .start_file("word/document.xml", SimpleFileOptions::default())
+                .unwrap();
+            writer
+                .write_all(
+                    r#"<w:document><w:body><w:p><w:r><w:t>来自 zip 的正文</w:t></w:r></w:p></w:body></w:document>"#
+                        .as_bytes(),
+                )
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        let bytes = buffer.into_inner();
+        assert_eq!(extract_docx_text(&bytes).unwrap(), "来自 zip 的正文");
+    }
+
+    #[test]
+    fn rejects_non_zip() {
+        assert!(extract_docx_text(b"not a zip").is_err());
     }
 }

@@ -34,7 +34,7 @@ import type {
   ToolRuntime,
 } from "../lib/ai/types";
 import { aiConfig, aiConfigured, aiTestConnection, fetchAiModels } from "../lib/aiVision";
-import { activeModelContextWindow, mergeModelInfos, newProviderId, providerGroups, type ProviderGroup } from "../lib/ai/providers";
+import { activeModelContextWindow, mergeModelInfos, newProviderId, providerGroups, providerNameFromBaseUrl, type ProviderGroup } from "../lib/ai/providers";
 import { AI_PROVIDER_PRESETS, type AiProviderPreset } from "../lib/ai/providerPresets";
 import { formatTokens, type TokenUsage } from "../lib/ai/tokens";
 import { isMobile } from "../lib/platform";
@@ -166,6 +166,15 @@ const TOOL_STATUS_LABEL: Record<ToolStatus, string> = {
   ok: "完成",
   denied: "已拒绝",
   error: "失败",
+};
+
+/** 向导里的「自定义」项：非预置厂商（OpenAI 兼容接口，自填 Base URL）。 */
+const CUSTOM_PRESET: AiProviderPreset = {
+  id: "custom",
+  name: "自定义",
+  baseUrl: "",
+  defaultModel: "",
+  note: "其他 OpenAI 兼容接口，自填 Base URL",
 };
 
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -545,9 +554,13 @@ export default function AiChatPanel({
    * 独立区块，不写进会话历史；配置成功后隐藏。
    */
   const [wizard, setWizard] = useState<
-    { step: "provider" } | { step: "key"; preset: AiProviderPreset } | { step: "done"; preset: AiProviderPreset; model: string } | null
+    | { step: "provider" }
+    | { step: "key"; preset: AiProviderPreset; custom?: boolean; baseUrl?: string }
+    | { step: "done"; preset: AiProviderPreset; model: string }
+    | null
   >(null);
   const [wizardKey, setWizardKey] = useState("");
+  const [wizardBaseUrl, setWizardBaseUrl] = useState("");
   const [wizardBusy, setWizardBusy] = useState(false);
   const [wizardError, setWizardError] = useState("");
   /** 本轮附带的选中文本（发送后清空，内容已并进消息历史）。 */
@@ -1344,13 +1357,15 @@ export default function AiChatPanel({
   const cancelWizard = () => {
     setWizard(null);
     setWizardKey("");
+    setWizardBaseUrl("");
     setWizardError("");
     setWizardBusy(false);
   };
 
   const chooseWizardPreset = (preset: AiProviderPreset) => {
-    setWizard({ step: "key", preset });
+    setWizard({ step: "key", preset, custom: preset.id === "custom", baseUrl: "" });
     setWizardKey("");
+    setWizardBaseUrl("");
     setWizardError("");
   };
 
@@ -1361,6 +1376,12 @@ export default function AiChatPanel({
   const submitWizardKey = async () => {
     if (wizard?.step !== "key" || wizardBusy) return;
     const preset = wizard.preset;
+    const custom = wizard.custom === true;
+    const baseUrl = (custom ? wizardBaseUrl : preset.baseUrl).trim().replace(/\/+$/, "");
+    if (custom && !/^https?:\/\/[^\s]+$/i.test(baseUrl)) {
+      setWizardError("请填写完整的 http(s) Base URL（例如 https://api.example.com/v1）");
+      return;
+    }
     const key = wizardKey.trim();
     if (key === "") {
       setWizardError("请输入 API Key");
@@ -1369,7 +1390,7 @@ export default function AiChatPanel({
     setWizardBusy(true);
     setWizardError("");
     const config = {
-      baseUrl: preset.baseUrl,
+      baseUrl,
       apiKey: key,
       model: preset.defaultModel,
       extraHeaders: preset.extraHeaders ?? "",
@@ -1382,6 +1403,15 @@ export default function AiChatPanel({
       listError = e instanceof Error ? e.message : String(e);
     }
     const model = list[0] ?? preset.defaultModel;
+    if (model === "") {
+      setWizardBusy(false);
+      setWizardError(
+        listError
+          ? `获取模型列表失败：${listError}。该接口需要手动填模型名，请到 设置 → AI 添加模型后再用。`
+          : "接口没有返回模型列表，请到 设置 → AI 手动添加模型名后再用。",
+      );
+      return;
+    }
     try {
       await aiTestConnection({ ...config, model });
     } catch (e) {
@@ -1390,10 +1420,11 @@ export default function AiChatPanel({
       setWizardError(listError ? `获取模型列表失败：${listError}\n测试连接失败：${message}` : message);
       return;
     }
+    const name = custom ? providerNameFromBaseUrl(baseUrl) : preset.name;
     const provider: AiProvider = {
       id: newProviderId(),
-      name: preset.name,
-      baseUrl: preset.baseUrl,
+      name,
+      baseUrl,
       apiKey: key,
       extraHeaders: preset.extraHeaders ?? "",
       models: mergeModelInfos([], list.length > 0 ? list : [model]),
@@ -1401,14 +1432,15 @@ export default function AiChatPanel({
     updateSettings({
       aiProviders: [...getSettings().aiProviders, provider],
       aiActive: { providerId: provider.id, modelId: model },
-      aiBaseUrl: preset.baseUrl,
+      aiBaseUrl: baseUrl,
       aiApiKey: key,
       aiModel: model,
       aiModelList: list,
     });
     setWizardBusy(false);
     setWizardKey("");
-    setWizard({ step: "done", preset, model });
+    setWizardBaseUrl("");
+    setWizard({ step: "done", preset: { ...preset, name }, model });
   };
 
   const modelLabel = modelValue || "未配置模型";
@@ -1744,6 +1776,14 @@ export default function AiChatPanel({
                     {preset.note && <span className="ai-wizard-provider-note">{preset.note}</span>}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  className="ai-wizard-provider"
+                  onClick={() => chooseWizardPreset(CUSTOM_PRESET)}
+                >
+                  <span className="ai-wizard-provider-name">{CUSTOM_PRESET.name}</span>
+                  <span className="ai-wizard-provider-note">{CUSTOM_PRESET.note}</span>
+                </button>
               </div>
               <div className="ai-wizard-actions">
                 <button type="button" className="btn btn-mini" onClick={cancelWizard}>
@@ -1755,9 +1795,26 @@ export default function AiChatPanel({
           {wizard.step === "key" && (
             <>
               <div className="ai-wizard-title">配置 {wizard.preset.name}</div>
-              <div className="ai-wizard-text">
-                接口地址：<code>{wizard.preset.baseUrl}</code>。在供应商控制台创建 API Key 后粘贴到这里。
-              </div>
+              {wizard.custom ? (
+                <input
+                  type="text"
+                  className="ai-wizard-input"
+                  value={wizardBaseUrl}
+                  placeholder="Base URL，例如 https://api.example.com/v1"
+                  spellCheck={false}
+                  onChange={(event) => setWizardBaseUrl(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      cancelWizard();
+                    }
+                  }}
+                />
+              ) : (
+                <div className="ai-wizard-text">
+                  接口地址：<code>{wizard.preset.baseUrl}</code>。在供应商控制台创建 API Key 后粘贴到这里。
+                </div>
+              )}
               <input
                 type="password"
                 className="ai-wizard-input"
