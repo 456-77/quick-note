@@ -4,6 +4,13 @@ import { fileURLToPath } from "node:url";
 import { clipText, normalizeVaultPath, splitNotePath } from "../src/lib/ai/paths.ts";
 import { mapXsaiEvent } from "../src/lib/ai/events.ts";
 import { extractImageRefs } from "../src/lib/ai/images.ts";
+import {
+  base64ByteLength,
+  extractRemoteImageUrls,
+  isRemoteImageUrl,
+  mimeFromContentType,
+  mimeFromImageUrl,
+} from "../src/lib/ai/images.ts";
 import { buildBingQueries, parseBingRss } from "../src/lib/ai/webSearch.ts";
 import { collectModelIds, modelsUrlOf } from "../src/lib/ai/models.ts";
 
@@ -181,6 +188,37 @@ for (const tool of catalog.tools) {
     assert(tool.confirm === "never", `${tool.name} 读工具不弹确认`);
   }
 }
+
+// ---- 远程图片（0.39.47：agent 无法读取远程链接图片） ----
+assert(
+  isRemoteImageUrl("https://file.open.hand-china.com/hsop-doc/doc_classify/0/x@image.png"),
+  "远程图片 URL 识别",
+);
+assert(isRemoteImageUrl(" http://example.com/a.png?x=1 "), "http + 查询串也算远程图片");
+assert(!isRemoteImageUrl("images/a.png"), "仓库相对路径不是远程 URL");
+assert(!isRemoteImageUrl("file:///C:/a.png"), "file 协议不算远程图片");
+assert(!isRemoteImageUrl("https://"), "空 hostname 拒绝");
+assert(mimeFromImageUrl("https://x.test/a/b/c.PNG?raw=1") === "image/png", "URL 扩展名推断 mime（忽略查询串）");
+assert(mimeFromImageUrl("https://x.test/a.jpeg") === "image/jpeg", "jpeg → image/jpeg");
+assert(mimeFromImageUrl("https://x.test/a") === null, "无扩展名返回 null");
+assert(mimeFromContentType("image/png; charset=binary") === "image/png", "Content-Type 去参数");
+assert(mimeFromContentType("IMAGE/WEBP") === "image/webp", "Content-Type 小写归一");
+assert(mimeFromContentType("text/html; charset=utf-8") === null, "HTML 不是图片");
+assert(mimeFromContentType("") === null, "空 Content-Type 返回 null");
+assert(base64ByteLength("YWJj") === 3, "base64 长度换算（无 padding）");
+assert(base64ByteLength("YQ==") === 1, "base64 长度换算（==）");
+assert(base64ByteLength("YWI=") === 2, "base64 长度换算（=）");
+assert(base64ByteLength("  ") === 0, "空 base64 为 0");
+const remoteUrls = extractRemoteImageUrls(
+  [
+    "![remote](https://x.test/a.png)",
+    '<img src="https://x.test/b.jpg" />',
+    "![local](images/c.png)",
+    "![dup](https://x.test/a.png)",
+  ].join("\n"),
+);
+assert(remoteUrls.length === 2, `远程图片去重（实际 ${remoteUrls.length}）`);
+assert(remoteUrls[0] === "https://x.test/a.png" && remoteUrls[1] === "https://x.test/b.jpg", "远程图片顺序");
 
 // ---- 供应商模型列表（0.39.40：只填 Base URL / API Key，程序自动获取模型） ----
 assert(modelsUrlOf("https://open.bigmodel.cn/api/paas/v4") === "https://open.bigmodel.cn/api/paas/v4/models", "Base URL 拼 /models");

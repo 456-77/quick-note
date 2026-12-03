@@ -25,7 +25,17 @@ import {
   resolveWikiRelative,
   type LivePreviewContext,
 } from "../paths";
-import { extractImageRefs, imageMimeOf, isImagePath, type ImageRef } from "./images";
+import {
+  base64ByteLength,
+  extractImageRefs,
+  extractRemoteImageUrls,
+  imageMimeOf,
+  isImagePath,
+  isRemoteImageUrl,
+  mimeFromContentType,
+  mimeFromImageUrl,
+  type ImageRef,
+} from "./images";
 import { clipText, normalizeVaultPath, splitNotePath } from "./paths";
 import type { ToolDef, ToolResult, ToolRuntime } from "./types";
 import { buildBingQueries, parseBingRss, type WebSearchHit } from "./webSearch";
@@ -90,8 +100,10 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
       return `执行命令：${String(args.command ?? "").slice(0, 200)}`;
     case "list_note_images":
       return `列出 ${String(args.path ?? "")} 里的图片`;
-    case "recognize_image":
-      return `识别图片 ${String(args.path ?? "")}`;
+    case "recognize_image": {
+      const target = String(args.url ?? args.path ?? "");
+      return `识别图片 ${target}`;
+    }
     default:
       return name;
   }
@@ -364,8 +376,9 @@ async function listNoteImages(
   if (!notePath) return errorResult("列出图片失败", "path 必须是仓库相对路径");
   const note = await readNote(vault, notePath);
   const refs = extractImageRefs(note.content);
-  if (refs.length === 0) {
-    return okResult("没有找到图片引用", "笔记正文里没有本地图片引用（远程图片不算）。", notePath);
+  const remoteUrls = extractRemoteImageUrls(note.content);
+  if (refs.length === 0 && remoteUrls.length === 0) {
+    return okResult("没有找到图片引用", "笔记正文里没有图片引用。", notePath);
   }
   const limit = asInt(args.limit, 10, 1, 20);
   const entries = await listEntries(vault);
@@ -396,20 +409,24 @@ async function listNoteImages(
     lines.push(`- ${resolved}${ref.alt ? `（${ref.alt}）` : ""}`);
     if (seen.size >= limit) break;
   }
-  if (seen.size === 0) {
-    return okResult("没有可读取的本地图片", clipText(lines.join("\n"), def.maxOutputChars), notePath);
+  const remoteLines = remoteUrls.slice(0, limit).map((url) => `- ${url}（远程）`);
+  if (seen.size === 0 && remoteLines.length === 0) {
+    return okResult("没有可读取的图片", clipText(lines.join("\n"), def.maxOutputChars), notePath);
   }
   const data = clipText(
     [
       `${notePath} 里引用的图片：`,
       ...lines,
+      ...(remoteLines.length > 0 ? ["", "远程图片（可直接识别，无需下载到仓库）：", ...remoteLines] : []),
       "",
-      "需要看图片内容时调用 recognize_image(path, question)。",
+      "需要看图片内容时调用 recognize_image(path, question)；远程图片用 recognize_image(url, question)。",
     ].join("\n"),
     def.maxOutputChars,
   );
   return okResult(
-    `找到 ${seen.size} 张可读取图片${missing > 0 ? `，${missing} 个引用无法解析` : ""}`,
+    `找到 ${seen.size} 张本地图片${remoteLines.length > 0 ? `、${remoteLines.length} 张远程图片` : ""}${
+      missing > 0 ? `，${missing} 个引用无法解析` : ""
+    }`,
     data,
     notePath,
   );
@@ -420,21 +437,80 @@ async function recognizeImage(
   args: Record<string, unknown>,
   runtime: ToolRuntime,
 ): Promise<ToolResult> {
+  const question = asString(args.question)?.trim();
+  const url = asString(args.url)?.trim();
+  if (url) return recognizeRemoteImage(def, url, question);
   const vault = requireVault(runtime);
   const path = normalizeVaultPath(args.path);
-  if (!path) return errorResult("识别失败", "path 必须是仓库相对路径");
+  if (!path) return errorResult("识别失败", "path 必须是仓库相对路径（远程图片请用 url）");
   if (!isImagePath(path)) return errorResult("识别失败", `${path} 不是支持的图片格式`);
   const binary = await readBinary(vault, path);
   if (binary.size > 10 * 1024 * 1024) {
     return errorResult("识别失败", `图片太大（${Math.round(binary.size / 1024 / 1024)}MB），上限 10MB`);
   }
-  const question = asString(args.question)?.trim();
   const text = await aiRecognizeImage(binary.base64, imageMimeOf(path), question);
   return okResult(
     `已识别 ${path}（${text.length} 字）`,
     clipText(text, def.maxOutputChars),
     path,
   );
+}
+
+function headerValue(headers: { name: string; value: string }[], name: string): string {
+  const lower = name.toLowerCase();
+  const hit = headers.find((header) => header.name.toLowerCase() === lower);
+  return hit?.value ?? "";
+}
+
+/**
+ * 远程链接图片（0.39.47 用户需求「要支持远程图片……agent 无法自己获取」）：
+ * http(s) 直链下载后交给视觉模型。防盗链站点返回 text/html 时明确报「不是
+ * 图片」，而不是把登录页当图片塞给模型。
+ */
+async function recognizeRemoteImage(
+  def: ToolDef,
+  url: string,
+  question: string | undefined,
+): Promise<ToolResult> {
+  if (!isRemoteImageUrl(url)) {
+    return errorResult("识别失败", "url 需要是完整的 http(s) 图片地址（远程图片不能当仓库路径读取）");
+  }
+  let response: Awaited<ReturnType<typeof httpRequest>>;
+  try {
+    response = await httpRequest({
+      method: "GET",
+      url,
+      headers: [{ name: "User-Agent", value: SEARCH_USER_AGENT }],
+      timeoutMs: 30_000,
+      tls: "webpki",
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return errorResult(
+      "下载图片失败",
+      `${message.replace("无法连接同步服务器", "无法连接服务器")}（若站点有防盗链，可能需要 Referer，暂不支持）`,
+    );
+  }
+  if (response.status < 200 || response.status >= 300) {
+    return errorResult("下载图片失败", `HTTP ${response.status}（地址可能需要登录或已失效）`);
+  }
+  const contentType = headerValue(response.headers, "content-type");
+  const declared = mimeFromContentType(contentType);
+  if (contentType.trim() !== "" && declared === null) {
+    return errorResult(
+      "识别失败",
+      `URL 返回的不是图片（content-type: ${contentType.split(";")[0]?.trim() || "未知"}）`,
+    );
+  }
+  const base64 = response.bodyBase64;
+  if (!base64) return errorResult("下载图片失败", "响应为空");
+  const bytes = base64ByteLength(base64);
+  if (bytes > 10 * 1024 * 1024) {
+    return errorResult("识别失败", `图片太大（${Math.round(bytes / 1024 / 1024)}MB），上限 10MB`);
+  }
+  const mime = declared ?? mimeFromImageUrl(url) ?? "image/png";
+  const text = await aiRecognizeImage(base64, mime, question);
+  return okResult(`已识别远程图片（${text.length} 字）`, clipText(text, def.maxOutputChars), url);
 }
 
 function decodeBase64Utf8(base64: string): string {

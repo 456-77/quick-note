@@ -215,7 +215,7 @@
     },
     {
       "name": "list_note_images",
-      "description": "列出笔记正文里引用的本地图片（Markdown/HTML/wiki 三种写法），返回仓库相对路径。远程图片与仓库外绝对路径会跳过。",
+      "description": "列出笔记正文里引用的图片：本地图片返回仓库相对路径，远程 http(s) 图片返回链接（标「远程」）。",
       "owner": "ts",
       "sideEffect": "read",
       "confirm": "never",
@@ -233,7 +233,7 @@
     },
     {
       "name": "recognize_image",
-      "description": "用视觉模型识别仓库内一张图片的文字/内容。先用 list_note_images 拿到路径；question 可指定要重点看什么（例如“表格里有哪些字段”）。",
+      "description": "用视觉模型识别一张图片的文字/内容。仓库内图片用 path（先用 list_note_images 拿到路径）；远程 http(s) 图片直接给 url，不需要先下载。question 可指定要重点看什么（例如“表格里有哪些字段”）。path 与 url 二选一。",
       "owner": "ts",
       "sideEffect": "read",
       "confirm": "never",
@@ -242,10 +242,10 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "path": { "type": "string", "description": "图片的仓库相对路径" },
+          "path": { "type": "string", "description": "仓库内图片的相对路径（与 url 二选一）" },
+          "url": { "type": "string", "description": "远程图片的完整 http(s) 地址（与 path 二选一）" },
           "question": { "type": "string", "description": "可选：希望视觉模型重点回答的问题" }
         },
-        "required": ["path"],
         "additionalProperties": false
       }
     }

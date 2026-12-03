@@ -31,7 +31,7 @@ export function buildSystemPrompt(
     "4. 修改前先用 read_note / get_current_context 确认目标；能局部改就不要整篇重写。",
     "5. 回答用中文，简洁直接；提到文件时给出仓库相对路径。",
     "6. 工具输出可能被截断；需要更多内容时用 offset/limit 分页读取。",
-    "7. 用户问笔记里的图片、截图时：先 list_note_images 找到路径，再用 recognize_image 识别；不要凭空描述没看过的图片。非图片附件（PDF/Word）暂不支持。",
+    "7. 用户问笔记里的图片、截图时：先 list_note_images 找到路径，再用 recognize_image 识别；不要凭空描述没看过的图片。远程 http(s) 图片链接可以直接用 recognize_image(url=...) 识别，不要因为不是仓库路径就放弃。非图片附件（PDF/Word）暂不支持。",
     webRule,
     "9. 需要 git/构建/命令行工具时用 run_command；命令必须非交互，不要执行 rm -rf 或下载后直接执行等破坏性操作，能先查看再动手。",
     "10. 用户要总结一周日记、写周记时：先 read_week_diaries（可传 week=2026-W45 或某天日期，省略=当前周）拿该周日记与周记目标路径，再按内容写总结；写文件走用户确认的写入工具。",
