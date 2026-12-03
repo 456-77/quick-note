@@ -198,6 +198,14 @@ export interface Settings {
    *  `x-opencode-session: <任意会话串>`）。每行一条 `Key: Value`。 */
   aiExtraHeaders: string;
   /**
+   * agent 长期记忆（0.39.47 用户需求「agent 添加记忆功能，参考 zcode」）：
+   * 开启后每次运行前把记忆文件的正文注入系统提示词；agent 用 remember 工具
+   * 把用户偏好/项目约定写进该文件（仓库内普通 Markdown，随仓库同步）。
+   */
+  aiMemoryEnabled: boolean;
+  /** 记忆文件的仓库相对路径（空 = 默认 `AI 记忆.md`）。 */
+  aiMemoryPath: string;
+  /**
    * AI 识图的系统提示词（0.39.32 用户需求「对于 ai 识别文本功能，添加系统提示词
    * 设置」）：作为 system 消息发给模型，可规定输出格式（如「只输出表格」）。
    * 留空 = 用 aiVision.ts 里的内置默认提示词。
@@ -328,6 +336,8 @@ export const DEFAULTS: Settings = {
   aiModelList: [],
   aiWebMode: "tool",
   aiExtraHeaders: "",
+  aiMemoryEnabled: true,
+  aiMemoryPath: "AI 记忆.md",
   aiVisionSystemPrompt: "",
   codeBlockWrap: true,
   markdownFontSize: 16,

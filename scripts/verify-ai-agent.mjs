@@ -12,6 +12,14 @@ import {
   mimeFromImageUrl,
 } from "../src/lib/ai/images.ts";
 import { buildBingQueries, parseBingRss } from "../src/lib/ai/webSearch.ts";
+import {
+  appendMemoryEntry,
+  countMemoryEntries,
+  memoryForPrompt,
+  normalizeMemorySection,
+  removeMemoryEntry,
+  resolveMemoryPath,
+} from "../src/lib/ai/memory.ts";
 import { collectModelIds, modelsUrlOf } from "../src/lib/ai/models.ts";
 
 import {
@@ -253,6 +261,39 @@ assert(buildBingQueries("  a   b  ")[0] === "a b", "查询词空白归一");
 assert(buildBingQueries("a a b")[1] === "a OR b", "重复词去重");
 assert(buildBingQueries("").length === 0, "空查询返回空序列");
 assert(buildBingQueries("一 二 三 四 五 六 七 八 九 十")[1].split(" OR ").length === 8, "OR 查询最多 8 个词");
+
+// ---- agent 记忆（0.39.47：ZCode 式跨会话记忆） ----
+assert(resolveMemoryPath("") === "AI 记忆.md", "记忆路径空串回落默认");
+assert(resolveMemoryPath("notes\\AI 记忆.md") === "notes/AI 记忆.md", "记忆路径反斜杠归一");
+assert(normalizeMemorySection("偏好") === "用户偏好", "分节别名：偏好");
+assert(normalizeMemorySection("项目规范") === "项目约定", "分节别名：项目规范");
+assert(normalizeMemorySection("随便") === "其他", "未知分节归其他");
+assert(normalizeMemorySection("") === "其他", "空分节归其他");
+const mem1 = appendMemoryEntry("", "回答用中文，代码注释用英文", "用户偏好");
+assert(mem1.added && mem1.text.includes("# AI 记忆") && mem1.text.includes("## 用户偏好"), "空文件首次写入建标题与分节");
+assert(mem1.text.includes("- 回答用中文，代码注释用英文"), "记忆条目写法");
+assert(countMemoryEntries(mem1.text).total === 1, "记忆条目计数");
+const memDup = appendMemoryEntry(mem1.text, "回答用中文，代码注释用英文", "用户偏好");
+assert(!memDup.added && memDup.text === mem1.text, "完全相同条目不重复追加");
+const mem2 = appendMemoryEntry(mem1.text, "测试仓库用 test-vault", "项目约定");
+assert(mem2.added && mem2.text.includes("## 项目约定"), "第二个分节自动创建");
+assert(mem2.text.indexOf("- 回答用中文") < mem2.text.indexOf("- 测试仓库用 test-vault"), "分节顺序保持");
+const mem3 = appendMemoryEntry(mem2.text, "第二个偏好", "用户偏好");
+assert(mem3.text.indexOf("- 第二个偏好") < mem3.text.indexOf("## 项目约定"), "同分节条目插在该节内（不落到文末）");
+const memRemoved = removeMemoryEntry(mem3.text, "第二个偏好");
+assert(memRemoved.removed && !memRemoved.text.includes("- 第二个偏好"), "forget 精确删除");
+assert(!removeMemoryEntry(mem3.text, "不存在的记忆").removed, "不存在的条目不删");
+assert(memoryForPrompt("") === null, "空记忆不注入");
+assert(memoryForPrompt("# AI 记忆\n\n## 其他\n") === null, "无条目记忆不注入");
+assert(memoryForPrompt(mem1.text).includes("回答用中文"), "有条目时注入正文");
+assert(memoryForPrompt(`- 记忆\n${"x".repeat(9000)}`).length <= 8000 + 20, "注入长度截断");
+let oversizeThrew = false;
+try {
+  appendMemoryEntry(`# AI 记忆\n${"x".repeat(20000)}`, "新记忆");
+} catch {
+  oversizeThrew = true;
+}
+assert(oversizeThrew, "超过记忆上限时拒绝追加");
 
 if (failed > 0) {
   console.error(`\n验证失败：${failed} 条`);

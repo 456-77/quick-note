@@ -25,6 +25,7 @@ import { DAILY_CONFIG_FILE } from "../lib/daily";
 import { clearWebviewCache, pickDirectory, listSubdirs, listVaults, webviewCacheStat, openLocalPath, autostartIsEnabled, autostartEnable, autostartDisable, type AppDataPaths, type DirStat } from "../lib/api";
 import { bgSettingsFor, getSettings, DEFAULTS, type BgSettings, type Settings } from "../lib/settings";
 import { aiTestConnection, fetchAiModels } from "../lib/aiVision";
+import { resolveMemoryPath } from "../lib/ai/memory";
 import type { DailyController } from "../lib/useDaily";
 import { issuePortalTicket, type SyncController } from "../lib/useSync";
 import { openExternal } from "../lib/markdownExtras";
@@ -107,6 +108,8 @@ interface Props {
   backConsumerRef?: MutableRefObject<(() => boolean) | null>;
   /** 打开时直接落到的分类（0.39.46 AI 面板齿轮按钮 → AI 设置）。 */
   initialSection?: SettingsSectionId | null;
+  /** 打开仓库内一篇笔记（0.39.47 记忆文件「打开/编辑」按钮；无仓库时不传）。 */
+  onOpenNote?: (path: string) => void;
 }
 
 /** 设置行：标签 + 一句话说明 + 右侧控件；完整说明放 title tooltip。
@@ -567,6 +570,7 @@ export default function SettingsDialog({
   onDdlAssignProject,
   backConsumerRef,
   initialSection,
+  onOpenNote,
 }: Props) {
   const [active, setActive] = useState<SectionId>("general");
   /** AI 测试连接的状态（0.39.24 用户需求「ai 添加测试连接功能」）。 */
@@ -2589,6 +2593,44 @@ export default function SettingsDialog({
               spellCheck={false}
               onChange={(event) => saveWithFlash({ aiExtraHeaders: event.target.value })}
             />
+          </Row>
+          <Group>agent 记忆（跨会话生效，随仓库同步）</Group>
+          <Row
+            label="启用记忆"
+            desc="每轮对话前把记忆文件注入系统提示词；agent 可用 remember 记住长期偏好/项目约定。"
+            tip="0.39.47 用户需求「agent 添加记忆功能，参考 zcode」。记忆存成仓库内一篇普通 Markdown（默认 AI 记忆.md），跟仓库同步、换设备也在。"
+            keywords="记忆 memory zcode 记住 remember 偏好 约定"
+          >
+            <input
+              type="checkbox"
+              checked={settings.aiMemoryEnabled}
+              onChange={(event) => saveWithFlash({ aiMemoryEnabled: event.target.checked })}
+            />
+          </Row>
+          <Row
+            label="记忆文件"
+            desc="仓库内 Markdown 路径（相对路径，空 = 默认 AI 记忆.md）。"
+            keywords="记忆 文件 路径 memory path"
+          >
+            <span className="settings-inline">
+              <input
+                type="text"
+                className="settings-text"
+                value={settings.aiMemoryPath}
+                placeholder="AI 记忆.md"
+                onChange={(event) => saveWithFlash({ aiMemoryPath: event.target.value })}
+              />
+              {onOpenNote && (
+                <button
+                  type="button"
+                  className="btn btn-mini"
+                  title="打开记忆文件（不存在时会新建）"
+                  onClick={() => onOpenNote(resolveMemoryPath(settings.aiMemoryPath))}
+                >
+                  打开/编辑
+                </button>
+              )}
+            </span>
           </Row>
           <Row
             label="测试连接"

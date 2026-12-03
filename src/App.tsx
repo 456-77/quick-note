@@ -10190,6 +10190,25 @@ export default function App() {
         noteCount={noteCount}
         attachmentCount={attachmentCount}
         onDdlAssignProject={assignDdlProject}
+        onOpenNote={
+          vault && !vaultGateOpen
+            ? (path) => {
+                // 0.39.47 agent 记忆「打开/编辑」：文件不存在时先建一个带标题的空记忆
+                setShowSettings(false);
+                void (async () => {
+                  try {
+                    const existing = await readNoteOptional(vault, path);
+                    if (!existing) {
+                      await writeNote(vault, path, "# AI 记忆\n\n## 用户偏好\n\n## 项目约定\n\n## 其他\n", false);
+                    }
+                    await openNote(path);
+                  } catch (error) {
+                    setStatus(`打开记忆文件失败：${error instanceof Error ? error.message : String(error)}`);
+                  }
+                })();
+              }
+            : undefined
+        }
       />
 
       {/* 发现新版本的弹窗：启动自动检查或手动检查发现可用更新时出现，展示新版本介绍。

@@ -35,11 +35,15 @@ export function buildSystemPrompt(
     webRule,
     "9. 需要 git/构建/命令行工具时用 run_command；命令必须非交互，不要执行 rm -rf 或下载后直接执行等破坏性操作，能先查看再动手。",
     "10. 用户要总结一周日记、写周记时：先 read_week_diaries（可传 week=2026-W45 或某天日期，省略=当前周）拿该周日记与周记目标路径，再按内容写总结；写文件走用户确认的写入工具。",
+    "11. 长期记忆：用户明确说「记住」或透露长期偏好/项目约定时，用 remember 保存（一次一条短句，分节选 用户偏好/项目约定/其他）；不要记录一次性的临时信息。用户要求忘记某条记忆时用 forget。",
     "",
     `当前仓库：${context.vaultName || "（未打开）"}`,
     `当前笔记：${context.currentPath ?? "（无）"}`,
     `编辑器选区：${
       context.selection ? `有（${context.selection.label}，需要内容时调用 get_current_context）` : "无"
     }`,
+    ...(context.memory
+      ? ["", "## 已记录的用户记忆（用户之前让你记住的内容，回答时遵守）", context.memory]
+      : []),
   ].join("\n");
 }

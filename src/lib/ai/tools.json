@@ -77,6 +77,41 @@
       }
     },
     {
+      "name": "remember",
+      "description": "把一条长期记忆写入记忆文件（默认 AI 记忆.md，随仓库同步、跨会话生效）。只在用户明确说「记住」或透露长期偏好/项目约定时调用；一次一条短句，不要记录一次性的临时信息。完全相同的一条不会重复写入。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 2000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "要记住的内容（一句短句，例如「回答用中文，代码注释用英文」）" },
+          "section": { "type": "string", "description": "可选分节：用户偏好 / 项目约定 / 其他（默认其他，也接受自然语言）" }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "forget",
+      "description": "从记忆文件里删除一条记忆（按文本精确匹配）。用户明确要求忘记某条长期偏好/约定时调用。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 2000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "要删除的记忆原文（需与记忆文件里的条目一致）" }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "list_notes",
       "description": "列出仓库内的文件路径，可按目录前缀过滤。只返回文件，不返回目录。",
       "owner": "rust",

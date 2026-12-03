@@ -15,9 +15,11 @@ import { stepCountAtLeast, type Message } from "@xsai/shared-chat";
 import { streamText } from "@xsai/stream-text";
 import { rawTool } from "@xsai/tool";
 import { aiConfig, parseExtraHeaders } from "../aiVision";
+import { readNoteOptional } from "../api";
 import { getSettings } from "../settings";
 import { mapXsaiEvent, type EventMapperState } from "./events";
 import { describeToolCall, executeTool } from "./executors";
+import { memoryForPrompt, resolveMemoryPath } from "./memory";
 import { clipText } from "./paths";
 import { buildSystemPrompt } from "./prompt";
 import {
@@ -161,6 +163,19 @@ function isTransportError(error: unknown): boolean {
   return /error sending request|failed to fetch|connection|network|timed out|ECONN|无法连接/i.test(text);
 }
 
+/** 读取 agent 长期记忆（0.39.47）：开关关闭/无仓库/没有条目时返回 null。 */
+async function loadAgentMemory(vault: string | null): Promise<string | null> {
+  const settings = getSettings();
+  if (!(settings.aiMemoryEnabled ?? true) || !vault) return null;
+  try {
+    const note = await readNoteOptional(vault, resolveMemoryPath(settings.aiMemoryPath));
+    return note ? memoryForPrompt(note.content) : null;
+  } catch {
+    // 记忆文件读不出来不应该拦住对话（静默不注入）
+    return null;
+  }
+}
+
 /**
  * 跑一轮 agent：内部完成多步工具循环，逐步把事件推给 UI。
  * 取消：abortSignal 会同时中止 fetch 与工具循环；函数以 name="AbortError" 抛出。
@@ -177,11 +192,12 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
   // 0.39.43 用户需求「有些模型是自己支持 websearch」：AI 设置里选「模型自带」
   // 或「关闭」时不再注入 Bing 工具，由系统提示引导模型的行为。
   const webMode = getSettings().aiWebMode ?? "tool";
+  const memory = await loadAgentMemory(options.runtime.vault);
   const tools = buildTools(options.runtime, options.onEvent, {
     dropWebSearch: webMode !== "tool",
   });
   const messages = [
-    { role: "system", content: buildSystemPrompt(options.context, { webMode }) },
+    { role: "system", content: buildSystemPrompt({ ...options.context, memory }, { webMode }) },
     ...options.messages,
   ] as Message[];
 

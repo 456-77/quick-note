@@ -21,6 +21,12 @@ import {
 } from "../api";
 import { aiRecognizeImage } from "../aiVision";
 import { extractPdfText } from "../pdfText";
+import { getSettings } from "../settings";
+import {
+  appendMemoryEntry,
+  removeMemoryEntry,
+  resolveMemoryPath,
+} from "./memory";
 import {
   localAbsolutePath,
   resolveResourceRelative,
@@ -108,6 +114,10 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
     }
     case "read_document":
       return `阅读文档 ${String(args.path ?? "")}`;
+    case "remember":
+      return `记住：${String(args.text ?? "").slice(0, 120)}`;
+    case "forget":
+      return `忘记：${String(args.text ?? "").slice(0, 120)}`;
     default:
       return name;
   }
@@ -576,6 +586,81 @@ function base64ToBytes(base64: string): Uint8Array {
   return bytes;
 }
 
+/**
+ * remember（0.39.47 用户需求「agent 添加记忆功能，参考 zcode」）：
+ * 把一条短句追加到记忆文件的分节里；完全相同的一行不重复写。
+ */
+async function remember(args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
+  if (!getSettings().aiMemoryEnabled) {
+    return errorResult("记忆已关闭", "agent 记忆在 设置 → AI 里被关闭了；请先开启再让我记住");
+  }
+  const vault = requireVault(runtime);
+  const memoryPath = resolveMemoryPath(getSettings().aiMemoryPath);
+  if (runtime.isOpenPath(memoryPath)) {
+    return errorResult("记住失败", `${memoryPath} 正在编辑器里打开，请先关闭它再试（避免覆盖未保存的修改）`);
+  }
+  if (!tryAcquirePath(memoryPath, OWNER)) {
+    return errorResult("记住失败", `${memoryPath} 正被另一个任务修改，请稍后重试`);
+  }
+  try {
+    return await enqueueVaultWrite(async () => {
+      const existing = await readNoteOptional(vault, memoryPath).catch(() => null);
+      let result: ReturnType<typeof appendMemoryEntry>;
+      try {
+        result = appendMemoryEntry(existing?.content ?? "", asString(args.text) ?? "", asString(args.section));
+      } catch (error) {
+        return errorResult("记住失败", error instanceof Error ? error.message : String(error));
+      }
+      if (!result.added) {
+        return okResult("这条记忆已经记过了", `记忆里已有：${result.section} · ${cleanEntry(args.text)}`, memoryPath);
+      }
+      const eol = existing?.lineEnding === "crlf" ? "\r\n" : "\n";
+      const body = eol === "\n" ? result.text : result.text.replace(/\n/g, eol);
+      await writeNote(vault, memoryPath, body, existing?.hasBom ?? false);
+      return okResult(
+        `已记住（${result.section}）`,
+        `已写入 ${memoryPath} 的「${result.section}」：${cleanEntry(args.text)}`,
+        memoryPath,
+      );
+    });
+  } finally {
+    releasePath(memoryPath, OWNER);
+  }
+}
+
+function cleanEntry(raw: unknown): string {
+  return typeof raw === "string" ? raw.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+}
+
+/** forget：按精确文本删除一条记忆（0.39.47）。 */
+async function forget(args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
+  const vault = requireVault(runtime);
+  const memoryPath = resolveMemoryPath(getSettings().aiMemoryPath);
+  if (runtime.isOpenPath(memoryPath)) {
+    return errorResult("忘记失败", `${memoryPath} 正在编辑器里打开，请先关闭它再试`);
+  }
+  const text = asString(args.text) ?? "";
+  if (!tryAcquirePath(memoryPath, OWNER)) {
+    return errorResult("忘记失败", `${memoryPath} 正被另一个任务修改，请稍后重试`);
+  }
+  try {
+    return await enqueueVaultWrite(async () => {
+      const existing = await readNoteOptional(vault, memoryPath).catch(() => null);
+      if (!existing) return errorResult("忘记失败", `${memoryPath} 不存在，没有可删除的记忆`);
+      const result = removeMemoryEntry(existing.content, text);
+      if (!result.removed) {
+        return errorResult("没有找到这条记忆", `记忆文件里没有与「${cleanEntry(text)}」完全一致的一行`);
+      }
+      const eol = existing.lineEnding === "crlf" ? "\r\n" : "\n";
+      const body = eol === "\n" ? result.text : result.text.replace(/\n/g, eol);
+      await writeNote(vault, memoryPath, body, existing.hasBom);
+      return okResult("已忘记", `已从 ${memoryPath} 删除：${cleanEntry(text)}`, memoryPath);
+    });
+  } finally {
+    releasePath(memoryPath, OWNER);
+  }
+}
+
 function decodeBase64Utf8(base64: string): string {
   return new TextDecoder().decode(base64ToBytes(base64));
 }
@@ -689,6 +774,10 @@ async function runTool(def: ToolDef, args: Record<string, unknown>, runtime: Too
       return recognizeImage(def, args, runtime);
     case "read_document":
       return readDocument(def, args, runtime);
+    case "remember":
+      return remember(args, runtime);
+    case "forget":
+      return forget(args, runtime);
     default:
       return errorResult(`未知工具 ${def.name}`, `没有实现工具 ${def.name}`);
   }

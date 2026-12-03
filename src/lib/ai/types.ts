@@ -41,6 +41,11 @@ export interface AgentContext {
   openTabs: string[];
   /** 当前笔记的标签。 */
   currentTags: string[];
+  /**
+   * agent 长期记忆正文（0.39.47）：engine 每次运行前从记忆文件读取并截断；
+   * 为空/null 时不注入。
+   */
+  memory?: string | null;
 }
 
 export interface ToolResult {
