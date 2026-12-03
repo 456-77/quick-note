@@ -68,9 +68,24 @@ function unescapeJsonPayload(text: string): string | null {
 }
 
 /**
- * 宽容解析：先按原样 parse；失败且文本里有转义序列时，逐层解转义再试
- * （最多 3 层，覆盖「JSON → 字符串 → 字符串」的层级）。仍失败抛**第一次**
- * 的原生错误——位置信息对应用户贴进来的原文，不会因为解转义而漂移。
+ * 首尾被一对引号包裹的 JSON 文本（0.39.45 用户反馈「为什么这个不支持格式
+ * json」）：从日志/聊天窗口复制出来的 `"{...}"`，内部引号常常没有转义——
+ * 整体 parse 必然失败，但剥掉首尾这对引号就是合法 JSON。只有外层解析失败
+ * 时才会走到这里，所以合法的 JSON 字符串字面量（`"abc"`）不受影响。
+ */
+function stripWrappingQuotes(text: string): string | null {
+  const trimmed = text.trim();
+  if (trimmed.length < 2) return null;
+  if (!(trimmed.startsWith('"') && trimmed.endsWith('"'))) return null;
+  const inner = trimmed.slice(1, -1).trim();
+  return inner === "" ? null : inner;
+}
+
+/**
+ * 宽容解析：先按原样 parse；失败时依次尝试两类修复——整体转义过一层
+ * （0.39.31）、首尾多一对引号（0.39.45）——每次修复后重试，最多
+ * maxRepairLayers 层。仍失败抛**第一次**的原生错误——位置信息对应用户
+ * 贴进来的原文，不会因为修复而漂移。
  */
 export function parseJsonLoose(text: string, maxRepairLayers = 3): { value: unknown; repaired: boolean } {
   let firstError: unknown;
@@ -81,9 +96,17 @@ export function parseJsonLoose(text: string, maxRepairLayers = 3): { value: unkn
     } catch (e) {
       if (layer === 0) firstError = e;
     }
-    const next = unescapeJsonPayload(current);
-    if (next === null || next === current) break;
-    current = next;
+    const unescaped = unescapeJsonPayload(current);
+    if (unescaped !== null && unescaped !== current) {
+      current = unescaped;
+      continue;
+    }
+    const stripped = stripWrappingQuotes(current);
+    if (stripped !== null && stripped !== current) {
+      current = stripped;
+      continue;
+    }
+    break;
   }
   throw firstError instanceof Error ? firstError : new Error(String(firstError));
 }

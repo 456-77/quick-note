@@ -15261,6 +15261,14 @@ html:not(.qn-mobile) .file-preview-body.is-sheet .file-preview-sheet-body {
   opacity: 1;
 }
 
+/* 0.39.45 用户反馈「这个分界线设置会透图」：设置面板是覆盖在编辑区上的
+   浮层，打开时分界线（含中点同步开关、hover 高亮、拖动提示）不应继续露出
+   或可拖动——整条隐藏，保留占位宽度以免右栏跳动。 */
+.pane-divider.is-under-overlay {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* 分界线中点的同步滚动开关（0.39.12 用户反馈「对比两张表，移动左右两个
    滑杆时两边同步移动」）：小圆钮悬浮在分界线上，开=accent 高亮 */
 .pane-sync-toggle {

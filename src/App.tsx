@@ -3583,6 +3583,58 @@ export default function App() {
     };
   }, [leftView, drawerView, vault, tagScanPathsKey, tagScanToken]);
 
+  // 0.39.45 用户反馈「修改了文件的标签为什么标签栏没有更新」：全库索引只在
+  // 进入标签视图 / 文件清单变化时扫描（见上），在标签视图下编辑当前笔记根本
+  // 不会重扫——正文标签行已经变了，二级列表与文件 chips 还是旧数据。这里做
+  // **增量刷新**：文档变更（revision 递增）后防抖 400ms，把主/分屏里打开的
+  // 文件按实时 EditorState 重新计标签，只替换这两个 path 并重建聚合列表。
+  useEffect(() => {
+    if ((leftView !== "tags" && drawerView !== "tags") || !vault) return;
+    const timer = window.setTimeout(() => {
+      const view = viewRef.current;
+      const split = splitViewRef.current;
+      const live: Record<string, string[]> = {};
+      const owner = viewOwnerRef.current;
+      if (view && owner && isMarkdownPath(owner)) {
+        live[owner] = noteTags(view.state.doc.toString());
+      }
+      const splitOwner = splitActiveRef.current;
+      if (split && splitOwner && isMarkdownPath(splitOwner)) {
+        live[splitOwner] = noteTags(split.state.doc.toString());
+      }
+      if (Object.keys(live).length === 0) return;
+      setTagIndex((prev) => {
+        let changed = false;
+        for (const [path, tags] of Object.entries(live)) {
+          const old = prev.noteTags[path];
+          if (!old || old.length !== tags.length || old.some((tag, i) => tag !== tags[i])) {
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
+        const noteTagsMap = { ...prev.noteTags, ...live };
+        const byTag = new Map<string, string[]>();
+        for (const [path, tags] of Object.entries(noteTagsMap)) {
+          for (const tag of tags) {
+            const bucket = byTag.get(tag);
+            if (bucket) bucket.push(path);
+            else byTag.set(tag, [path]);
+          }
+        }
+        const pinnedAuto = getSettings().autoTagName.trim();
+        const list = [...byTag.entries()]
+          .map(([name, notes]) => ({ name, notes }))
+          .sort((a, b) => {
+            if (pinnedAuto && a.name === pinnedAuto) return -1;
+            if (pinnedAuto && b.name === pinnedAuto) return 1;
+            return b.notes.length - a.notes.length || a.name.localeCompare(b.name, "zh");
+          });
+        return { loading: prev.loading, tags: list, noteTags: noteTagsMap };
+      });
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [revision, leftView, drawerView, vault]);
+
   /**
    * 从仪表盘移除某篇笔记的标签。三种存放位置各走各路（与 syncFirstHeading 同纪律）：
    * 激活中的笔记在视图里改（保住撤销历史，自动保存落盘）；后台标签改它的存量
@@ -8585,6 +8637,16 @@ export default function App() {
         seed = firstLine.length > 80 ? firstLine.slice(0, 80) : firstLine;
       }
     }
+    // 0.39.45 用户反馈「选中表格中的内容进行全局搜索，没有搜索选中内容」：
+    // 表格渲染态是 widget DOM，鼠标拖选只进 window.getSelection()，不走 CM
+    // 的 state.selection —— 此时 seed 为空，面板会保留上一次的查询词（看起来
+    // 完全没带上选中内容）。CM 选区为空时用 DOM 选区兜底。
+    if (!seed) {
+      const domText =
+        typeof window.getSelection === "function" ? (window.getSelection()?.toString() ?? "") : "";
+      const firstLine = domText.split(/\r?\n/)[0].trim();
+      if (firstLine) seed = firstLine.length > 80 ? firstLine.slice(0, 80) : firstLine;
+    }
     paletteSeedRef.current = seed;
     setPaletteOpen((value) => !value);
   }, []);
@@ -11816,7 +11878,10 @@ export default function App() {
             </div>
             {(rightTabs.length > 0 || previewTabsSplit.length > 0) && (
               <div
-                className="pane-divider"
+                // 0.39.45 用户反馈「这个分界线设置会透图」：设置面板打开时它
+                // 属于被覆盖的编辑区，不该继续显示/可拖动（否则悬停高亮与
+                // 拖动提示从面板旁边透出来）。CSS .is-under-overlay 隐藏。
+                className={`pane-divider${showSettings ? " is-under-overlay" : ""}`}
                 ref={paneDividerRef}
                 onPointerDown={onPaneDividerDown}
                 title="拖动调整左右分栏宽度"

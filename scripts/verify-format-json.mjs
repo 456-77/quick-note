@@ -103,6 +103,23 @@ assert(decodeBase64Text("YQ==") === "a", "显式解码：短 padding 也解");
 assert(decodeBase64Text(b64Url) === "HZERO:HFSIDS:hfins-ids.check-result.cuxList", "显式解码：URL 片段");
 assertThrows(() => decodeBase64Text("普通中文文本"), "显式解码普通文本抛错");
 
+// ---- 0.39.45 首尾多一对引号包裹的 JSON（用户 12-02 15:24 反馈的发票 schema）----
+// 从日志/聊天窗口复制出来的 `"{...}"`：内部引号未转义，整体 parse 必失败，
+// 剥掉首尾这对引号后才可解。
+const wrapped = formatJsonText('"{"a":1,"b":"x"}"');
+assert(
+  wrapped.ok && wrapped.text === '{\n  "a": 1,\n  "b": "x"\n}',
+  "首尾多一对引号：剥壳后正常展开",
+);
+const wrappedSpaced = formatJsonText('  "{"a":{"b":[1,2]}}"  ');
+assert(wrappedSpaced.ok && wrappedSpaced.text.includes('"b": ['), "首尾引号 + 外围空白也能修");
+// 合法 JSON 字符串字面量外层 parse 成功，不进修复分支
+const literal = formatJsonText('"hello"');
+assert(literal.ok && literal.text === '"hello"', "合法字符串字面量保持原样");
+// 剥壳后仍非法：照样报第一个原生错误，不静默成功
+const stillBad = formatJsonText('"{"a":1,}"');
+assert(!stillBad.ok && stillBad.error.length > 0, "剥壳后仍非法时报错");
+
 function assertThrows(fn, msg) {
   try {
     fn();

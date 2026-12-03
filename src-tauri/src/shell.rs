@@ -113,6 +113,27 @@ fn shell_invocation(command: &str) -> (String, Vec<String>) {
 
 #[cfg(windows)]
 fn find_git_bash() -> Option<PathBuf> {
+    // 0.39.45 用户反馈「agent 执行 run_command 时前台还是会闪过终端弹窗」：
+    // 0.39.41 只给 bash.exe 加了 CREATE_NO_WINDOW，但本函数里的 where.exe 探测
+    // 同样是控制台程序、每次 run_command 都会跑两遍 → 每次都闪黑框。这里两条
+    // 一起治：探测命令同样加 CREATE_NO_WINDOW，且结果只探测一次（OnceLock）。
+    static CACHED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CACHED.get_or_init(find_git_bash_uncached).clone()
+}
+
+/// 跑一次 `where.exe <name>` 并返回 stdout（无控制台窗口）。GUI 子系统进程
+/// 直接 spawn 控制台程序会弹窗，探测命令也不例外。
+#[cfg(windows)]
+fn where_output(name: &str) -> Option<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = std::process::Command::new("where.exe");
+    cmd.arg(name).creation_flags(CREATE_NO_WINDOW);
+    cmd.output().ok()
+}
+
+#[cfg(windows)]
+fn find_git_bash_uncached() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     // 1) 常见安装位置（GUI 进程的 PATH 往往只有 Git\cmd，没有 bin\bash.exe）
     for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
@@ -131,7 +152,7 @@ fn find_git_bash() -> Option<PathBuf> {
         candidates.push(PathBuf::from(root).join("bin").join("bash.exe"));
     }
     // 2) 从 PATH 里的 git.exe 反推 Git 根目录（支持非默认安装位置）
-    if let Ok(output) = std::process::Command::new("where.exe").arg("git").output() {
+    if let Some(output) = where_output("git") {
         for line in String::from_utf8_lossy(&output.stdout).lines() {
             let git = PathBuf::from(line.trim());
             if let Some(dir) = git.parent() {
@@ -144,7 +165,7 @@ fn find_git_bash() -> Option<PathBuf> {
         }
     }
     // 3) PATH 里直接有 bash.exe（Git Bash 终端启动的应用会继承）
-    if let Ok(output) = std::process::Command::new("where.exe").arg("bash").output() {
+    if let Some(output) = where_output("bash") {
         for line in String::from_utf8_lossy(&output.stdout).lines() {
             candidates.push(PathBuf::from(line.trim()));
         }
