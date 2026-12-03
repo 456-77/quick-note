@@ -22,6 +22,7 @@ import { describeToolCall, executeTool } from "./executors";
 import { memoryForPrompt, resolveMemoryPath } from "./memory";
 import { clipText } from "./paths";
 import { buildSystemPrompt } from "./prompt";
+import { contentText, emptyUsage, estimateTokens, type TokenUsage } from "./tokens";
 import {
   TOOL_DEFS,
   type AgentEvent,
@@ -179,8 +180,9 @@ async function loadAgentMemory(vault: string | null): Promise<string | null> {
 /**
  * 跑一轮 agent：内部完成多步工具循环，逐步把事件推给 UI。
  * 取消：abortSignal 会同时中止 fetch 与工具循环；函数以 name="AbortError" 抛出。
+ * 返回正文与本轮 token 用量（网关不返回 usage 时按字符估算，estimated=true）。
  */
-export async function runAgent(options: RunAgentOptions): Promise<{ text: string }> {
+export async function runAgent(options: RunAgentOptions): Promise<{ text: string; usage: TokenUsage }> {
   const cfg = aiConfig();
   if (!cfg.baseUrl || !cfg.apiKey || !cfg.model) {
     throw new Error("先在 设置 → AI 配置模型供应商（Base URL / API Key / 模型名）");
@@ -201,7 +203,7 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
     ...options.messages,
   ] as Message[];
 
-  const runOnce = async (): Promise<string> => {
+  const runOnce = async (): Promise<{ text: string; usage: TokenUsage }> => {
     const state: EventMapperState = { activeToolId: null };
     let text = "";
     let streamError: string | null = null;
@@ -209,6 +211,9 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
     let emitted = false;
     /** 已开始但还没收到结果的工具（收尾时补一条失败结果，卡片不挂着「执行中」）。 */
     const pendingTools = new Map<string, string>();
+    /** token 用量（0.39.47）：优先用供应商流里的真实 usage，拿不到按字符估算。 */
+    const usage = emptyUsage();
+    let realUsage = false;
 
     const result = streamText({
       baseURL,
@@ -223,6 +228,8 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
       parallelToolCalls: false,
       temperature: 0.3,
       stopWhen: stepCountAtLeast(MAX_STEPS),
+      // OpenAI 兼容流式默认不返回 usage；显式要求后 step.done 里带 input/output
+      streamOptions: { includeUsage: true },
       abortSignal: options.signal,
     });
 
@@ -243,6 +250,13 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
           if (event.type === "tool.result") pendingTools.delete(event.id);
           if (event.type === "text.delta") text += event.delta;
           if (event.type === "error") streamError = event.message;
+          if (event.type === "step.done" && event.usage) {
+            realUsage = true;
+            usage.input += event.usage.inputTokens;
+            usage.output += event.usage.outputTokens;
+            usage.total += event.usage.totalTokens;
+            usage.context = event.usage.inputTokens;
+          }
           options.onEvent(event);
         }
       }
@@ -286,14 +300,22 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
       options.onEvent({ type: "text.delta", delta: hint });
     }
 
+    if (!realUsage) {
+      // 网关不返回 usage：按字符估算（界面标注「约」）
+      usage.input = estimateTokens(messages.map((message) => contentText(message.content)).join("\n"));
+      usage.output = estimateTokens(text);
+      usage.total = usage.input + usage.output;
+      usage.context = usage.input;
+      usage.estimated = true;
+    }
+
     options.onEvent({ type: "done", text });
-    return text;
+    return { text, usage };
   };
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const text = await runOnce();
-      return { text };
+      return await runOnce();
     } catch (error) {
       const emitted = (error as { emitted?: boolean }).emitted === true;
       if (attempt === 0 && !emitted && !options.signal.aborted && isTransportError(error)) {

@@ -13,6 +13,15 @@ import {
 } from "../src/lib/ai/images.ts";
 import { buildBingQueries, parseBingRss } from "../src/lib/ai/webSearch.ts";
 import {
+  activeModelContextWindow,
+  activeModelVision,
+  mergeModelInfos,
+  providerGroups,
+  providerNameFromBaseUrl,
+  resolveActiveAi,
+} from "../src/lib/ai/providers.ts";
+import { contentText, estimateTokens, formatTokens } from "../src/lib/ai/tokens.ts";
+import {
   appendMemoryEntry,
   countMemoryEntries,
   memoryForPrompt,
@@ -261,6 +270,65 @@ assert(buildBingQueries("  a   b  ")[0] === "a b", "查询词空白归一");
 assert(buildBingQueries("a a b")[1] === "a OR b", "重复词去重");
 assert(buildBingQueries("").length === 0, "空查询返回空序列");
 assert(buildBingQueries("一 二 三 四 五 六 七 八 九 十")[1].split(" OR ").length === 8, "OR 查询最多 8 个词");
+
+// ---- 多供应商/多模型（0.39.47） ----
+assert(providerNameFromBaseUrl("https://api.deepseek.com/v1") === "api.deepseek.com", "供应商名取 hostname");
+assert(providerNameFromBaseUrl("not a url") === "新供应商", "非法 URL 回落默认名");
+const providerA = {
+  id: "a",
+  name: "DeepSeek",
+  baseUrl: "https://api.deepseek.com/v1",
+  apiKey: "k",
+  extraHeaders: "",
+  models: [
+    { id: "deepseek-chat", vision: false, contextWindow: 128000 },
+    { id: "deepseek-vl", vision: true, contextWindow: 64000 },
+  ],
+};
+assert(resolveActiveAi({ aiProviders: [], aiActive: null }) === null, "无供应商时无激活项");
+const resolvedA = resolveActiveAi({
+  aiProviders: [providerA],
+  aiActive: { providerId: "a", modelId: "deepseek-vl" },
+});
+assert(resolvedA?.model.id === "deepseek-vl" && resolvedA.model.contextWindow === 64000, "按 aiActive 解析模型");
+const fallbackAi = resolveActiveAi({ aiProviders: [providerA], aiActive: { providerId: "gone", modelId: "x" } });
+assert(fallbackAi?.provider.id === "a" && fallbackAi.model.id === "deepseek-chat", "激活项失效回落第一张卡片");
+assert(activeModelVision({ aiProviders: [providerA], aiActive: { providerId: "a", modelId: "deepseek-chat" } }) === false, "视觉开关读取");
+assert(activeModelContextWindow({ aiProviders: [providerA], aiActive: { providerId: "a", modelId: "deepseek-chat" } }) === 128000, "上下文窗口读取");
+const groups = providerGroups({ aiProviders: [providerA], aiModelList: [] });
+assert(groups.length === 1 && groups[0].name === "DeepSeek" && groups[0].models.length === 2, "模型下拉分组");
+const legacyGroups = providerGroups({ aiProviders: [], aiModelList: ["x", "x", "y"] });
+assert(legacyGroups.length === 1 && legacyGroups[0].id === "" && legacyGroups[0].models.join(",") === "x,y", "旧单供应商兜底分组");
+const merged = mergeModelInfos(
+  [{ id: "m1", vision: false, contextWindow: 32000 }],
+  ["m1", "m2", "m2"],
+);
+assert(merged.length === 2, "模型合并去重");
+assert(merged[0].vision === false && merged[0].contextWindow === 32000, "已有模型配置保留");
+assert(merged[1].vision === true && merged[1].contextWindow === 0, "新模型默认配置");
+const keptOld = mergeModelInfos([{ id: "old", vision: true, contextWindow: 8000 }], ["new"]);
+assert(keptOld.map((model) => model.id).join(",") === "new,old", "网关列表未返回的旧模型保留");
+
+// ---- token 用量（0.39.47） ----
+assert(estimateTokens("") === 0, "空文本 0 token");
+assert(estimateTokens("你好世界") === 6, "中文按 1.5 token/字");
+assert(estimateTokens("hello world") === 3, "英文按 1.3 token/词（向上取整）");
+assert(formatTokens(999) === "999", "token 显示：999");
+assert(formatTokens(1234) === "1.2k", "token 显示：1.2k");
+assert(formatTokens(128000) === "128k", "token 显示：128k");
+assert(formatTokens(1_500_000) === "1.5m", "token 显示：1.5m");
+assert(contentText([{ type: "text", text: "hi" }, { type: "image_url" }]).includes("hi"), "分段内容取文本");
+{
+  const stated = { activeToolId: null };
+  const usageEvents = mapXsaiEvent(
+    { type: "step.done", usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 } },
+    stated,
+  );
+  assert(
+    usageEvents[0].type === "step.done" && usageEvents[0].usage?.inputTokens === 12,
+    "step.done 透传 usage",
+  );
+}
 
 // ---- agent 记忆（0.39.47：ZCode 式跨会话记忆） ----
 assert(resolveMemoryPath("") === "AI 记忆.md", "记忆路径空串回落默认");

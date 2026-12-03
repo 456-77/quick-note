@@ -17088,3 +17088,181 @@ html.qn-mobile .sidebar-resizer {
 .sidebar-right .terminal-log {
   scrollbar-width: thin;
 }
+
+/* ==================== 0.39.47 AI 多供应商卡片 ====================
+   设置 → AI：每个供应商一张卡片（名称/Base URL/Key/请求头 + 模型行），
+   模型行可切换当前使用、改「视觉模型 / 上下文大小」。 */
+.ai-provider-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.ai-provider-card.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+.ai-provider-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ai-provider-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.ai-provider-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.ai-provider-card .spacer {
+  flex: 1 1 auto;
+}
+.ai-provider-fields {
+  display: grid;
+  gap: 6px;
+}
+.ai-provider-field {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+.ai-provider-field > span {
+  padding-top: 6px;
+}
+.ai-provider-field input,
+.ai-provider-field textarea {
+  width: 100%;
+}
+.ai-provider-models-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+.ai-model-adder {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.ai-model-adder input {
+  width: 132px;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+.ai-provider-models {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ai-provider-hint,
+.ai-provider-empty {
+  padding: 6px 2px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-faint);
+}
+.ai-model-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 6px;
+}
+.ai-model-card:hover {
+  background: var(--hover);
+}
+.ai-model-card.is-active {
+  background: var(--accent-soft);
+}
+.ai-model-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ai-model-select svg {
+  flex: none;
+  color: var(--accent);
+}
+.ai-model-card-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.ai-model-vision,
+.ai-model-context {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+.ai-model-context input {
+  width: 74px;
+  padding: 2px 4px;
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.ai-usage {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 12px 5px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+}
+.ai-model-group + .ai-model-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-soft);
+}
+.ai-model-group-name {
+  padding: 3px 8px 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

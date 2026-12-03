@@ -34,6 +34,8 @@ import type {
   ToolRuntime,
 } from "../lib/ai/types";
 import { aiConfig, aiConfigured, fetchAiModels } from "../lib/aiVision";
+import { activeModelContextWindow, mergeModelInfos, providerGroups, type ProviderGroup } from "../lib/ai/providers";
+import { formatTokens, type TokenUsage } from "../lib/ai/tokens";
 import { isMobile } from "../lib/platform";
 import { getSettings, onSettingsChange, updateSettings } from "../lib/settings";
 import AiMarkdown from "./AiMarkdown";
@@ -125,6 +127,8 @@ type Session = {
   updatedAt: number;
   turns: Turn[];
   archived?: boolean;
+  /** 最近一轮的 token 用量（0.39.47；刷新后仍展示，方便回看上下文占用）。 */
+  usage?: TokenUsage;
 };
 
 /** 本次输入附带的选中文本（不落进历史消息的 display，只并进 content）。 */
@@ -270,6 +274,10 @@ function normalizeSession(value: unknown): Session | null {
   const turns = raw.turns.map(normalizeTurn).filter((turn): turn is Turn => turn !== null);
   const createdAt = typeof raw.createdAt === "number" ? raw.createdAt : Date.now();
   const firstUser = turns.find((turn) => turn.role === "user");
+  const usage =
+    raw.usage && typeof raw.usage === "object" && typeof (raw.usage as TokenUsage).input === "number"
+      ? (raw.usage as TokenUsage)
+      : undefined;
   return {
     id: raw.id,
     title: typeof raw.title === "string" ? raw.title : titleFrom(firstUser?.display ?? "新对话"),
@@ -277,6 +285,7 @@ function normalizeSession(value: unknown): Session | null {
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : createdAt,
     turns,
     archived: raw.archived === true ? true : undefined,
+    usage,
   };
 }
 
@@ -512,17 +521,18 @@ export default function AiChatPanel({
    * 当前模型（0.39.40 用户需求「同时在对话框用户可以手动切换模型」）：面板里
    * 直接下拉切换，写回 settings → 下一次请求（engine 每次读最新配置）立即生效。
    */
-  const [modelValue, setModelValue] = useState(() => getSettings().aiModel);
+  const [modelValue, setModelValue] = useState(() => aiConfig().model);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [modelOptions, setModelOptions] = useState<string[]>(() => getSettings().aiModelList ?? []);
+  /** 按供应商分组的模型列表（0.39.47 多厂商；空 id = 迁移前的旧单供应商）。 */
+  const [modelGroups, setModelGroups] = useState<ProviderGroup[]>(() => providerGroups(getSettings()));
   const [modelBusy, setModelBusy] = useState(false);
   const [modelError, setModelError] = useState("");
   // 设置页改了模型 / 重新拉了列表：面板里的 chip 与下拉同步
   useEffect(
     () =>
       onSettingsChange((next) => {
-        setModelValue(next.aiModel);
-        setModelOptions(next.aiModelList ?? []);
+        setModelValue(aiConfig().model);
+        setModelGroups(providerGroups(next));
       }),
     [],
   );
@@ -993,6 +1003,14 @@ export default function AiChatPanel({
       return;
     }
     if (!session) return;
+    // 0.39.47：模型卡片里标记为非视觉模型时，图片附件直接拦下（不发出去浪费请求）
+    const cfgNow = aiConfig();
+    if (attachments.some((attachment) => attachment.kind === "image") && cfgNow.vision === false) {
+      setError(
+        `当前模型「${cfgNow.model || "未命名"}」未标记为视觉模型：请到 设置 → AI 的模型卡片里开启「视觉模型」，或移除图片附件`,
+      );
+      return;
+    }
     setError(null);
 
     const sessionId = session.id;
@@ -1090,7 +1108,7 @@ export default function AiChatPanel({
         allowForSession: (tool) => sessionAllowedRef.current.add(tool),
       };
 
-      await runAgent({
+      const result = await runAgent({
         context: getAgentContext(),
         messages: [...history, { role: "user", content: userContent }],
         runtime,
@@ -1098,6 +1116,9 @@ export default function AiChatPanel({
         onEvent: applyEvent,
       });
       flushNow();
+      if (result.usage) {
+        patchSession(sessionId, (current) => ({ ...current, usage: result.usage }));
+      }
     } catch (e) {
       const aborted = e instanceof Error && e.name === "AbortError";
       flushNow();
@@ -1237,19 +1258,36 @@ export default function AiChatPanel({
     abortRef.current?.abort();
   };
 
-  /** 重新拉取供应商模型列表（打开下拉时列表为空 / 点「刷新」）。 */
+  /** 重新拉取**当前供应商**的模型列表（打开下拉时列表为空 / 点「刷新」）。 */
   const refreshModelOptions = async () => {
     const cfg = aiConfig();
     if (cfg.baseUrl === "" || cfg.apiKey === "") {
-      setModelError("先在 设置 → AI 填写 Base URL / API Key");
+      setModelError("先在 设置 → AI 配置供应商的 Base URL / API Key");
       return;
     }
     setModelBusy(true);
     setModelError("");
     try {
       const list = await fetchAiModels(cfg);
-      setModelOptions(list);
-      updateSettings({ aiModelList: list });
+      if (cfg.providerId) {
+        // 多供应商：把列表合并进该供应商卡片的模型配置（保留 vision/contextWindow）
+        const settings = getSettings();
+        const providers = settings.aiProviders.map((provider) =>
+          provider.id === cfg.providerId
+            ? { ...provider, models: mergeModelInfos(provider.models, list) }
+            : provider,
+        );
+        updateSettings({ aiProviders: providers });
+      } else {
+        // 旧单供应商：维持 aiModelList 缓存与自动选第一个
+        const settings = getSettings();
+        updateSettings({
+          aiModelList: list,
+          ...(settings.aiModel.trim() === "" && list[0] ? { aiModel: list[0] } : {}),
+        });
+      }
+      setModelGroups(providerGroups(getSettings()));
+      setModelValue(aiConfig().model);
       if (list.length === 0) setModelError("供应商没有返回模型列表");
     } catch (e) {
       setModelError(e instanceof Error ? e.message : String(e));
@@ -1265,19 +1303,34 @@ export default function AiChatPanel({
     }
     setModelMenuOpen(true);
     setModelError("");
-    const cached = getSettings().aiModelList ?? [];
-    setModelOptions(cached);
-    // 列表还没拉过：打开即自动获取（0.39.40「剩下的有程序自动获取」）
-    if (cached.length === 0) void refreshModelOptions();
+    const groups = providerGroups(getSettings());
+    setModelGroups(groups);
+    // 当前供应商还没有模型：打开即自动获取（0.39.40「剩下的有程序自动获取」）
+    const cfg = aiConfig();
+    if (cfg.providerId) {
+      const current = groups.find((group) => group.id === cfg.providerId);
+      if (!current || current.models.length === 0) void refreshModelOptions();
+    } else if (groups.length === 0 || groups.every((group) => group.models.length === 0)) {
+      void refreshModelOptions();
+    }
   };
 
-  const pickModel = (id: string) => {
-    updateSettings({ aiModel: id });
+  const pickModel = (id: string, providerId?: string) => {
+    // 多供应商：写 aiActive（供应商 + 模型）；旧单供应商只写 aiModel
+    if (providerId) {
+      updateSettings({ aiActive: { providerId, modelId: id }, aiModel: id });
+    } else {
+      updateSettings({ aiModel: id });
+    }
     setModelValue(id);
     setModelMenuOpen(false);
   };
 
   const modelLabel = modelValue || "未配置模型";
+  /** 当前激活供应商（模型下拉分组高亮用；空 = 旧单供应商）。 */
+  const activeProviderId = aiConfig().providerId ?? "";
+  /** 当前模型上下文窗口（0 = 未知，不显示分母）。 */
+  const contextWindow = activeModelContextWindow(getSettings());
 
   /** 当前查看的会话是否就是正在跑的那一轮：切到别的历史会话时不显示运行行，
    *  也不隐藏那个会话回复的操作条（runRef 不触发渲染，busy/计时刷新时读到最新值）。 */
@@ -1519,6 +1572,31 @@ export default function AiChatPanel({
         )}
       </div>
 
+      {!runningHere && session?.usage && (
+        /* 0.39.47 用户需求「agent 添加上下文使用信息，token 使用量信息」：
+           网关不返回 usage 时按字符估算，前缀「约」。 */
+        <div
+          className="ai-usage"
+          title={
+            session.usage.estimated
+              ? "供应商没有返回 usage，按字符估算（约）"
+              : "供应商返回的真实 token 用量"
+          }
+        >
+          <span>
+            {session.usage.estimated ? "约 " : ""}本轮 {formatTokens(session.usage.input)} in /{" "}
+            {formatTokens(session.usage.output)} out
+          </span>
+          {session.usage.context > 0 && (
+            <span>
+              {" "}
+              · 上下文 {formatTokens(session.usage.context)}
+              {contextWindow > 0 ? `/${formatTokens(contextWindow)}` : ""}
+            </span>
+          )}
+        </div>
+      )}
+
       {error && <div className="ai-error">{error}</div>}
 
       {confirmReq && (
@@ -1752,25 +1830,38 @@ export default function AiChatPanel({
                     </div>
                     {modelError && <div className="ai-model-error">{modelError}</div>}
                     <div className="ai-model-list">
-                      {modelOptions.length === 0 && !modelBusy && !modelError && (
+                      {modelGroups.length === 0 && !modelBusy && !modelError && (
                         <div className="ai-model-hint">
-                          还没有模型列表：填好 Base URL / API Key 后点「刷新列表」。
+                          还没有模型列表：在设置里配置供应商后点「刷新列表」。
                         </div>
                       )}
-                      {modelOptions.map((id) => (
-                        <button
-                          key={id}
-                          type="button"
-                          role="option"
-                          aria-selected={id === modelValue}
-                          title={id}
-                          className={`ai-model-row${id === modelValue ? " is-active" : ""}`}
-                          onClick={() => pickModel(id)}
-                        >
-                          <span className="ai-model-name">{id}</span>
-                          {id === modelValue && <IconCheck size={12} />}
-                        </button>
-                      ))}
+                      {modelGroups.map((group) => {
+                        const activeHere = activeProviderId === group.id;
+                        return (
+                          <div key={group.id || "legacy"} className="ai-model-group">
+                            <div className="ai-model-group-name" title={group.name}>
+                              {group.name}
+                            </div>
+                            {group.models.length === 0 && (
+                              <div className="ai-model-hint">该供应商还没有模型，可从 /models 获取。</div>
+                            )}
+                            {group.models.map((id) => (
+                              <button
+                                key={`${group.id}:${id}`}
+                                type="button"
+                                role="option"
+                                aria-selected={activeHere && id === modelValue}
+                                title={id}
+                                className={`ai-model-row${activeHere && id === modelValue ? " is-active" : ""}`}
+                                onClick={() => pickModel(id, group.id || undefined)}
+                              >
+                                <span className="ai-model-name">{id}</span>
+                                {activeHere && id === modelValue && <IconCheck size={12} />}
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 </>

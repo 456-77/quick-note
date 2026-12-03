@@ -8,6 +8,35 @@
 import { isMobile } from "./platform.ts";
 import type { ThemeMode } from "./theme.ts";
 
+/** 一个模型的配置（0.39.47 用户需求「用户可以修改一些模型设置，比如是否视觉模型，上下文大小」）。 */
+export interface AiModelInfo {
+  id: string;
+  /** 显示名（可选，默认用 id）。 */
+  name?: string;
+  /** 是否视觉模型：关闭后发图片附件会被拦下。 */
+  vision: boolean;
+  /** 上下文窗口（tokens，0 = 未知）。 */
+  contextWindow: number;
+}
+
+/** 一个模型供应商（0.39.47 用户需求「支持配置多个模型厂商，以及厂商各自的模型」）。 */
+export interface AiProvider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  /** 附加请求头（每行 `Key: Value`，与旧 aiExtraHeaders 同语义）。 */
+  extraHeaders: string;
+  /** 该供应商下已配置的模型（/models 自动获取后落在这里，可手工改 vision/contextWindow）。 */
+  models: AiModelInfo[];
+}
+
+/** 当前激活的供应商 + 模型。 */
+export interface AiActiveRef {
+  providerId: string;
+  modelId: string;
+}
+
 export interface Settings {
   /**
    * 附件保存目录（仓库内相对路径）。
@@ -198,6 +227,14 @@ export interface Settings {
    *  `x-opencode-session: <任意会话串>`）。每行一条 `Key: Value`。 */
   aiExtraHeaders: string;
   /**
+   * 多供应商配置（0.39.47 用户需求「agent 设置面板对于支持配置多个模型厂商，
+   * 以及模型厂商各自的模型」）。旧 aiBaseUrl/aiApiKey/aiModel 保留一版：
+   * 升级时自动迁移成一张供应商卡片（见 migrateSettings），之后只读这里。
+   */
+  aiProviders: AiProvider[];
+  /** 当前激活的供应商 + 模型（null = 未选择，回退旧字段）。 */
+  aiActive: AiActiveRef | null;
+  /**
    * agent 长期记忆（0.39.47 用户需求「agent 添加记忆功能，参考 zcode」）：
    * 开启后每次运行前把记忆文件的正文注入系统提示词；agent 用 remember 工具
    * 把用户偏好/项目约定写进该文件（仓库内普通 Markdown，随仓库同步）。
@@ -336,6 +373,8 @@ export const DEFAULTS: Settings = {
   aiModelList: [],
   aiWebMode: "tool",
   aiExtraHeaders: "",
+  aiProviders: [],
+  aiActive: null,
   aiMemoryEnabled: true,
   aiMemoryPath: "AI 记忆.md",
   aiVisionSystemPrompt: "",
@@ -367,6 +406,10 @@ function load(): Settings {
  * 迁移等于没发生。
  */
 function migrateSettings(merged: Settings): Settings {
+  return migrateAiProviderLegacy(migrateOpenNoteMode(merged));
+}
+
+function migrateOpenNoteMode(merged: Settings): Settings {
   const FLAG = "quicknote.settings.openNoteModeMigrated.v1";
   if (localStorage.getItem(FLAG)) return merged;
   try {
@@ -380,6 +423,57 @@ function migrateSettings(merged: Settings): Settings {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
     // 写不回只影响下次启动，本次会话照常生效
+  }
+  return next;
+}
+
+/**
+ * 0.39.47：旧单供应商字段（aiBaseUrl/aiApiKey/aiModel/aiModelList/aiExtraHeaders）
+ * 迁移成一张供应商卡片。旧字段保留（回退用），迁移标记保证用户之后删光供应商
+ * 不会被「复活」。
+ */
+function migrateAiProviderLegacy(merged: Settings): Settings {
+  const FLAG = "quicknote.settings.aiProvidersMigrated.v1";
+  if (localStorage.getItem(FLAG)) return merged;
+  try {
+    localStorage.setItem(FLAG, "1");
+  } catch {
+    return merged;
+  }
+  if ((merged.aiProviders ?? []).length > 0) return merged;
+  const baseUrl = (merged.aiBaseUrl ?? "").trim();
+  const apiKey = (merged.aiApiKey ?? "").trim();
+  const model = (merged.aiModel ?? "").trim();
+  if (baseUrl === "" && apiKey === "" && model === "") return merged;
+  let name = "默认供应商";
+  try {
+    name = new URL(baseUrl).hostname || name;
+  } catch {
+    // baseUrl 不是完整 URL 时用默认名
+  }
+  const ids: string[] = [];
+  for (const id of [...(merged.aiModelList ?? []), model]) {
+    const clean = typeof id === "string" ? id.trim() : "";
+    if (clean !== "" && !ids.includes(clean)) ids.push(clean);
+  }
+  const provider: AiProvider = {
+    id: "legacy",
+    name,
+    baseUrl,
+    apiKey,
+    extraHeaders: merged.aiExtraHeaders ?? "",
+    models: ids.map((id) => ({ id, vision: true, contextWindow: 0 })),
+  };
+  const activeModel = model !== "" ? model : (provider.models[0]?.id ?? "");
+  const next: Settings = {
+    ...merged,
+    aiProviders: [provider],
+    aiActive: activeModel === "" ? null : { providerId: provider.id, modelId: activeModel },
+  };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // 写不回只影响下次启动
   }
   return next;
 }

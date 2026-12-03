@@ -51,7 +51,18 @@ export function mapXsaiEvent(event: Event, state: EventMapperState): AgentEvent[
       return [{ type: "tool.result", id: event.toolCallId, name: event.toolName, ok, result }];
     }
     case "step.done":
-      return [{ type: "step.done" }];
+      return [
+        {
+          type: "step.done",
+          usage: event.usage
+            ? {
+                inputTokens: event.usage.inputTokens,
+                outputTokens: event.usage.outputTokens,
+                totalTokens: event.usage.totalTokens,
+              }
+            : undefined,
+        },
+      ];
     case "error":
       return [{ type: "error", message: event.message }];
     default:

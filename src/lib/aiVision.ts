@@ -9,6 +9,7 @@
 
 import { httpRequest } from "./api.ts";
 import { collectModelIds, modelsUrlOf } from "./ai/models.ts";
+import { resolveActiveAi } from "./ai/providers.ts";
 import { getSettings } from "./settings.ts";
 
 export interface AiVisionConfig {
@@ -17,16 +18,41 @@ export interface AiVisionConfig {
   model: string;
   /** 附加请求头（设置里每行 `Key: Value`；部分网关要求自定义头）。 */
   extraHeaders?: string;
+  /** 模型级配置（0.39.47 多供应商）：是否视觉模型 / 上下文窗口（0=未知）。 */
+  vision?: boolean;
+  contextWindow?: number;
+  providerId?: string;
+  modelId?: string;
 }
 
-/** 读取当前 AI 配置（全空时视为未配置）。 */
+/**
+ * 读取当前 AI 配置（全空时视为未配置）。
+ *
+ * 0.39.47 起优先从 aiProviders + aiActive 解析；没有激活供应商时回退旧的
+ * 单供应商字段（迁移前的存量配置 / 用户手工清空卡片后仍可继续用旧值）。
+ */
 export function aiConfig(): AiVisionConfig {
   const s = getSettings();
+  const resolved = resolveActiveAi(s);
+  if (resolved) {
+    return {
+      baseUrl: resolved.provider.baseUrl.trim(),
+      apiKey: resolved.provider.apiKey.trim(),
+      model: resolved.model.id.trim(),
+      extraHeaders: resolved.provider.extraHeaders,
+      vision: resolved.model.vision,
+      contextWindow: Math.max(0, resolved.model.contextWindow),
+      providerId: resolved.provider.id,
+      modelId: resolved.model.id,
+    };
+  }
   return {
     baseUrl: s.aiBaseUrl.trim(),
     apiKey: s.aiApiKey.trim(),
     model: s.aiModel.trim(),
     extraHeaders: s.aiExtraHeaders,
+    vision: true,
+    contextWindow: 0,
   };
 }
 

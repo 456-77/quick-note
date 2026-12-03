@@ -113,6 +113,6 @@ export type AgentEvent =
   | { type: "tool.wait"; id: string }
   | { type: "tool.confirm"; id: string; approved: boolean }
   | { type: "tool.result"; id: string; name: string; ok: boolean; result: string }
-  | { type: "step.done" }
+  | { type: "step.done"; usage?: { inputTokens: number; outputTokens: number; totalTokens: number } }
   | { type: "error"; message: string }
   | { type: "done"; text: string };

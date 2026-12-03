@@ -23,8 +23,9 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { bgFilterCss } from "../lib/background";
 import { DAILY_CONFIG_FILE } from "../lib/daily";
 import { clearWebviewCache, pickDirectory, listSubdirs, listVaults, webviewCacheStat, openLocalPath, autostartIsEnabled, autostartEnable, autostartDisable, type AppDataPaths, type DirStat } from "../lib/api";
-import { bgSettingsFor, getSettings, DEFAULTS, type BgSettings, type Settings } from "../lib/settings";
-import { aiTestConnection, fetchAiModels } from "../lib/aiVision";
+import { bgSettingsFor, getSettings, DEFAULTS, type AiModelInfo, type AiProvider, type BgSettings, type Settings } from "../lib/settings";
+import { aiConfig, aiTestConnection, fetchAiModels } from "../lib/aiVision";
+import { mergeModelInfos, newProvider, providerNameFromBaseUrl, removeProvider, resolveActiveAi } from "../lib/ai/providers";
 import { resolveMemoryPath } from "../lib/ai/memory";
 import type { DailyController } from "../lib/useDaily";
 import { issuePortalTicket, type SyncController } from "../lib/useSync";
@@ -543,6 +544,37 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
+/** 供应商卡片里的「手动添加模型名」（0.39.47：不支持 /models 的网关也能用）。 */
+function AiModelAdder({ onAdd }: { onAdd: (id: string) => void }) {
+  const [value, setValue] = useState("");
+  const submit = () => {
+    const id = value.trim();
+    if (id === "") return;
+    onAdd(id);
+    setValue("");
+  };
+  return (
+    <span className="ai-model-adder">
+      <input
+        type="text"
+        className="settings-text"
+        value={value}
+        placeholder="手动添加模型名"
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            submit();
+          }
+        }}
+      />
+      <button type="button" className="btn btn-mini" disabled={value.trim() === ""} onClick={submit}>
+        添加
+      </button>
+    </span>
+  );
+}
+
 export default function SettingsDialog({
   open,
   onClose,
@@ -574,18 +606,14 @@ export default function SettingsDialog({
 }: Props) {
   const [active, setActive] = useState<SectionId>("general");
   /** AI 测试连接的状态（0.39.24 用户需求「ai 添加测试连接功能」）。 */
-  const [aiTest, setAiTest] = useState<{ busy: boolean; ok: boolean | null; text: string } | null>(null);  /**
-   * 供应商模型列表（0.39.40 用户需求「用户只需要输入 base url 和 api key 就行，
-   * 剩下的有程序自动获取，并能够生成支持的模型列表」）：列表缓存在 settings 里，
-   * 打开 AI 分类时按地址/密钥指纹自动拉一次。
+  const [aiTest, setAiTest] = useState<{ busy: boolean; ok: boolean | null; text: string } | null>(null);
+  /**
+   * 多供应商卡片（0.39.47 用户需求「支持配置多个模型厂商，以及厂商各自的模型」）：
+   * 每张卡片独立「获取模型列表」的状态与结果提示。
    */
-  const [aiModels, setAiModels] = useState<string[]>(() => settings.aiModelList ?? []);
-  const [aiModelsState, setAiModelsState] = useState<{ busy: boolean; ok: string; error: string }>({
-    busy: false,
-    ok: "",
-    error: "",
-  });
-  const aiModelsFingerprintRef = useRef("");
+  const [aiProviderBusy, setAiProviderBusy] = useState<Record<string, boolean>>({});
+  const [aiProviderMsg, setAiProviderMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const aiProviderFingerprintRef = useRef<Record<string, string>>({});
   /**
    * 移动端二级结构：true = 分类列表页，false = 分类详情页。
    * 打开面板时回到列表；点分类进详情；详情页头部「‹」返回。
@@ -717,63 +745,116 @@ export default function SettingsDialog({
     [applySettings],
   );
 
-  // 外部（AI 对话框的「刷新列表」）也可能更新缓存列表：同步到 datalist
-  useEffect(() => {
-    setAiModels(settings.aiModelList ?? []);
-  }, [settings.aiModelList]);
+  // ---- 多供应商卡片（0.39.47） ----
+  const aiProviders = settings.aiProviders ?? [];
+  const resolvedAi = resolveActiveAi(settings);
+  const activeProvider = resolvedAi?.provider ?? null;
+  const activeModelId = resolvedAi?.model.id ?? "";
 
-  /** 拉取供应商模型列表（0.39.40；设置页「模型」行的「获取模型列表」与自动拉取共用）。 */
-  const refreshAiModels = useCallback(
-    async (manual: boolean) => {
-      const base = settings.aiBaseUrl.trim();
-      const key = settings.aiApiKey.trim();
-      if (base === "" || key === "") {
-        if (manual) setAiModelsState({ busy: false, ok: "", error: "先填写 Base URL 和 API Key" });
-        return;
-      }
-      setAiModelsState({ busy: true, ok: "", error: "" });
-      try {
-        const list = await fetchAiModels({
-          baseUrl: base,
-          apiKey: key,
-          model: "",
-          extraHeaders: settings.aiExtraHeaders,
-        });
-        setAiModels(list);
-        // 只填了 Base URL / API Key（模型还空）→ 自动选中第一个，用户无需再手填
-        const autoModel = settings.aiModel.trim() === "" && list.length > 0 ? list[0] : "";
-        saveWithFlash({
-          aiModelList: list,
-          ...(autoModel ? { aiModel: autoModel } : {}),
-        });
-        setAiModelsState({
-          busy: false,
-          ok: `已获取 ${list.length} 个模型${autoModel ? `，已自动选择 ${autoModel}` : ""}`,
-          error: "",
-        });
-      } catch (e) {
-        setAiModelsState({ busy: false, ok: "", error: e instanceof Error ? e.message : String(e) });
-      }
+  const updateProvider = useCallback(
+    (id: string, patch: Partial<AiProvider>) => {
+      saveWithFlash({
+        aiProviders: (settings.aiProviders ?? []).map((provider) =>
+          provider.id === id ? { ...provider, ...patch } : provider,
+        ),
+      });
     },
-    [settings.aiBaseUrl, settings.aiApiKey, settings.aiExtraHeaders, settings.aiModel, saveWithFlash],
+    [settings.aiProviders, saveWithFlash],
   );
 
-  // 打开 AI 分类自动获取模型列表（指纹=地址+密钥+请求头；同一次打开不重复请求）。
-  // 输 key 时每敲一个字都会改设置，600ms 防抖后才真正请求。
+  const updateProviderModels = useCallback(
+    (id: string, updater: (models: AiModelInfo[]) => AiModelInfo[]) => {
+      saveWithFlash({
+        aiProviders: (settings.aiProviders ?? []).map((provider) =>
+          provider.id === id ? { ...provider, models: updater(provider.models) } : provider,
+        ),
+      });
+    },
+    [settings.aiProviders, saveWithFlash],
+  );
+
+  const addAiProvider = () => {
+    const provider = newProvider();
+    saveWithFlash({
+      aiProviders: [...(settings.aiProviders ?? []), provider],
+      aiActive: settings.aiActive ?? null,
+    });
+  };
+
+  const deleteAiProvider = (id: string) => {
+    const providers = removeProvider(settings.aiProviders ?? [], id);
+    let aiActive = settings.aiActive;
+    if (aiActive?.providerId === id) {
+      const fallback = providers.find((provider) => provider.models.length > 0);
+      aiActive = fallback ? { providerId: fallback.id, modelId: fallback.models[0].id } : null;
+    }
+    saveWithFlash({ aiProviders: providers, aiActive });
+  };
+
+  const selectAiModel = (providerId: string, modelId: string) => {
+    saveWithFlash({ aiActive: { providerId, modelId }, aiModel: modelId });
+  };
+
+  /** 拉取某张卡片的模型列表（/models），合并进卡片（保留视觉/上下文配置）。 */
+  const fetchProviderModels = useCallback(
+    async (provider: AiProvider) => {
+      if (provider.baseUrl.trim() === "" || provider.apiKey.trim() === "") {
+        setAiProviderMsg((prev) => ({
+          ...prev,
+          [provider.id]: { ok: false, text: "先填写 Base URL 和 API Key" },
+        }));
+        return;
+      }
+      setAiProviderBusy((prev) => ({ ...prev, [provider.id]: true }));
+      setAiProviderMsg((prev) => ({ ...prev, [provider.id]: { ok: false, text: "" } }));
+      try {
+        const list = await fetchAiModels({
+          baseUrl: provider.baseUrl,
+          apiKey: provider.apiKey,
+          model: "",
+          extraHeaders: provider.extraHeaders,
+        });
+        saveWithFlash({
+          aiProviders: (settings.aiProviders ?? []).map((item) =>
+            item.id === provider.id
+              ? { ...item, models: mergeModelInfos(item.models, list) }
+              : item,
+          ),
+        });
+        setAiProviderMsg((prev) => ({
+          ...prev,
+          [provider.id]: { ok: true, text: `已获取 ${list.length} 个模型` },
+        }));
+      } catch (e) {
+        setAiProviderMsg((prev) => ({
+          ...prev,
+          [provider.id]: { ok: false, text: e instanceof Error ? e.message : String(e) },
+        }));
+      } finally {
+        setAiProviderBusy((prev) => ({ ...prev, [provider.id]: false }));
+      }
+    },
+    [settings.aiProviders, saveWithFlash],
+  );
+
+  // 打开 AI 分类时，当前供应商还没有模型就自动拉一次（指纹=地址+密钥+请求头，
+  // 输 key 时 600ms 防抖；同一次打开不重复请求）。
   useEffect(() => {
     if (active !== "ai") return;
-    const base = settings.aiBaseUrl.trim();
-    const key = settings.aiApiKey.trim();
+    const provider = resolveActiveAi(settings)?.provider;
+    if (!provider || provider.models.length > 0) return;
+    const base = provider.baseUrl.trim();
+    const key = provider.apiKey.trim();
     if (base === "" || key === "") return;
-    const fingerprint = `${base}\u0000${key}\u0000${settings.aiExtraHeaders}`;
-    if (aiModelsFingerprintRef.current === fingerprint) return;
+    const fingerprint = `${base}\u0000${key}\u0000${provider.extraHeaders}`;
+    if (aiProviderFingerprintRef.current[provider.id] === fingerprint) return;
     const timer = window.setTimeout(() => {
-      if (aiModelsFingerprintRef.current === fingerprint) return;
-      aiModelsFingerprintRef.current = fingerprint;
-      void refreshAiModels(false);
+      if (aiProviderFingerprintRef.current[provider.id] === fingerprint) return;
+      aiProviderFingerprintRef.current[provider.id] = fingerprint;
+      void fetchProviderModels(provider);
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [active, settings.aiBaseUrl, settings.aiApiKey, settings.aiExtraHeaders, refreshAiModels]);
+  }, [active, settings.aiProviders, fetchProviderModels, settings]);
 
   /** 批量归组（0.34.13 多项目）：结果/错误走「已保存」闪现通道。 */
   const [ddlAssignBusy, setDdlAssignBusy] = useState(false);
@@ -2472,72 +2553,169 @@ export default function SettingsDialog({
         </section>
 
         <section className="settings-sec" data-sec="ai" style={{ display: searching || active === "ai" ? undefined : "none" }}>
-          <Group>AI 模型供应商（本机设置，不会写进仓库）</Group>
+          <Group>AI 模型供应商（可配置多个厂商；本机设置，不会写进仓库）</Group>
           <p className="settings-hint">
-            填 OpenAI 兼容的接口（chat/completions）。Base URL 例：
-            <code>https://open.bigmodel.cn/api/paas/v4</code>——图片预览/灯箱里的
-            「AI 识别」会用这里的配置框选识图（0.39.23 用户需求）。
+            每张卡片是一个 OpenAI 兼容供应商（Base URL + API Key），模型列表从
+            <code>/models</code> 自动获取；点模型行设为当前使用。AI 对话 / 识图 / agent
+            都用「当前使用」的卡片与模型（0.39.47 用户需求：多厂商 + 模型卡片）。
           </p>
-          <Row
-            label="Base URL"
-            desc="模型服务地址（含版本路径即可，不必带 /chat/completions）。"
-            keywords="AI base url 接口 供应商"
-          >
-            <input
-              type="text"
-              className="settings-text"
-              value={settings.aiBaseUrl}
-              placeholder="https://open.bigmodel.cn/api/paas/v4"
-              onChange={(event) => saveWithFlash({ aiBaseUrl: event.target.value })}
-            />
-          </Row>
-          <Row label="API Key" desc="密钥只存本机。" keywords="AI key 密钥 token">
-            <input
-              type="password"
-              className="settings-text"
-              value={settings.aiApiKey}
-              placeholder="粘贴 API Key"
-              onChange={(event) => saveWithFlash({ aiApiKey: event.target.value })}
-            />
-          </Row>
-          <Row
-            label="模型"
-            desc="自动获取供应商的模型列表，下拉选择即可；不支持 /models 的网关也可手动填写（多模态模型如 glm-4v-flash、gpt-4o-mini）。"
-            keywords="AI model 模型 多模态 vision 列表 自动获取"
-          >
-            <span className="settings-inline settings-ai-model">
-              <input
-                type="text"
-                className="settings-text"
-                list="qn-ai-model-options"
-                value={settings.aiModel}
-                placeholder={aiModels.length > 0 ? aiModels[0] : "glm-4v-flash"}
-                onChange={(event) => saveWithFlash({ aiModel: event.target.value })}
-              />
-              <datalist id="qn-ai-model-options">
-                {aiModels.map((id) => (
-                  <option key={id} value={id} />
-                ))}
-              </datalist>
-              <button
-                type="button"
-                className="btn btn-mini"
-                disabled={aiModelsState.busy}
-                title="从供应商的 /models 接口重新获取模型列表"
-                onClick={() => {
-                  aiModelsFingerprintRef.current = "";
-                  void refreshAiModels(true);
-                }}
+          {aiProviders.length === 0 && (
+            <div className="ai-provider-empty">
+              还没有供应商。点下方「新增供应商」开始配置；升级前填过的单供应商会在首次启动时自动迁移成一张卡片。
+            </div>
+          )}
+          {aiProviders.map((provider) => {
+            const isActiveProvider = activeProvider?.id === provider.id;
+            const busy = aiProviderBusy[provider.id] === true;
+            const msg = aiProviderMsg[provider.id];
+            return (
+              <div
+                key={provider.id}
+                className={`ai-provider-card${isActiveProvider ? " is-active" : ""}`}
+                data-provider-id={provider.id}
               >
-                {aiModelsState.busy ? "获取中…" : "获取模型列表"}
-              </button>
-            </span>
-            {(aiModelsState.ok || aiModelsState.error) && (
-              <span className={`ai-test-result${aiModelsState.error ? " is-error" : " is-ok"}`}>
-                {aiModelsState.error || aiModelsState.ok}
-              </span>
-            )}
-          </Row>
+                <div className="ai-provider-head">
+                  <span className="ai-provider-name" title={provider.baseUrl}>
+                    {provider.name.trim() || providerNameFromBaseUrl(provider.baseUrl)}
+                  </span>
+                  {isActiveProvider && <span className="ai-provider-badge">当前使用</span>}
+                  <span className="spacer" />
+                  <button
+                    type="button"
+                    className="btn btn-mini"
+                    title="删除这个供应商（只删本机配置）"
+                    onClick={() => deleteAiProvider(provider.id)}
+                  >
+                    删除
+                  </button>
+                </div>
+                <div className="ai-provider-fields">
+                  <label className="ai-provider-field">
+                    <span>名称</span>
+                    <input
+                      type="text"
+                      className="settings-text"
+                      value={provider.name}
+                      placeholder="例如 DeepSeek"
+                      onChange={(event) => updateProvider(provider.id, { name: event.target.value })}
+                    />
+                  </label>
+                  <label className="ai-provider-field">
+                    <span>Base URL</span>
+                    <input
+                      type="text"
+                      className="settings-text"
+                      value={provider.baseUrl}
+                      placeholder="https://api.deepseek.com/v1"
+                      onChange={(event) => updateProvider(provider.id, { baseUrl: event.target.value })}
+                    />
+                  </label>
+                  <label className="ai-provider-field">
+                    <span>API Key</span>
+                    <input
+                      type="password"
+                      className="settings-text"
+                      value={provider.apiKey}
+                      placeholder="粘贴 API Key（只存本机）"
+                      onChange={(event) => updateProvider(provider.id, { apiKey: event.target.value })}
+                    />
+                  </label>
+                  <label className="ai-provider-field">
+                    <span>附加请求头</span>
+                    <textarea
+                      className="settings-text"
+                      style={{ minHeight: 44 }}
+                      value={provider.extraHeaders}
+                      placeholder={"每行一条 Key: Value（可留空）"}
+                      spellCheck={false}
+                      onChange={(event) => updateProvider(provider.id, { extraHeaders: event.target.value })}
+                    />
+                  </label>
+                </div>
+                <div className="ai-provider-models-head">
+                  <span>模型（{provider.models.length}）</span>
+                  <button
+                    type="button"
+                    className="btn btn-mini"
+                    disabled={busy}
+                    title="从该供应商的 /models 接口获取模型列表"
+                    onClick={() => void fetchProviderModels(provider)}
+                  >
+                    {busy ? "获取中…" : "获取模型列表"}
+                  </button>
+                  <AiModelAdder
+                    onAdd={(id) => updateProviderModels(provider.id, (models) => mergeModelInfos(models, [id]))}
+                  />
+                </div>
+                {msg && msg.text !== "" && (
+                  <div className={`ai-test-result${msg.ok ? " is-ok" : " is-error"}`}>{msg.text}</div>
+                )}
+                <div className="ai-provider-models">
+                  {provider.models.length === 0 && (
+                    <div className="ai-provider-hint">
+                      还没有模型：填好 Base URL / API Key 后点「获取模型列表」，或手动添加模型名。
+                    </div>
+                  )}
+                  {provider.models.map((model) => {
+                    const active = isActiveProvider && activeModelId === model.id;
+                    return (
+                      <div
+                        key={model.id}
+                        className={`ai-model-card${active ? " is-active" : ""}`}
+                        data-model-id={model.id}
+                      >
+                        <button
+                          type="button"
+                          className="ai-model-select"
+                          title={active ? "当前使用中的模型" : "设为当前模型"}
+                          onClick={() => selectAiModel(provider.id, model.id)}
+                        >
+                          <span className="ai-model-card-name">{model.id}</span>
+                          {active && <IconCheck size={12} />}
+                        </button>
+                        <label className="ai-model-vision" title="关闭后发送图片附件会被拦下">
+                          <input
+                            type="checkbox"
+                            checked={model.vision}
+                            onChange={(event) =>
+                              updateProviderModels(provider.id, (models) =>
+                                models.map((item) =>
+                                  item.id === model.id ? { ...item, vision: event.target.checked } : item,
+                                ),
+                              )
+                            }
+                          />
+                          视觉
+                        </label>
+                        <label className="ai-model-context" title="上下文窗口（tokens；0 = 未知）">
+                          ctx
+                          <input
+                            type="number"
+                            min={0}
+                            step={1000}
+                            value={model.contextWindow}
+                            onChange={(event) => {
+                              const value = Math.max(0, Math.trunc(Number(event.target.value) || 0));
+                              updateProviderModels(provider.id, (models) =>
+                                models.map((item) =>
+                                  item.id === model.id ? { ...item, contextWindow: value } : item,
+                                ),
+                              );
+                            }}
+                          />
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+          <div className="settings-actions">
+            <button type="button" className="btn" onClick={addAiProvider}>
+              ＋ 新增供应商
+            </button>
+          </div>
           <Row
             label="联网搜索"
             desc="Bing 工具：任何模型都能用（RSS 搜索）；模型自带：模型本身支持联网时选它，不再注入 Bing 工具；关闭：本次会话不联网。"
@@ -2634,7 +2812,7 @@ export default function SettingsDialog({
           </Row>
           <Row
             label="测试连接"
-            desc="发一个最小请求验证 Base URL / API Key / 模型。"
+            desc={`发一个最小请求验证当前供应商（${activeProvider?.name || "未选择"} / ${activeModelId || "未选择模型"}）。`}
             keywords="AI 测试 连接 test"
           >
             <span className="settings-inline">
@@ -2645,12 +2823,7 @@ export default function SettingsDialog({
                 onClick={() => {
                   if (aiTest?.busy) return;
                   setAiTest({ busy: true, ok: null, text: "测试中…" });
-                  void aiTestConnection({
-                    baseUrl: settings.aiBaseUrl,
-                    apiKey: settings.aiApiKey,
-                    model: settings.aiModel,
-                    extraHeaders: settings.aiExtraHeaders,
-                  })
+                  void aiTestConnection(aiConfig())
                     .then((reply) => {
                       setAiTest({
                         busy: false,
