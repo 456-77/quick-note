@@ -4,8 +4,9 @@ import type { AgentContext } from "./types";
 
 /**
  * 联网搜索模式（0.39.43 用户需求「有些模型是自己支持 websearch」）：
- * - tool：注入 Bing web_search 工具（历史行为）；
- * - native：模型自带联网搜索——不注入工具，提示模型直接联网检索；
+ * - tool：注入 Bing web_search 工具并优先用它（历史行为）；
+ * - native：模型自带联网优先；**仍保留 web_search 兜底**（12-04 用户反馈
+ *   多数网关模型并没有内置联网，去掉工具后「模型自带」完全用不了）；
  * - off：不联网（工具也不注入），提示模型不要编造最新信息。
  */
 export type WebSearchMode = "tool" | "native" | "off";
@@ -17,7 +18,7 @@ export function buildSystemPrompt(
   const webMode = options.webMode ?? "tool";
   const webRule =
     webMode === "native"
-      ? "8. 联网：你的模型已内置联网搜索能力——需要最新或仓库外信息时直接联网检索，回答里给出链接；不要调用 web_search 工具（本次未提供）。"
+      ? "8. 联网：如果你自带联网搜索能力，需要最新或仓库外信息时直接联网检索并给出链接；如果本次请求没有内置联网，就调用 web_search 工具（已提供）。不要声称搜索过却没有实际检索。"
       : webMode === "off"
         ? "8. 联网：本次会话未启用联网搜索，不要声称搜索过，也不要编造最新信息；可以建议用户到设置里开启联网。"
         : "8. 需要最新或仓库外信息时调用 web_search；回答里保留来源链接，不要声称搜索过却没有调用工具。";

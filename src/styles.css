@@ -1365,11 +1365,12 @@ div.tree-item:focus-visible {
 }
 
 /* 0.39.44 用户需求「这个工作空间，右键新建一个分类。将文件添加到工作空间
-   时可以选择添加到哪一个分类下。默认是根分类」：工作文件按分类分组 */
+   时可以选择添加到哪一个分类下。默认是根分类」：工作文件按分类分组。
+   0.39.48（12-04）分类头变成可折叠的树节点（点击折叠/展开）。 */
 .tree-group-head {
   color: var(--text-dim);
   font-weight: 600;
-  cursor: default;
+  cursor: pointer;
 }
 .tree-group-head .tree-label {
   flex: 1;
@@ -2569,6 +2570,15 @@ html.qn-mobile .xlsx-toolbar {
   background-color: var(--selection) !important;
 }
 
+/* 0.39.48（12-04 用户反馈「取消自动换行后，选中整行，还是会出现图中现象」）：
+   不折行的代码块里行长超出可视宽度，CM 的选区层（整行矩形）会溢出代码块、
+   与文本错位。此时由 livePreview 给编辑器挂 qn-code-select（选区完整落在同一个
+   不折行代码块内），隐藏 CM 选区层，只用上面恢复的原生 ::selection——精确包住
+   文本、并被行的 overflow:hidden 裁剪/随行内滚动。 */
+.cm-editor.qn-code-select .cm-selectionLayer {
+  display: none;
+}
+
 .cm-editor.cm-focused {
   outline: none;
 }
@@ -3189,9 +3199,29 @@ html.qn-alt-held .cm-line {
 }
 
 .cm-lp-rule {
+  /* 12-04 用户反馈「滚动屏幕时这个区域会直接跳过」：<hr> 默认 display:block，
+     在行盒里会把内容断成「匿名行盒 + 24px 盒子 + 匿名行盒」，行高被撑到 68px，
+     长文里每条分隔线的视觉空白远大于高度图/测量值，滚动时视口错位、整块被跳过。
+     改成 25px 的 inline-block，用 ::before 画中线：行高与视觉高度一致，也不再
+     需要 margin（margin 不计入 getBoundingClientRect，会累积高度图漂移）。 */
+  display: inline-block;
+  vertical-align: middle;
+  width: 100%;
+  height: 25px;
+  margin: 0;
+  padding: 0;
   border: 0;
+  background: transparent;
+  position: relative;
+}
+
+.cm-lp-rule::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 12px;
   border-top: 1px solid var(--border);
-  margin: 12px 0;
 }
 
 .cm-lp-image-chip {
@@ -3207,8 +3237,9 @@ html.qn-alt-held .cm-line {
 
 .cm-lp-embed {
   display: block;
-  margin: 8px 0 12px;
-  padding: 10px 14px;
+  /* 同 .cm-lp-rule：块级 widget 用 padding 撑间距，margin 不进行高测量 */
+  margin: 0;
+  padding: 18px 14px 22px;
   border-left: 3px solid var(--accent);
   background: var(--surface-2);
   border-radius: 6px 12px 12px 6px;
@@ -4705,7 +4736,11 @@ html.qn-alt-held .cm-line {
   position: absolute;
   top: 56px;
   right: 12px;
-  z-index: 20;
+  /* 0.39.45 只把编辑区分界线做成 is-under-overlay 仍不够：左右栏拖宽手柄
+     z-index 30，设置面板 20 时它的悬停高亮/原生提示会从面板上透出来
+     （12-04 用户二次反馈「设置页面这个分界线还是会透出来」）。设置是模态
+     浮层，压过所有布局手柄，但仍低于命令面板（50）/菜单。 */
+  z-index: 40;
   display: flex;
   width: min(860px, calc(100vw - 24px));
   height: min(640px, calc(100% - 92px));
@@ -6915,8 +6950,13 @@ html.qn-style-bluetopaz .editor-host .cm-lp-quote {
 }
 
 html.qn-style-bluetopaz .editor-host .cm-lp-rule {
-  border: 0;
+  height: 25px;
+  background: transparent;
+}
+html.qn-style-bluetopaz .editor-host .cm-lp-rule::before {
+  top: 11px;
   height: 2px;
+  border: 0;
   border-radius: 1px;
   background: linear-gradient(
     to right,

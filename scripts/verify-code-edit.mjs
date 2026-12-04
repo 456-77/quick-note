@@ -13,6 +13,7 @@ import {
   codeBlockPadding,
   headingToggleAt,
   clampHeadingText,
+  normalizePastedNewlines,
 } from "../src/lib/codeEdit.ts";
 
 let failures = 0;
@@ -135,6 +136,18 @@ console.log("\n三击选行钳制：\n");
   check(clampHeadingText("没有标题", 2) === "没有标题", "没有标题原样返回");
   check(clampHeadingText("## 二级", 2) === "## 二级", "已是目标级别原样返回");
   check(clampHeadingText("# a\r\n## b", 3) === "### a\r\n#### b", "CRLF 换行保留");
+}
+
+// ---------------------------------------------------------------- Ctrl+N 粘贴换行规整（0.39.48，12-04 用户反馈 CR 记号）
+{
+  check(
+    normalizePastedNewlines("# 标题\r\n正文\r\n") === "# 标题\n正文\n",
+    "CRLF → LF（Mod-N 粘贴不把 \\r 带进文档）",
+    JSON.stringify(normalizePastedNewlines("# 标题\r\n正文\r\n")),
+  );
+  check(normalizePastedNewlines("a\rb") === "a\nb", "孤立 CR 也归一成 \\n");
+  check(normalizePastedNewlines("a\nb") === "a\nb", "已是 LF 的文本不动");
+  check(!normalizePastedNewlines("a\r\nb\r\nc").includes("\r"), "规整后没有裸 \\r");
 }
 
 console.log(failures === 0 ? "\n代码切换逻辑验证通过 ✓" : `\n共 ${failures} 项失败 ✗`);

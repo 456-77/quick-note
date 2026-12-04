@@ -88,14 +88,14 @@ export default function DdlDialog({
   const classes = useMemo(() => extractClassNames(draft), [draft]);
 
   // 库里已有同名的表/类（0.39.29 用户反馈「底部要提示是否已有相关内容」）：
-  // 按条目标签列出已有归属（无标签回落项目段落名；项目段落退役后一般是标签），
-  // 同归属多份标 ×N。表名键是裸名小写（与 extractTableNames 口径一致），
-  // 类名键保持原文大小写。
+  // 按条目标签列出已有归属，同归属多份标 ×N。表名键是裸名小写（与
+  // extractTableNames 口径一致），类名键保持原文大小写。项目段落已退役，
+  // 无标签条目显示「无标签」（旧文案「未分组」只会让用户困惑）。
   const existHints = useMemo(() => {
     const labelOf = (entries: DdlEntry[]) => {
       const counts = new Map<string, number>();
       for (const entry of entries) {
-        const label = entry.tags.length > 0 ? entry.tags.join("/") : entry.project || "未分组";
+        const label = entry.tags.length > 0 ? entry.tags.join("/") : "无标签";
         counts.set(label, (counts.get(label) ?? 0) + 1);
       }
       return [...counts].map(([label, count]) => (count > 1 ? `${label} ×${count}` : label)).join("、");

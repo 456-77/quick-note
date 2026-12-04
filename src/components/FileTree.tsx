@@ -4,7 +4,6 @@ import type { EntryMeta } from "../lib/api";
 import { fileKindOf } from "../lib/fileTypes";
 import { compareFileNames } from "../lib/fileNameSort";
 import {
-  IconBriefcase,
   IconChevronDown,
   IconChevronRight,
   IconClock,
@@ -663,6 +662,17 @@ export default function FileTree({
   const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
   /** 拖到根目录空白处的落点高亮。 */
   const [rootDrop, setRootDrop] = useState(false);
+  /** 工作文件视图里折叠起来的分类（0.39.48 用户反馈「工作文件页面的分类要
+   *  类似文件列表页要有层级关系」：分类头变成可折叠的树节点）。根分类用 "" 键。 */
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const toggleGroupCollapsed = (key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
   const terms = useMemo(
     () => filter.trim().toLowerCase().split(/\s+/).filter(Boolean),
     [filter],
@@ -714,33 +724,99 @@ export default function FileTree({
   if (view === "working") {
     const groupOf = workingFileGroups ?? {};
     const groupNames = workingGroups ?? [];
-    const knownGroups = new Set(groupNames);
     const all = flatNotes ?? [];
     // 0.39.44 用户需求「这个工作空间，右键新建一个分类。将文件添加到工作空间
-    // 时可以选择添加到哪一个分类下。默认是根分类」：按分类分组展示，分类内
-    // 保持加入顺序；分类被删/改名后残留映射的条目按根分类展示。
-    const groups = groupNames.map((name) => ({
-      name,
-      nodes: all.filter((node) => groupOf[node.path] === name),
-    }));
-    const rootNodes = all.filter((node) => !knownGroups.has(groupOf[node.path]));
-    const hasGroups = groups.length > 0;
-    const renderRow = (node: TreeNode) => (
-      <NoteRow
-        key={node.path}
-        node={node}
-        active={node.path === activePath}
-        favorite={favoriteSet.has(node.path)}
-        selected={selectedSet.has(node.path)}
-        dragPaths={[...selectedSet]}
-        onOpen={onOpen}
-        onEntryClick={onEntryClick}
-        onContext={onContext}
-        onReveal={onReveal}
-        kind={node.kind === "text" ? "text" : node.kind === "preview" ? "preview" : "markdown"}
-        leading={<IconBriefcase size={14} className="tree-icon" />}
-      />
-    );
+    // 时可以选择添加到哪一个分类下。默认是根分类」：按分类分组展示；分类被
+    // 删/改名后残留映射的条目按根分类展示。
+    // 0.39.48（12-04 用户反馈「工作文件页面的分类要类似文件列表页要有层级
+    // 关系」）：分类内的文件不再平铺——按仓库目录结构建树，复用文件列表的
+    // Node 递归渲染（文件夹可折叠、子项逐级缩进），分类头也可折叠。
+    const rootNodes = all.filter((node) => !groupNames.includes(groupOf[node.path]));
+    const hasGroups = groupNames.length > 0;
+    const treeOf = (nodes: TreeNode[]): TreeNode[] => {
+      const pathSet = new Set(nodes.map((node) => node.path));
+      return buildTree(entries.filter((entry) => !entry.isDir && pathSet.has(entry.path)));
+    };
+    const renderSubtree = (nodes: TreeNode[]) =>
+      treeOf(nodes).map((node) => (
+        <Node
+          key={node.path}
+          node={node}
+          depth={1}
+          activePath={activePath}
+          favorites={favorites}
+          selectedPath={selectedPath}
+          selectedSet={selectedSet}
+          onEntryClick={onEntryClick}
+          onSelectPath={onSelectPath}
+          onOpen={onOpen}
+          onContext={onContext}
+          onReveal={onReveal}
+          onMoveEntry={onMoveEntry}
+          onCopyEntry={onCopyEntry}
+        />
+      ));
+    const renderGroupHead = (key: string, label: string, count: number) => {
+      const collapsed = collapsedGroups.has(key);
+      /** 根分类（key=""）不是真实分类：没有重命名/删除菜单，只是折叠容器。 */
+      const named = key !== "";
+      return (
+        <div
+          className={`tree-item tree-group-head${collapsed ? " is-collapsed" : ""}`}
+          role="button"
+          tabIndex={0}
+          aria-expanded={!collapsed}
+          title={
+            named
+              ? `分类「${label}」：${count} 个文件（点击折叠 · 右键重命名 / 删除）`
+              : `根分类：${count} 个文件（点击折叠）`
+          }
+          onClick={() => toggleGroupCollapsed(key)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              toggleGroupCollapsed(key);
+            }
+          }}
+          onContextMenu={
+            named
+              ? (event) => {
+                  event.preventDefault();
+                  onWorkingGroupMenu?.(label, event.clientX, event.clientY);
+                }
+              : undefined
+          }
+        >
+          <span className="tree-caret">
+            {collapsed ? <IconChevronRight size={13} /> : <IconChevronDown size={13} />}
+          </span>
+          <IconFolder size={14} className="tree-icon" />
+          <span className="tree-label">{label}</span>
+          <span className="tree-group-count">{count}</span>
+          {named && (
+            <button
+              type="button"
+              className="tree-more"
+              aria-label={`分类 ${label} 的操作`}
+              title="重命名 / 删除分类"
+              onClick={(event) => {
+                event.stopPropagation();
+                const rect = event.currentTarget.getBoundingClientRect();
+                onWorkingGroupMenu?.(label, rect.right, rect.bottom);
+              }}
+            >
+              ⋯
+            </button>
+          )}
+        </div>
+      );
+    };
+    const renderGroupBody = (key: string, nodes: TreeNode[], emptyText: string) =>
+      collapsedGroups.has(key) ? null : nodes.length > 0 ? (
+        renderSubtree(nodes)
+      ) : (
+        <div className="tree-empty tree-group-empty">{emptyText}</div>
+      );
     return (
       <div
         className="tree is-filtered"
@@ -758,55 +834,22 @@ export default function FileTree({
         )}
         {hasGroups && (
           <>
-            {groups.map((group) => (
-              <div key={group.name} className="tree-group">
-                <div
-                  className="tree-item tree-group-head"
-                  title={`分类「${group.name}」：${group.nodes.length} 个文件（右键重命名 / 删除）`}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    onWorkingGroupMenu?.(group.name, event.clientX, event.clientY);
-                  }}
-                >
-                  <IconFolder size={14} className="tree-icon" />
-                  <span className="tree-label">{group.name}</span>
-                  <span className="tree-group-count">{group.nodes.length}</span>
-                  <button
-                    type="button"
-                    className="tree-more"
-                    aria-label={`分类 ${group.name} 的操作`}
-                    title="重命名 / 删除分类"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      onWorkingGroupMenu?.(group.name, rect.right, rect.bottom);
-                    }}
-                  >
-                    ⋯
-                  </button>
+            {groupNames.map((name) => {
+              const nodes = all.filter((node) => groupOf[node.path] === name);
+              return (
+                <div key={name} className="tree-group">
+                  {renderGroupHead(name, name, nodes.length)}
+                  {renderGroupBody(name, nodes, "分类为空。右键文件「移到分类…」放进来。")}
                 </div>
-                {group.nodes.map(renderRow)}
-                {group.nodes.length === 0 && (
-                  <div className="tree-empty tree-group-empty">
-                    分类为空。右键文件「移到分类…」放进来。
-                  </div>
-                )}
-              </div>
-            ))}
+              );
+            })}
             <div className="tree-group">
-              <div className="tree-item tree-group-head" title={`根分类：${rootNodes.length} 个文件`}>
-                <IconFolder size={14} className="tree-icon" />
-                <span className="tree-label">根分类</span>
-                <span className="tree-group-count">{rootNodes.length}</span>
-              </div>
-              {rootNodes.map(renderRow)}
-              {rootNodes.length === 0 && (
-                <div className="tree-empty tree-group-empty">根分类为空。</div>
-              )}
+              {renderGroupHead("", "根分类", rootNodes.length)}
+              {renderGroupBody("", rootNodes, "根分类为空。")}
             </div>
           </>
         )}
-        {!hasGroups && all.map(renderRow)}
+        {!hasGroups && all.length > 0 && renderSubtree(all)}
       </div>
     );
   }

@@ -191,12 +191,15 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
   // 设置里允许填完整 /chat/completions 地址（识图链路支持），xsAI 需要的是 API 根
   const baseURL = cfg.baseUrl.replace(/\/+$/, "").replace(/\/chat\/completions$/i, "");
   const headers = extraHeadersObject(cfg.extraHeaders);
-  // 0.39.43 用户需求「有些模型是自己支持 websearch」：AI 设置里选「模型自带」
-  // 或「关闭」时不再注入 Bing 工具，由系统提示引导模型的行为。
+  // 0.39.43 用户需求「有些模型是自己支持 websearch」：AI 设置里选「模型自带」。
+  // 0.39.48（12-04 用户反馈「模型自带的联网搜索功能为什么用不了」）：多数
+  // OpenAI 兼容网关的模型并没有真正的内置联网，去掉工具后模型只能干瞪眼。
+  // native 改为**保留 web_search 兜底**，由提示词让模型优先自带联网；只有
+  // 「关闭」才真正移除工具。
   const webMode = getSettings().aiWebMode ?? "tool";
   const memory = await loadAgentMemory(options.runtime.vault);
   const tools = buildTools(options.runtime, options.onEvent, {
-    dropWebSearch: webMode !== "tool",
+    dropWebSearch: webMode === "off",
   });
   const messages = [
     { role: "system", content: buildSystemPrompt({ ...options.context, memory }, { webMode }) },

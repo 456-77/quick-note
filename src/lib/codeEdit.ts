@@ -299,6 +299,17 @@ export function clampHeadings(view: EditorView, level: number): boolean {
 }
 
 /**
+ * 0.39.48（12-04 用户反馈「使用 ctrl+n 粘贴内容会出现这个」）：系统剪贴板
+ * 文本带 CRLF，`navigator.clipboard.readText()` 拿到的 \r 直接进 CM 文档会
+ * 被 specialChars 画成「CR」记号。原生 Ctrl+V 由 CM 自己规整，Mod-N 这条
+ * 自写通道必须在插入前统一成 \n（clampHeadingText 内部按原 EOL 处理，不能
+ * 指望它替我们改行尾）。
+ */
+export function normalizePastedNewlines(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+/**
  * 文本级标题钳制（0.39.46「Ctrl+N 粘贴并规范标题」）：与 clampHeadings 同一
  * 口径，但作用于**一段还没插入的文本**——把文本内最高级标题设为 level 级，
  * 其余标题按同一差值平移（6 级封顶），围栏代码块内的行不参与。没有标题或

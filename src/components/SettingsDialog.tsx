@@ -2718,7 +2718,7 @@ export default function SettingsDialog({
           </div>
           <Row
             label="联网搜索"
-            desc="Bing 工具：任何模型都能用（RSS 搜索）；模型自带：模型本身支持联网时选它，不再注入 Bing 工具；关闭：本次会话不联网。"
+            desc="Bing 工具：任何模型都能用（RSS 搜索）；模型自带：模型支持联网时优先直接联网，不支持时自动回退 Bing 工具；关闭：本次会话不联网。"
             keywords="AI 联网 搜索 web search websearch 工具 native"
           >
             <span className="settings-segmented" role="tablist" aria-label="联网搜索方式">

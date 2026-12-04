@@ -152,7 +152,7 @@ import {
   insertRowBelow,
   isCursorInTable,
 } from "./lib/tableEdit";
-import { clampHeadingText, clampHeadings, codeAtCursor, toggleBold, toggleBulletList, toggleCodeBlock, toggleHeading, toggleInlineCode, toggleNumberList, toggleTaskList, toggleWikiLink } from "./lib/codeEdit";
+import { clampHeadingText, clampHeadings, codeAtCursor, normalizePastedNewlines, toggleBold, toggleBulletList, toggleCodeBlock, toggleHeading, toggleInlineCode, toggleNumberList, toggleTaskList, toggleWikiLink } from "./lib/codeEdit";
 import { formatJsonText } from "./lib/formatJson";
 import { useDaily } from "./lib/useDaily";
 import { useSync, type SyncController } from "./lib/useSync";
@@ -8686,7 +8686,11 @@ export default function App() {
     }
     const rawLevel = getSettings().pasteHeadingLevel;
     const level = Number.isFinite(rawLevel) ? Math.max(0, Math.min(6, Math.round(rawLevel))) : 0;
-    const insert = level > 0 ? clampHeadingText(text, level) : text;
+    // 0.39.48（12-04 用户反馈「使用 ctrl+n 粘贴内容会出现这个」）：系统剪贴板
+    // 文本是 CRLF，readText 拿到的 \r 会原样进 CM 文档、被 specialChars 画成
+    // 「CR」记号。原生 Ctrl+V 由 CM 自己规整，这条自写通道必须自己转成 \n。
+    const normalized = normalizePastedNewlines(text);
+    const insert = level > 0 ? clampHeadingText(normalized, level) : normalized;
     view.dispatch({ ...view.state.replaceSelection(insert), scrollIntoView: true });
     view.focus();
     notice(level > 0 ? `已粘贴（标题钳到 ${level} 级）` : "已粘贴");

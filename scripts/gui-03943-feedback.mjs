@@ -1,5 +1,7 @@
 // 0.39.43 反馈批冒烟（隔离实例 + mock 对话网关）：
-// ①「模型自带联网」模式下请求不再带 web_search 工具，系统提示改为模型自行联网
+// ①「模型自带联网」模式：系统提示自带优先，但 web_search 仍注入做兜底
+//    （0.39.48 用户反馈「模型自带的联网搜索功能为什么用不了」——多数网关模型
+//    没有内置联网，去掉工具后 native 模式完全无法联网）
 // ②「Bing 工具」模式（默认）仍注入 web_search
 // ③移动端（UA 仿真）发送后输入框失焦、回复结束后不自动聚焦（不弹键盘）
 // 前置：npm run tauri build -- --no-bundle --config '{"identifier":"com.quicknote.gui-test"}'
@@ -310,8 +312,12 @@ try {
   console.log("  [native request index]", requests.length - requestsBefore, "model=", String(nativeReq.model ?? ""), "system8=", String(nativeReq.messages?.[0]?.content ?? "").split("\n")[10]);
   const nativeTools = Array.isArray(nativeReq.tools) ? nativeReq.tools.map((t) => t.function?.name ?? t.name) : [];
   const nativeSystem = Array.isArray(nativeReq.messages) ? String(nativeReq.messages[0]?.content ?? "") : "";
-  check(!nativeTools.includes("web_search"), "模型自带联网：请求不再注入 web_search", JSON.stringify(nativeTools));
-  check(nativeSystem.includes("已内置联网搜索"), "模型自带联网：系统提示改为直接联网", nativeSystem.slice(0, 120));
+  check(nativeTools.includes("web_search"), "模型自带联网：仍保留 web_search 兜底（多数网关模型没有内置联网）", JSON.stringify(nativeTools));
+  check(
+    nativeSystem.includes("自带联网搜索能力") && nativeSystem.includes("web_search"),
+    "模型自带联网：系统提示改为自带优先、工具兜底",
+    nativeSystem.slice(0, 160),
+  );
 
   // ---------------------------------------------------------- ③ 移动端发送后不自动聚焦
   await cdp(ws, "Emulation.setUserAgentOverride", {

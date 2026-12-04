@@ -184,17 +184,15 @@ export function buildDdlTipDom(
     const tags = tagsOf(index);
     return tags.length > 0 ? tags.join(" · ") : "无标签";
   };
-  /** 选项文案：标签优先；同名多份且标签相同时补段落名；同段落里再撞名
-   * （0.39.21 同名新增允许同段多份）就补序号 #2/#3。标签可编辑——文案每次现算 */
+  /** 选项文案：标签优先；同名多份就补序号 #2/#3（0.39.21 同名新增允许同段多份）。
+   * 0.39.29 项目段落退役后条目不再有段落名，旧文案「标签（未分组）」只剩困惑
+   * （12-04 用户反馈「这里的未分组啥意思？」），只保留标签 + 序号。文案每次现算 */
   const optionTextOf = (index: number): string => {
     const labels = entries.map((_entry, i) => tagLabel(i));
-    const duplicated = new Set(labels.filter((label, i) => labels.indexOf(label) !== i));
-    const base = labels.map((label, i) =>
-      duplicated.has(label) ? `${label}（${entries[i].project || "未分组"}）` : label,
-    );
+    const label = labels[index];
     let count = 0;
-    for (let i = 0; i <= index; i += 1) if (base[i] === base[index]) count += 1;
-    return count > 1 ? `${base[index]} #${count}` : base[index];
+    for (let i = 0; i <= index; i += 1) if (labels[i] === label) count += 1;
+    return count > 1 ? `${label} #${count}` : label;
   };
   /** 标签输入解析：空格/逗号/顿号/分号分隔；`#` 前缀剥掉；非法词忽略。 */
   const parseTagInput = (raw: string): string[] => {
@@ -281,12 +279,12 @@ export function buildDdlTipDom(
       const list = document.createElement("div");
       list.className = "qn-ddl-tip-project-list";
       list.style.display = "none";
-      entries.forEach((entry, index) => {
+      entries.forEach((_entry, index) => {
         const item = document.createElement("button");
         item.type = "button";
         item.className = `qn-ddl-tip-project-item${index === current ? " is-on" : ""}`;
         item.textContent = optionTextOf(index);
-        item.title = `标签：${tagLabel(index)}；所在段落：${entry.project || "未分组"}`;
+        item.title = `标签：${tagLabel(index)}`;
         // mousedown 捕获阶段不外传：CM 收卡走鼠标位置判定，点弹窗内元素必须先按住
         item.addEventListener("mousedown", (event) => event.stopPropagation());
         item.addEventListener("click", (event) => {
@@ -365,7 +363,7 @@ export function buildDdlTipDom(
         const chip = document.createElement("span");
         chip.className = "qn-ddl-tip-tagchip";
         chip.textContent = tagLabel(current);
-        chip.title = `标签：${tagLabel(current)}；所在段落：${entries[current].project || "未分组"}`;
+        chip.title = `标签：${tagLabel(current)}`;
         tagArea.appendChild(chip);
       }
     }

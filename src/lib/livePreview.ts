@@ -4009,6 +4009,62 @@ function ensureCodeCursorVisible(view: EditorView): void {
   applyCodeScroll(view, blockPos, offset);
 }
 
+/**
+ * 0.39.48（12-04 用户反馈「取消自动换行后，选中整行，还是会出现图中现象」）：
+ * 非空选区时不跟随光标。三击选中整行后光标在行尾，ensureCodeCursorVisible 会
+ * 把行内偏移拉到行尾——行首被裁到左侧外，而 CM 的选区层不随行内 scrollLeft
+ * 平移，蓝底与文本错位（截图中行首内容消失、高亮从行外开始）。此时把该块的
+ * 行内偏移归零，让选区高亮从行首与文本对齐；用户要看行尾可以再拖滑杆。
+ */
+function alignCodeScrollForSelection(view: EditorView): void {
+  const sel = view.state.selection.main;
+  let domAt: { node: Node; offset: number } | null = null;
+  try {
+    domAt = view.domAtPos(sel.head);
+  } catch {
+    return;
+  }
+  if (!domAt) return;
+  const node = domAt.node;
+  const base = node instanceof HTMLElement ? node : node.parentElement;
+  const line = base?.closest?.(".cm-line[data-codewrap]") as HTMLElement | null;
+  const raw = line?.dataset.codewrap;
+  if (raw === undefined) return;
+  const blockPos = Number(raw);
+  if (!Number.isFinite(blockPos)) return;
+  if (currentCodeScroll(view, blockPos) === 0) return;
+  applyCodeScroll(view, blockPos, 0);
+}
+
+/**
+ * 0.39.48（12-04 用户反馈「取消自动换行后，选中整行，还是会出现图中现象」）：
+ * 选区完整落在同一个「不折行」代码块内时，挂 qn-code-select 隐藏 CM 的
+ * selectionLayer（整行矩形，行长超出可视宽度时会溢出代码块、与文本错位），
+ * 改用代码块既有的原生 ::selection（精确包住文本、随行内滚动裁剪）。
+ * 跨代码块/正文的选区不挂——那时正文行仍需 CM 选区层。
+ */
+function fencedCodeAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1);
+  while (node) {
+    if (node.name === "FencedCode") return { from: node.from, to: node.to };
+    node = node.parent;
+  }
+  return null;
+}
+
+function updateCodeSelectionClass(view: EditorView): void {
+  const sel = view.state.selection.main;
+  let inside = false;
+  if (!sel.empty) {
+    const fromCode = fencedCodeAt(view.state, sel.from);
+    const toCode = fencedCodeAt(view.state, sel.to);
+    if (fromCode && toCode && fromCode.from === toCode.from) {
+      inside = !codeBlockWrapAt(view.state, fromCode.from);
+    }
+  }
+  view.dom.classList.toggle("qn-code-select", inside);
+}
+
 /** 横向滚轮/Shift+滚轮：只在代码块（或滑杆）上接管，纵向滚动照旧。 */
 function handleCodeScrollWheel(view: EditorView, event: WheelEvent): void {
   const target = event.target as HTMLElement | null;
@@ -4138,6 +4194,7 @@ export function livePreviewExtension() {
           // 非被动：横向滚轮要 preventDefault；纵向照旧交给编辑器滚动
           view.contentDOM.addEventListener("wheel", this.onWheel, { passive: false });
           scheduleCodeScrollRefresh(view);
+          updateCodeSelectionClass(view);
         }
 
         update(update: ViewUpdate) {
@@ -4180,14 +4237,23 @@ export function livePreviewExtension() {
             this.decorations = decorationsFor(update.view);
             scheduleCodeScrollRefresh(update.view);
             // 0.39.40：编辑态不折行——光标移出裁剪区时把行内偏移拉过去（方向键/
-            // 鼠标点击/打字后的光标都走这里）
-            if (update.selectionSet || update.docChanged) scheduleCodeCursorFollow(update.view);
+            // 鼠标点击/打字后的光标都走这里）。0.39.48：非空选区不跟随光标
+            // （三击整行会把偏移拉到行尾，行首被裁且选区高亮与文本错位），
+            // 改为归零对齐。
+            if (update.state.selection.main.empty) {
+              if (update.selectionSet || update.docChanged) scheduleCodeCursorFollow(update.view);
+            } else if (update.selectionSet) {
+              alignCodeScrollForSelection(update.view);
+            }
+            // 0.39.48：选区全在不折行代码块内时隐藏 CM 选区层（改原生 ::selection）
+            updateCodeSelectionClass(update.view);
           }
         }
 
         destroy() {
           // setState 也会走 destroy（随后新插件重建）：滚动监听成对装卸
           this.view.contentDOM.removeEventListener("wheel", this.onWheel);
+          this.view.dom.classList.remove("qn-code-select");
         }
       },
       { decorations: (plugin) => plugin.decorations },
