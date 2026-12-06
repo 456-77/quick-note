@@ -1,6 +1,6 @@
 // 12-04 反馈批冒烟（隔离实例，dev/构建版均可）：
 // ①设置面板打开时不被右栏拖宽手柄（z-index 30）盖过/透出（设置 z=40）
-// ②工作文件视图：分类下的文件按目录层级缩进，分类头可折叠
+// ②工作文件视图：分类内只列文件本身（不建目录树），根目录文件平铺无「根分类」标题，分类头可折叠
 // ③不折行代码块：行内滚动后三击选中整行 → 偏移归零 + qn-code-select（原生选区）
 // ④分隔线：inline-block 25px（不再撑出 68px 空行）
 // ⑤DDL 悬浮卡下拉文案：无「未分组」，同名多份带 #2
@@ -184,34 +184,59 @@ try {
   })()`);
   await sleep(600);
   const tree = await evaluate(ws, `(() => {
-    const head = document.querySelector('.tree-group-head');
-    const dir = document.querySelector('.tree-dir');
-    const file = [...document.querySelectorAll('.tree-item.tree-file')].find((n) => n.textContent.includes('层级文件'));
-    const pad = (el) => (el ? getComputedStyle(el).paddingLeft : null);
+    const heads = [...document.querySelectorAll('.tree-group-head')].map(
+      (h) => h.querySelector('.tree-label')?.textContent ?? '',
+    );
+    const rowOf = (name) =>
+      [...document.querySelectorAll('.tree-item.tree-file')].find((n) => n.textContent.includes(name));
+    const rootFile = rowOf('根文件');
+    const groupedFile = rowOf('层级文件');
+    const firstItem = document.querySelector('.tree')?.firstElementChild ?? null;
     return {
-      headPad: pad(head), headCaret: !!head?.querySelector(".tree-caret"),
-      dirPad: pad(dir), filePad: pad(file),
-      headText: head?.querySelector(".tree-label")?.textContent ?? "",
+      heads,
+      hasCaret: !!document.querySelector('.tree-group-head .tree-caret'),
+      dirNodes: document.querySelectorAll('.tree-dir').length,
+      rootFileVisible: !!rootFile,
+      rootInGroup: !!rootFile?.closest('.tree-group'),
+      firstIsRootFile: !!firstItem
+        && firstItem.classList.contains('tree-file')
+        && firstItem.textContent.includes('根文件'),
+      groupedFileVisible: !!groupedFile,
+      groupedInGroup: !!groupedFile?.closest('.tree-group'),
     };
   })()`);
-  check(!!tree.headCaret, "分类头有折叠箭头", JSON.stringify(tree));
   check(
-    tree.headPad === "8px" && tree.dirPad === "24px" && Number.parseFloat(tree.filePad) > Number.parseFloat(tree.dirPad),
-    "分类 > 目录 > 文件逐级缩进",
+    tree.heads.length === 1 && tree.heads[0] === "测试分类" && tree.hasCaret,
+    "只有命名分类显示标题（不再生成「根分类」），标题可折叠",
     JSON.stringify(tree),
   );
-  // 折叠分类 → 文件行消失
+  check(
+    tree.dirNodes === 0 && tree.groupedFileVisible && tree.groupedInGroup,
+    "分类内只列文件本身，不把所在目录建成节点",
+    JSON.stringify(tree),
+  );
+  check(
+    tree.rootFileVisible && !tree.rootInGroup && tree.firstIsRootFile,
+    "根目录文件直接平铺在列表顶部（无根分类标题）",
+    JSON.stringify(tree),
+  );
+  // 折叠分类 → 分类内文件消失、根目录文件不受影响
   await evaluate(ws, `(() => { document.querySelector('.tree-group-head')?.click(); return true; })()`);
   await sleep(400);
   const collapsed = await evaluate(
     ws,
     `(() => {
       const head = document.querySelector('.tree-group-head');
-      const file = [...document.querySelectorAll('.tree-item.tree-file')].find((n) => n.textContent.includes('层级文件'));
-      return { expanded: head?.getAttribute('aria-expanded'), fileVisible: !!file };
+      const groupedFile = [...document.querySelectorAll('.tree-item.tree-file')].find((n) => n.textContent.includes('层级文件'));
+      const rootFile = [...document.querySelectorAll('.tree-item.tree-file')].find((n) => n.textContent.includes('根文件'));
+      return { expanded: head?.getAttribute('aria-expanded'), groupedVisible: !!groupedFile, rootVisible: !!rootFile };
     })()`,
   );
-  check(collapsed.expanded === "false" && !collapsed.fileVisible, "点击分类头折叠（分类内文件隐藏）", JSON.stringify(collapsed));
+  check(
+    collapsed.expanded === "false" && !collapsed.groupedVisible && collapsed.rootVisible,
+    "点击分类头折叠（分类内文件隐藏、根目录文件保留）",
+    JSON.stringify(collapsed),
+  );
 
   // ============ ③ 不折行代码块：三击整行 ============
   await evaluate(ws, `(() => {
@@ -276,7 +301,8 @@ try {
   // ============ ⑤ DDL 悬浮卡文案 ============
   console.log("  打开测试引用:", await openFile("测试引用", "测试引用"));
   await sleep(800);
-  const coords = await evaluate(ws, `(() => {
+  /** 悬停坐标每次重算（打开笔记后的滚动/布局有入场动画，算早了会落空）。 */
+  const tokenCoords = () => evaluate(ws, `(() => {
     const view = window.__qnView;
     const line = [...view.dom.querySelectorAll(".cm-line")].find((l) => l.textContent.includes("dt_mapping_meta_data_dto"));
     if (!line) return null;
@@ -292,12 +318,21 @@ try {
     }
     return null;
   })()`);
-  if (coords) {
+  let coords = null;
+  let appeared = false;
+  for (let attempt = 0; attempt < 3 && !appeared; attempt += 1) {
+    coords = await tokenCoords();
+    if (!coords) {
+      await sleep(600);
+      continue;
+    }
     for (let i = 0; i < 2; i += 1) {
       await cdp(ws, "Input.dispatchMouseEvent", { type: "mouseMoved", x: coords.x + i, y: coords.y });
       await sleep(400);
     }
-    await waitFor(ws, `!!document.querySelector(".qn-ddl-tip")`, 5000);
+    appeared = await waitFor(ws, `!!document.querySelector(".qn-ddl-tip")`, 3000);
+  }
+  if (coords && appeared) {
     await evaluate(ws, `(() => { document.querySelector(".qn-ddl-tip-project-btn")?.click(); return true; })()`);
     await sleep(400);
     const items = await evaluate(ws, `[...document.querySelectorAll(".qn-ddl-tip-project-item")].map((b) => b.textContent.trim())`);
@@ -307,7 +342,7 @@ try {
       JSON.stringify(items),
     );
   } else {
-    check(false, "悬浮卡：找不到表名（测试笔记未生成）");
+    check(false, "悬浮卡：找不到表名或悬停未弹出（测试笔记未生成）", JSON.stringify({ coords, appeared }));
   }
 } catch (error) {
   console.error("冒烟失败:", error.message);

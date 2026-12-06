@@ -188,7 +188,7 @@ const FAVORITES_PIN_KEY = "quicknote.favorites.pin.v2";
 const WORKING_FILES_KEY = "quicknote.workingFiles.v1";
 /** 工作文件分类（按仓库分桶；0.39.44 用户需求「这个工作空间，右键新建一个
  *  分类。将文件添加到工作空间时可以选择添加到哪一个分类下。默认是根分类」）。
- *  结构：groups = 分类名（创建顺序），paths = 文件路径 → 分类名（缺省 = 根分类）。 */
+ *  结构：groups = 分类名（创建顺序），paths = 文件路径 → 分类名（缺省 = 根目录，不算分类）。 */
 const WORKING_GROUPS_KEY = "quicknote.workingFileGroups.v1";
 type WorkingGroupState = { groups: string[]; paths: Record<string, string> };
 /** 标签列表置顶的存储键（按仓库分桶；0.27 用户反馈：标签也要置顶+重命名）。 */
@@ -1260,7 +1260,7 @@ export default function App() {
     [vault],
   );
 
-  /** 把文件加入工作文件并归到指定分类（空串 = 根分类）。 */
+  /** 把文件加入工作文件并归到指定分类（空串 = 根目录，不归入任何分类）。 */
   const addWorkingFileToGroup = useCallback(
     (path: string, group: string) => {
       const known = group !== "" && workingGroups.includes(group);
@@ -1317,7 +1317,7 @@ export default function App() {
     [workingFileGroups, workingGroups, persistWorkingGroups],
   );
 
-  /** 删除分类：其中的文件回到根分类。 */
+  /** 删除分类：其中的文件回到根目录。 */
   const deleteWorkingGroup = useCallback(
     (name: string) => {
       const nextPaths: Record<string, string> = {};
@@ -1328,7 +1328,7 @@ export default function App() {
         workingGroups.filter((group) => group !== name),
         nextPaths,
       );
-      setStatus(`已删除分类「${name}」，其中的文件回到根分类`);
+      setStatus(`已删除分类「${name}」，其中的文件回到根目录`);
     },
     [workingFileGroups, workingGroups, persistWorkingGroups],
   );
@@ -1364,7 +1364,7 @@ export default function App() {
     (path: string) => {
       const inList = workingFiles.includes(path);
       if (inList) {
-        // 移出时清掉分类映射：下次加回按根分类处理，不跳回旧分类
+        // 移出时清掉分类映射：下次加回按根目录处理，不跳回旧分类
         const nextPaths = { ...workingFileGroups };
         delete nextPaths[path];
         persistWorkingFiles(workingFiles.filter((p) => p !== path));
@@ -9329,7 +9329,7 @@ export default function App() {
 
   /**
    * 工作文件菜单项（0.39.44 分类版）：不在列表 → 添加到工作文件（还没有分类
-   * 时直接进根分类，有分类时打开分类选择器）；已在列表 → 从工作文件移除 +
+   * 时直接进根目录，有分类时打开分类选择器）；已在列表 → 从工作文件移除 +
    * 移到分类…。文件右键菜单与两种标签头菜单共用，close 负责收起当前菜单。
    */
   const workingFileMenuItems = (path: string, x: number, y: number, close: () => void) => {
@@ -11160,7 +11160,7 @@ export default function App() {
         </>
       )}
 
-      {/* 0.39.44 工作文件分类：添加/移动文件时选择目标分类（默认根分类） */}
+      {/* 0.39.44 工作文件分类：添加/移动文件时选择目标分类（默认根目录） */}
       {workingGroupPicker && (
         <>
           <div
@@ -11184,7 +11184,7 @@ export default function App() {
                 setWorkingGroupPicker(null);
               }}
             >
-              {workingFileGroups[workingGroupPicker.path] ? "根分类" : "根分类（默认）"}
+              {workingFileGroups[workingGroupPicker.path] ? "移到根目录" : "根目录（默认）"}
             </button>
             {workingGroups.map((group) => (
               <button
