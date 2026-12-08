@@ -36,7 +36,8 @@ test-vault.detect.json
 latest.json
 .release-notes-*.md
 
-# 历次发版留在仓库根的 Android 安装包（发版产物，随 Release 走，不进 git）
+# 发版产物（Android 安装包统一归档到 release-artifacts/，随 Release 走，不进 git）
+release-artifacts/
 /*.apk
 
 # ZCode 工作区（会话目录，勿入库）

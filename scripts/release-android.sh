@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Android 版构建（发版用）：签名的 release APK（aarch64），命名后输出到项目根。
+# Android 版构建（发版用）：签名的 release APK（aarch64），命名后输出到 release-artifacts/。
 #
 # 用法：scripts/release-android.sh [版本号]
 #   版本号缺省从 package.json 读。产物：QuickNote_<ver>_android_arm64.apk
@@ -21,7 +21,8 @@ echo "==> 构建 Android release（v$VERSION，aarch64）"
 npx tauri android build --target aarch64
 
 SRC="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk"
-DEST="QuickNote_${VERSION}_android_arm64.apk"
+mkdir -p release-artifacts
+DEST="release-artifacts/QuickNote_${VERSION}_android_arm64.apk"
 cp "$SRC" "$DEST"
 echo "==> 产物：$(pwd)/$DEST ($(du -h "$DEST" | cut -f1))"
 
