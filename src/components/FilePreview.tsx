@@ -947,8 +947,6 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
     if (kind !== "docx" || !mobile) return;
     const host = docxHostRef.current;
     if (!host) return;
-    const wrapper = host.querySelector<HTMLElement>(".docx-wrapper");
-    if (!wrapper) return;
     let baseDist = 0;
     let baseZoom = 1;
     let target = 1;
@@ -961,6 +959,10 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
     };
     const onTouchMove = (event: TouchEvent) => {
       if (event.touches.length !== 2 || baseDist <= 0) return;
+      // wrapper 是 renderAsync 之后才挂上的：监听挂 host，取用时再查（effect
+      // 在 kind 变 docx 时就跑，提前 return 会导致手机捏合永远不生效）
+      const wrapper = host.querySelector<HTMLElement>(".docx-wrapper");
+      if (!wrapper) return;
       event.preventDefault();
       const [a, b] = [event.touches[0], event.touches[1]];
       const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
@@ -980,7 +982,8 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
       host.removeEventListener("touchmove", onTouchMove);
       host.removeEventListener("touchend", onTouchEnd);
       host.removeEventListener("touchcancel", onTouchEnd);
-      wrapper.style.zoom = "";
+      const wrapper = host.querySelector<HTMLElement>(".docx-wrapper");
+      if (wrapper) wrapper.style.zoom = "";
     };
   }, [kind, mobile, changeDocxZoom]);
 
