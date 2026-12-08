@@ -1,7 +1,9 @@
-// 12-07 反馈批冒烟（隔离实例，debug gui-test 版 + Vite）：
+// 12-07/12-08 反馈批冒烟（隔离实例，debug gui-test 版 + Vite）：
 // ①工作文件分类内文件缩进 42px（分类头 8px），支持拖拽改变分类 / 拖回根目录
-// ②右键「整理附件到附件目录…」：扫描出 3 个附件 → 确认横幅 → 移动 + 改写正文引用
-// ③右键菜单含「导出 Markdown 压缩包…」；Rust export_note_zip 直接调用产出可读 zip
+// ②右键「整理附件到附件目录…」：扫描出 3 个附件 → 确认横幅 → 移动 + 改写正文引用；
+//   附件目录预置同名文件，验证自动改名不覆盖 + 引用同步（12-07 补充第 3 条）
+//③右键菜单含「导出 Markdown 压缩包…」；Rust export_note_zip 直接调用产出可读 zip
+//④DOCX 预览：默认 fit ≤100%、左右不截断、浮条放大/适应（12-08 15:02/15:08）
 // 前置：npm run dev；npm run tauri build -- --debug --no-bundle --config '{"identifier":"com.quicknote.gui-test"}'
 import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { spawn, execFileSync } from "node:child_process";
