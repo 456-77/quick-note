@@ -104,7 +104,10 @@ function tipOptions(lang: TipLang, defaultProject?: string): DdlTipOptions | und
  */
 function defaultProjectFor(view: EditorView, entries: DdlEntry[]): string | undefined {
   if (entries.length <= 1) return undefined;
-  const tags = noteTags(view.state.doc.toString()).map((t) => t.toLowerCase());
+  const tags = noteTags(
+    view.state.doc.toString(),
+    getSettings().tagScanHeadLines,
+  ).map((t) => t.toLowerCase());
   if (tags.length === 0) return undefined;
   for (const entry of entries) {
     const tag = entry.tags.find((t) => tags.includes(t.toLowerCase()));

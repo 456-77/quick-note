@@ -77,7 +77,38 @@ writeFileSync(
 writeFileSync(join(noteDir, "图片和附件", "image 18.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
 writeFileSync(join(noteDir, "图片和附件", "a (1).png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 4, 5, 6]));
 writeFileSync(join(vault, "Pasted local.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 7, 8, 9]));
+// 12-07 补充需求「考虑文档中附件名称和仓库中已有附件名称冲突」：附件目录预置同名文件
+const existingAttachment = Buffer.from("EXISTING-ATTACHMENT");
+writeFileSync(join(vault, "attachments", "image 18.png"), existingAttachment);
 writeFileSync(join(vault, "根文件.md"), "# 根文件\n\n内容。\n", "utf8");
+
+// 最小 docx（docx-preview 只需 content types / rels / document.xml）：
+// 用于验证「docx 支持缩放 + 窄面板不截断」
+const docxPath = join(vault, "测试文档.docx");
+execFileSync("python", [
+  "-I",
+  "-c",
+  [
+    "import sys, zipfile",
+    "z = zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED)",
+    "z.writestr('[Content_Types].xml', '''<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+    "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">",
+    "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>",
+    "<Default Extension=\"xml\" ContentType=\"application/xml\"/>",
+    "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>",
+    "</Types>''')",
+    "z.writestr('_rels/.rels', '''<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+    "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>",
+    "</Relationships>''')",
+    "z.writestr('word/document.xml', '''<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+    "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>",
+    "<w:p><w:r><w:t>Hello DOCX 测试</w:t></w:r></w:p>",
+    "</w:body></w:document>''')",
+    "z.close()",
+  ].join("\n"),
+  docxPath,
+]);
 const zipDest = join(work, "导出产物.zip");
 
 const udf = join(work, "udf");
@@ -247,20 +278,26 @@ try {
   await sleep(2500);
 
   const movedFiles = {
-    a: existsSync(join(vault, "attachments", "image 18.png")),
+    a: existsSync(join(vault, "attachments", "image 18 1.png")),
     b: existsSync(join(vault, "attachments", "a (1).png")),
     wiki: existsSync(join(vault, "attachments", "Pasted local.png")),
+    existingKept: readFileSync(join(vault, "attachments", "image 18.png")).equals(existingAttachment),
     oldGone:
       !existsSync(join(noteDir, "图片和附件", "image 18.png")) &&
       !existsSync(join(noteDir, "图片和附件", "a (1).png")) &&
       !existsSync(join(vault, "Pasted local.png")),
   };
-  check(movedFiles.a && movedFiles.b && movedFiles.wiki, "3 个附件都移动到 attachments/", JSON.stringify(movedFiles));
+  check(
+    movedFiles.a && movedFiles.b && movedFiles.wiki,
+    "3 个附件都移动到 attachments/（同名自动改名）",
+    JSON.stringify(movedFiles),
+  );
+  check(movedFiles.existingKept, "附件目录已有同名文件未被覆盖（12-07 第 3 条）");
   check(movedFiles.oldGone, "原位置的附件已移走（不是拷贝）");
   const updated = readFileSync(join(noteDir, "示例笔记.md"), "utf8");
   check(
-    updated.includes("![a](../attachments/image%2018.png)"),
-    "Markdown 引用改成 ../attachments/ 相对路径",
+    updated.includes("![a](../attachments/image%2018%201.png)"),
+    "重名冲突后引用同步指向改名文件",
     updated.split("\n")[2],
   );
   check(
@@ -270,7 +307,65 @@ try {
   );
   check(updated.includes("![[Pasted local.png]]"), "wiki 引用按文件名保持可用");
 
-  // ============ ③ 导出压缩包（直接调 Rust 命令，绕过原生保存对话框） ============
+  // ============ ③ DOCX 缩放 + 适应宽度（12-08 15:02/15:08） ============
+  const docxProbe = await evaluate(ws, `(async () => {
+    const row = [...document.querySelectorAll(".tree-item.tree-file")].find(
+      (n) => n.querySelector(".tree-label")?.textContent === "测试文档.docx",
+    );
+    if (!row) return { error: "no-row" };
+    row.click();
+    await new Promise((r) => setTimeout(r, 2600));
+    const host = document.querySelector(".file-preview-docx");
+    const wrapper = host?.querySelector(".docx-wrapper");
+    if (!host || !wrapper) {
+      return { error: "no-preview", text: document.querySelector(".file-preview-body")?.textContent?.slice(0, 80) };
+    }
+    const hb = host.getBoundingClientRect();
+    const wb = wrapper.getBoundingClientRect();
+    return {
+      zoom: wrapper.style.zoom,
+      fitsLeft: wb.left >= hb.left - 1,
+      fitsRight: wb.right <= hb.right + 1,
+      tools: !!document.querySelector(".pdf-float-tools"),
+      hostWidth: Math.round(hb.width),
+      pageWidth: Math.round((wrapper.querySelector("section.docx")?.getBoundingClientRect().width) ?? 0),
+    };
+  })()`);
+  check(
+    !docxProbe.error && Number.parseFloat(docxProbe.zoom) <= 1.001,
+    "DOCX 预览默认按 fit 落地缩放（≤100%）",
+    JSON.stringify(docxProbe),
+  );
+  check(docxProbe.fitsLeft === true && docxProbe.fitsRight === true, "DOCX 页面左右不再被截断", JSON.stringify(docxProbe));
+  check(docxProbe.tools === true, "DOCX 预览出现缩放浮条（放大/缩小/适应）");
+  const docxZoomed = await evaluate(ws, `(async () => {
+    const btn = [...document.querySelectorAll(".pdf-float-tools button")].find(
+      (b) => b.getAttribute("aria-label") === "放大",
+    );
+    if (!btn) return "no-button";
+    btn.click();
+    await new Promise((r) => setTimeout(r, 350));
+    return document.querySelector(".docx-wrapper")?.style.zoom ?? "none";
+  })()`);
+  check(
+    typeof docxZoomed === "string" && Number.parseFloat(docxZoomed) > Number.parseFloat(docxProbe.zoom) - 0.001,
+    "DOCX 点「放大」倍率上升",
+    String(docxZoomed),
+  );
+  const docxFitAgain = await evaluate(ws, `(async () => {
+    const btn = [...document.querySelectorAll(".pdf-float-tools button")].find((b) => b.textContent.trim() === "适应");
+    if (!btn) return "no-button";
+    btn.click();
+    await new Promise((r) => setTimeout(r, 350));
+    return document.querySelector(".docx-wrapper")?.style.zoom ?? "none";
+  })()`);
+  check(
+    Math.abs(Number.parseFloat(docxFitAgain) - Number.parseFloat(docxProbe.zoom)) < 0.001,
+    "DOCX 点「适应」回到初始 fit 倍率",
+    String(docxFitAgain),
+  );
+
+  // ============ ④ 导出压缩包（直接调 Rust 命令，绕过原生保存对话框） ============
   const zipBytes = await evaluate(ws, `(async () => {
     const res = await window.__TAURI_INTERNALS__.invoke("export_note_zip", {
       vault: ${JSON.stringify(vault)},

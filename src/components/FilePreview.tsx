@@ -388,6 +388,12 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
     // 缩放记忆写入（0.38.7）：fit 记 undefined
     zoomMemoOf(`${vault}/${path}`).zoom = pdfZoom === "fit" ? undefined : pdfZoom;
   }, [pdfZoom, vault, path]);
+  /** DOCX 缩放（0.39.51，12-08 用户需求「docx 类似于 pdf 支持放大缩小」）：
+      fit = 适应宽度（自动），数字 = 手动倍率。 */
+  const [docxZoom, setDocxZoom] = useState<"fit" | number>(() => zoomMemoOf(`${vault}/${path}`).zoom ?? "fit");
+  const docxZoomRef = useRef<"fit" | number>("fit");
+  const [docxScaleNow, setDocxScaleNow] = useState(1);
+  const docxScaleRef = useRef(1);
   const pptxRef = useRef<import("pptx-preview").PPTXPreviewer | null>(null);
   const pptxHostRef = useRef<HTMLDivElement | null>(null);
   const scaleRef = useRef(1);
@@ -525,6 +531,76 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
     },
     [applyHtmlLayout, zoomKey],
   );
+
+  /**
+   * DOCX 排版（0.39.51，12-08 用户需求「docx 类似于 pdf 支持放大缩小」）：
+   * 量页面自然宽度 → 写 wrapper 的 CSS zoom。fit = 面板比页面窄时等比缩到
+   * 铺满（不小于 0.4 防不可读），否则 100%。
+   *
+   * 12-08 另一条「显示区域过小时两边会被截断」：docx-preview 的 wrapper 默认
+   * `align-items:center`，页面比容器宽时两侧同时溢出、左边滚不到；CSS 已改成
+   * 左上对齐，再用 fit 缩放避免溢出；手动放大时 body 正常横向滚动。
+   */
+  const applyDocxLayout = useCallback(() => {
+    const host = docxHostRef.current;
+    if (!host) return;
+    const wrapper = host.querySelector<HTMLElement>(".docx-wrapper");
+    const page = host.querySelector<HTMLElement>("section.docx");
+    if (!wrapper) return;
+    // 量自然宽度前先归 1（页面宽度是固定物理尺寸，不随内容/倍率变）
+    wrapper.style.zoom = "1";
+    const style = getComputedStyle(host);
+    const padding =
+      (Number.parseFloat(style.paddingLeft) || 0) +
+      (Number.parseFloat(style.paddingRight) || 0);
+    const available = Math.max(1, host.clientWidth - padding - 2);
+    const natural = Math.max(1, page?.offsetWidth || wrapper.scrollWidth || host.scrollWidth);
+    const fit = Math.min(1, Math.max(PDF_ZOOM_MIN, available / natural));
+    const scale = Math.min(
+      PDF_ZOOM_MAX,
+      Math.max(PDF_ZOOM_MIN, docxZoomRef.current === "fit" ? fit : docxZoomRef.current),
+    );
+    wrapper.style.zoom = String(scale);
+    docxScaleRef.current = scale;
+    setDocxScaleNow(scale);
+  }, []);
+
+  /** 桌面 DOCX 缩放（按钮 / Ctrl+滚轮）：数字 = 手动倍率，fit = 适应宽度。 */
+  const changeDocxZoom = useCallback(
+    (next: "fit" | number) => {
+      const clamped =
+        next === "fit"
+          ? "fit"
+          : Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, Math.round(next * 20) / 20));
+      if (clamped !== "fit" && clamped === docxZoomRef.current) return;
+      const prev = docxScaleRef.current;
+      docxZoomRef.current = clamped;
+      zoomMemoOf(zoomKey).zoom = clamped === "fit" ? undefined : clamped;
+      setDocxZoom(clamped);
+      applyDocxLayout();
+      const body = bodyRef.current;
+      const nextScale = docxScaleRef.current;
+      if (body && prev > 0 && Math.abs(nextScale - prev) > 0.001) {
+        const ratio = nextScale / prev;
+        body.scrollTop *= ratio;
+        body.scrollLeft *= ratio;
+      }
+    },
+    [applyDocxLayout, zoomKey],
+  );
+
+  // 0.39.51：面板宽度变化时 DOCX 的 fit 模式重算（手动倍率保持稳定）。
+  // 放在 applyDocxLayout 声明之后——deps 在渲染期求值，提前引用会 TDZ。
+  useEffect(() => {
+    if (kind !== "docx") return;
+    const body = bodyRef.current;
+    if (!body || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (docxZoomRef.current === "fit") applyDocxLayout();
+    });
+    ro.observe(body);
+    return () => ro.disconnect();
+  }, [kind, applyDocxLayout]);
 
   /** 量内容自然尺寸（sandbox 带 allow-same-origin 才可读；脚本仍被禁）。
       0.39.17 起桌面也走这套（body 独享滚动 + JS 布局），不再只限移动端。
@@ -784,12 +860,13 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
     pdfZoomApplyRef.current?.(clamped === "fit" ? undefined : clamped);
   }, []);
 
-  // Ctrl + 滚轮缩放 PDF / HTML（0.28 用户反馈；0.39.17 HTML 同款）。只拦
-  // Ctrl+wheel：普通滚轮留给纵向翻页；listener 必须非 passive，否则
-  // preventDefault 无效、页面会缩放。绑在组件根（冒泡覆盖画布/文本层一切
-  // 子元素），不绑 pdfHost——嵌入化后 host 的命中层会随布局形态漂（0.35.3）。
+  // Ctrl + 滚轮缩放 PDF / HTML / DOCX（0.28 用户反馈；0.39.17 HTML；
+  // 0.39.51 docx 与 pdf 同款）。只拦 Ctrl+wheel：普通滚轮留给纵向翻页；
+  // listener 必须非 passive，否则 preventDefault 无效、页面会缩放。绑在组件根
+  //（冒泡覆盖画布/文本层一切子元素），不绑 pdfHost——嵌入化后 host 的命中层
+  // 会随布局形态漂（0.35.3）。
   useEffect(() => {
-    if (kind !== "pdf" && kind !== "html") return;
+    if (kind !== "pdf" && kind !== "html" && kind !== "docx") return;
     const host = rootRef.current;
     if (!host) return;
     const onWheel = (event: WheelEvent) => {
@@ -799,13 +876,16 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
       if (kind === "pdf") {
         const current = pdfZoomRef.current === "fit" ? scaleRef.current : pdfZoomRef.current;
         changePdfZoom(current + step);
+      } else if (kind === "docx") {
+        const current = docxZoomRef.current === "fit" ? docxScaleRef.current : docxZoomRef.current;
+        changeDocxZoom(current + step);
       } else {
         changeHtmlZoom(htmlZoomRef.current + step);
       }
     };
     host.addEventListener("wheel", onWheel, { passive: false });
     return () => host.removeEventListener("wheel", onWheel);
-  }, [kind, changePdfZoom, changeHtmlZoom]);
+  }, [kind, changePdfZoom, changeHtmlZoom, changeDocxZoom]);
 
   // PDF 双指捏合缩放（0.38 用户反馈「预览 pdf 无手动滑动进行放大或者缩小」）：
   // 以两指张合比例累计目标倍率，手势结束时一次性 changePdfZoom——捏合过程中
@@ -859,38 +939,36 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
     };
   }, [kind, changePdfZoom]);
 
-  // Word 预览双指捏合缩放（0.38.4 用户反馈「word 文件无法缩放」）：口径同 PDF
-  // 捏合——过程中累计目标倍率、松手一次性落地。docx 是纯 HTML（无 canvas 重建
-  // 成本），直接写宿主 CSS zoom：内容按 zoom 真重排文字锐利（transform:scale
-  // 是位图拉伸）；缩放后的平移由 body 原生滚动承担（含横向溢出）。
-  const docxZoomRef = useRef(1);
+  // Word 预览双指捏合缩放（0.38.4 用户反馈「word 文件无法缩放」；0.39.51 与
+  // 桌面缩放统一：过程中只改 wrapper 的 CSS zoom 做预览，松手一次性落到
+  // docxZoomRef / 缩放记忆；内容按 zoom 真重排文字锐利（transform:scale 是
+  // 位图拉伸），缩放后的平移由 body 原生滚动承担）。
   useEffect(() => {
     if (kind !== "docx" || !mobile) return;
     const host = docxHostRef.current;
     if (!host) return;
-    // 0.38.7 缩放记忆：恢复上次缩放
-    docxZoomRef.current = zoomMemoOf(zoomKey).zoom ?? 1;
-    host.style.zoom = String(docxZoomRef.current);
+    const wrapper = host.querySelector<HTMLElement>(".docx-wrapper");
+    if (!wrapper) return;
     let baseDist = 0;
     let baseZoom = 1;
+    let target = 1;
     const onTouchStart = (event: TouchEvent) => {
       if (event.touches.length !== 2) return;
       const [a, b] = [event.touches[0], event.touches[1]];
       baseDist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-      baseZoom = docxZoomRef.current;
+      baseZoom = docxZoomRef.current === "fit" ? docxScaleRef.current : docxZoomRef.current;
+      target = baseZoom;
     };
     const onTouchMove = (event: TouchEvent) => {
       if (event.touches.length !== 2 || baseDist <= 0) return;
       event.preventDefault();
       const [a, b] = [event.touches[0], event.touches[1]];
       const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-      docxZoomRef.current = Math.min(4, Math.max(0.5, (baseZoom * dist) / baseDist));
+      target = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, Math.round(((baseZoom * dist) / baseDist) * 20) / 20));
+      wrapper.style.zoom = String(target);
     };
     const onTouchEnd = () => {
-      if (baseDist > 0) {
-        host.style.zoom = String(docxZoomRef.current);
-        zoomMemoOf(zoomKey).zoom = docxZoomRef.current;
-      }
+      if (baseDist > 0 && Math.abs(target - baseZoom) > 0.001) changeDocxZoom(target);
       baseDist = 0;
     };
     host.addEventListener("touchstart", onTouchStart, { passive: true });
@@ -902,9 +980,9 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
       host.removeEventListener("touchmove", onTouchMove);
       host.removeEventListener("touchend", onTouchEnd);
       host.removeEventListener("touchcancel", onTouchEnd);
-      host.style.zoom = "";
+      wrapper.style.zoom = "";
     };
-  }, [kind, mobile]);
+  }, [kind, mobile, changeDocxZoom]);
 
   // 视窗尺寸变化：PDF 换缩放重渲可见页、pptx 按新宽度重建（统一防抖 250ms）
   useEffect(() => {
@@ -955,7 +1033,12 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
     setHtmlZoomNow(htmlZoomRef.current);
     htmlContentSizeRef.current = null;
     htmlPinchRef.current = 0;
-    docxZoomRef.current = 1;
+    // 0.39.51：docx 缩放记忆（fit 记 undefined，切回按文件恢复）
+    const savedDocxZoom = zoomMemoOf(zoomKey).zoom;
+    docxZoomRef.current = savedDocxZoom === undefined ? "fit" : savedDocxZoom;
+    docxScaleRef.current = savedDocxZoom ?? 1;
+    setDocxZoom(savedDocxZoom === undefined ? "fit" : savedDocxZoom);
+    setDocxScaleNow(savedDocxZoom ?? 1);
     renderedRef.current.clear();
     pdfRelayoutRef.current = () => {};
     pptxRelayoutRef.current = () => {};
@@ -1386,6 +1469,12 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
             inWrapper: true,
             ignoreLastRenderedPageBreak: true,
           });
+          if (cancelled) return;
+          applyDocxLayout();
+          // 字体/图片晚于渲染到位可能改变页面高度（宽度是固定纸宽）；补一次复测
+          window.setTimeout(() => {
+            if (!cancelled) applyDocxLayout();
+          }, 300);
           setLoading(false);
           return;
         }
@@ -1473,7 +1562,7 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
     };
     // reloadSignal（0.39.12）：外部修改时 App 递增，让本 effect 重跑重读磁盘——
     // 解析缓存键带内容哈希，内容没变时命中缓存、无感
-  }, [vault, path, kind, reloadSignal]);
+  }, [vault, path, kind, reloadSignal, applyDocxLayout]);
 
   // 预览整体关闭（卸载）才 terminate pdf worker；文件间切换仍复用同一实例。
   // 刻意放在主 effect 之后：卸载时 React 按定义顺序跑清理，先销毁加载任务、
@@ -1492,6 +1581,8 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
   const pdfScaleNow = pdfZoom === "fit" ? scaleRef.current : pdfZoom;
   const canZoomOut = pdfScaleNow > PDF_ZOOM_MIN + 0.001;
   const canZoomIn = pdfScaleNow < PDF_ZOOM_MAX - 0.001;
+  const docxCanZoomOut = docxScaleNow > PDF_ZOOM_MIN + 0.001;
+  const docxCanZoomIn = docxScaleNow < PDF_ZOOM_MAX - 0.001;
 
   // 0.36.1 用户反馈「预览标题条与标签栏重复，白白浪费空间」：桌面嵌入态下
   // 标签栏已显示同名 ◇ 标签（含关闭钮），标题条纯冗余——隐藏。
@@ -1546,6 +1637,41 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
               className={`icon-btn file-preview-zoom-fit${pdfZoom === "fit" ? " is-on" : ""}`}
               title="适应宽度"
               onClick={() => changePdfZoom("fit")}
+            >
+              <span className="file-preview-zoom-fit">适应</span>
+            </button>
+          </span>
+        )}
+        {kind === "docx" && !error && (
+          <span className="file-preview-zoom" role="group" aria-label="缩放">
+            <button
+              type="button"
+              className="icon-btn file-preview-zoom-out"
+              aria-label="缩小"
+              title={docxCanZoomOut ? "缩小（Ctrl+滚轮）" : "已是最小"}
+              disabled={!docxCanZoomOut}
+              onClick={() => changeDocxZoom(docxScaleNow - 0.2)}
+            >
+              <IconMinus size={13} />
+            </button>
+            <span className="file-preview-zoom-value" title="当前缩放（Ctrl+滚轮可调）">
+              {Math.round(docxScaleNow * 100)}%
+            </span>
+            <button
+              type="button"
+              className="icon-btn file-preview-zoom-in"
+              aria-label="放大"
+              title={docxCanZoomIn ? "放大（Ctrl+滚轮）" : "已是最大"}
+              disabled={!docxCanZoomIn}
+              onClick={() => changeDocxZoom(docxScaleNow + 0.2)}
+            >
+              <IconPlus size={13} />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn file-preview-zoom-fit${docxZoom === "fit" ? " is-on" : ""}`}
+              title="适应宽度"
+              onClick={() => changeDocxZoom("fit")}
             >
               <span className="file-preview-zoom-fit">适应</span>
             </button>
@@ -1805,7 +1931,7 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
           0.39.17 二轮反馈「html 也要类似缩放」——HTML 与 PDF 共用同一浮条。
           显示规则：光标悬停菜单自身即显，离开即隐；键盘聚焦到按钮也显。
           移动端不渲染——缩放走捏合。 */}
-      {(kind === "pdf" || kind === "html") && !error && embedded && !mobile && (
+      {(kind === "pdf" || kind === "html" || kind === "docx") && !error && embedded && !mobile && (
         <div className="pdf-float-tools" role="group" aria-label="预览缩放">
           {kind === "pdf" ? (
             <>
@@ -1837,6 +1963,40 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
                 className={`pdf-float-fit${pdfZoom === "fit" ? " is-on" : ""}`}
                 title="适应宽度"
                 onClick={() => changePdfZoom("fit")}
+              >
+                适应
+              </button>
+            </>
+          ) : kind === "docx" ? (
+            <>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="缩小"
+                title={docxCanZoomOut ? "缩小（Ctrl+滚轮）" : "已是最小"}
+                disabled={!docxCanZoomOut}
+                onClick={() => changeDocxZoom(docxScaleNow - 0.2)}
+              >
+                <IconMinus size={14} />
+              </button>
+              <span className="pdf-float-zoom-value" title="当前缩放（Ctrl+滚轮可调）">
+                {Math.round(docxScaleNow * 100)}%
+              </span>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="放大"
+                title={docxCanZoomIn ? "放大（Ctrl+滚轮）" : "已是最大"}
+                disabled={!docxCanZoomIn}
+                onClick={() => changeDocxZoom(docxScaleNow + 0.2)}
+              >
+                <IconPlus size={14} />
+              </button>
+              <button
+                type="button"
+                className={`pdf-float-fit${docxZoom === "fit" ? " is-on" : ""}`}
+                title="适应宽度"
+                onClick={() => changeDocxZoom("fit")}
               >
                 适应
               </button>

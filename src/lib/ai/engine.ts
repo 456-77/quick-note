@@ -271,8 +271,14 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
         aborted.name = "AbortError";
         throw aborted;
       }
-      (error as Error & { emitted?: boolean }).emitted = emitted;
-      throw error;
+      // 0.39.51（12-08 用户截图）：fetch 插件/xsAI 可能以**字符串** reject
+      // （"error sending request for url (...)"）——直接给字符串挂 `.emitted`
+      // 会抛 TypeError: Cannot create property 'emitted' on string，把真正的
+      // 网络错误盖成 JS 异常。先归一成 Error 再打标记。
+      const normalized =
+        error instanceof Error ? error : new Error(String(error ?? "AI 请求失败"));
+      (normalized as Error & { emitted?: boolean }).emitted = emitted;
+      throw normalized;
     } finally {
       reader.releaseLock();
     }

@@ -1679,6 +1679,25 @@ export default function SettingsDialog({
               onChange={(event) => saveWithFlash({ autoTagName: event.target.value })}
             />
           </Row>
+          <Row
+            label="标签扫描行数"
+            desc="标签面板只扫文件顶部这些行；0 = 全文（默认 10）。"
+            tip="全文扫描会把密码里的 @#67、表格编号等误当成标签；标签按约定写在第 3 行，10 行足够覆盖标题/天气/frontmatter。"
+            keywords="标签 扫描 行数 frontmatter 误报"
+          >
+            <input
+              type="number"
+              min={0}
+              max={500}
+              step={1}
+              value={settings.tagScanHeadLines}
+              onChange={(event) =>
+                saveWithFlash({
+                  tagScanHeadLines: Math.min(500, Math.max(0, Math.trunc(Number(event.target.value) || 0))),
+                })
+              }
+            />
+          </Row>
 
           <Group>快速笔记（收件箱）</Group>
           <Row

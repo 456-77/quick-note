@@ -185,16 +185,40 @@ console.log("\n导出打包\n");
   check(names.get("y/a.png") === "a 2.png", "重名附件加序号");
   check(names.get("z/b.png") === "b.png", "不同名不受影响");
   check(new Set([...names.values()].map((name) => name.toLowerCase())).size === 3, "包内文件名唯一");
-  const src = "![x](图片和附件/a%20(1).png)\n![[Pasted image 1.png|200]]";
+  const src = [
+    "![x](图片和附件/a%20(1).png)",
+    "![[Pasted image 1.png|200]]",
+    "![[说明.pdf]]",
+    "[[资料.xlsx|附件表]]",
+  ].join("\n");
   const parsed = scanNoteRefs(src);
-  const refsWithSource = parsed.map((ref, index) => ({
-    ...ref,
-    source: index === 0 ? `${noteDir}/图片和附件/a (1).png` : "attachments/Pasted image 1.png",
-  }));
+  const sources = [
+    `${noteDir}/图片和附件/a (1).png`,
+    "attachments/Pasted image 1.png",
+    `${noteDir}/说明.pdf`,
+    `${noteDir}/资料.xlsx`,
+  ];
+  const refsWithSource = parsed.map((ref, index) => ({ ...ref, source: sources[index] }));
   const map = bundleAttachmentNames(refsWithSource.map((ref) => ref.source));
   const out = applyRefEdits(src, buildBundleRefEdits(refsWithSource, map));
   check(out.startsWith("![x](<attachments/a%20(1).png>)"), "导出副本指向包内 attachments/", out);
-  check(out.includes("![[attachments/Pasted image 1.png|200]]"), "wiki 引用指向包内路径且保留别名");
+  check(
+    out.includes("![200](attachments/Pasted%20image%201.png)"),
+    "wiki 图片转标准 Markdown（el 别名作 alt）",
+    out.split("\n")[1],
+  );
+  check(
+    out.includes("[说明.pdf](attachments/%E8%AF%B4%E6%98%8E.pdf)") ||
+      out.includes("[说明.pdf](attachments/说明.pdf)"),
+    "wiki 非图片嵌入转标准链接",
+    out.split("\n")[2],
+  );
+  check(
+    out.includes("[附件表](attachments/%E8%B5%84%E6%96%99.xlsx)") ||
+      out.includes("[附件表](attachments/资料.xlsx)"),
+    "wiki 链接保留别名作为链接文字",
+    out.split("\n")[3],
+  );
 }
 
 console.log(failures === 0 ? "\n全部通过" : `\n${failures} 项失败`);

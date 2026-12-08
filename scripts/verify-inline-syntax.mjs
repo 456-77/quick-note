@@ -115,12 +115,22 @@ check(
   "带子路径的标签",
 );
 check(JSON.stringify(scan(findTags, "#a1 字母数字")) === JSON.stringify(["#a1"]), "字母数字标签");
-// 中文标点后也算标签：Obsidian 的规则是"前面不是字母数字"，不是"前面必须是空白"
+// 0.39.51（12-08 用户反馈「# 符号前面紧跟内容的话就不应该识别成标签」）：
+// 规则从「前面不是字母数字」收紧为「前面必须是行首/空白」，与 Obsidian 一致
 check(
-  JSON.stringify(scan(findTags, "正文、#标签、还有")) === JSON.stringify(["#标签"]),
-  "中文顿号后的标签也算（放宽过的那条规则）",
+  JSON.stringify(scan(findTags, "正文、#标签、还有")) === "[]",
+  "中文顿号后紧贴的 # 不算标签（0.39.51 收紧）",
 );
-check(JSON.stringify(scan(findTags, "(#括号里的)")) === JSON.stringify(["#括号里的"]), "括号里的标签");
+check(JSON.stringify(scan(findTags, "(#括号里的)")) === "[]", "括号里紧贴的 # 不算标签（0.39.51 收紧）");
+check(
+  JSON.stringify(scan(findTags, "密码：Baoxiao@#67|")) === "[]",
+  "密码里的 @#67 不算标签（12-08 截图锚点）",
+);
+check(
+  JSON.stringify(scan(findTags, "正文、 #标签、还有")) === JSON.stringify(["#标签"]),
+  "顿号后有空格仍算标签",
+);
+check(JSON.stringify(scan(findTags, "#行首标签")) === JSON.stringify(["#行首标签"]), "行首标签");
 check(JSON.stringify(scan(findTags, "# 我是标题")) === "[]", "ATX 标题（# 后跟空格）不算标签");
 check(JSON.stringify(scan(findTags, "### 三级标题")) === "[]", "多级 ATX 标题不算标签");
 // 0.39.28 用户实锤「标签行 #127736 # 面板显示还没有标签」：首字符锁死字母/下划线
@@ -164,6 +174,21 @@ check(
 check(
   JSON.stringify(noteTags("``反引号 #不算`` 但 #算")) === JSON.stringify(["算"]),
   "多反引号行内代码整段跳过",
+);
+// 0.39.51（12-08 用户需求「只扫描文件顶部几行中定义的标签」）：headLines 限行
+const headDoc = ["# 标题", "", "正文 #顶部标签", "", "后续 #正文标签", "", "#行首标签"].join("\n");
+check(
+  JSON.stringify(noteTags(headDoc, 3)) === JSON.stringify(["顶部标签"]),
+  "只扫顶部 3 行：正文后半段的标签不进索引",
+  JSON.stringify(noteTags(headDoc, 3)),
+);
+check(
+  JSON.stringify(noteTags(headDoc, 0)) === JSON.stringify(["顶部标签", "正文标签", "行首标签"]),
+  "0 = 全文扫描（旧行为）",
+);
+check(
+  JSON.stringify(noteTags(headDoc, 99)) === JSON.stringify(["顶部标签", "正文标签", "行首标签"]),
+  "行数超过文件行数时等同全文",
 );
 // HTML 属性里的 #c00：排除区间由**调用方**传入（装饰层会把已被 HTML 接管的区间传进来）
 const htmlText = '属性 <font color="#c00">红字</font>';

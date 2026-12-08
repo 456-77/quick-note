@@ -17,6 +17,7 @@
 
 import { isMarkdownPath } from "./fileTypes.ts";
 import {
+  IMAGE_EXT,
   localAbsolutePath,
   REMOTE_SCHEME,
   resolveResourceRelative,
@@ -30,10 +31,15 @@ export interface RawNoteRef {
   /** 引用目标在正文中的区间（md 含 `<>` 包裹；wiki 只含路径部分，不含 #标题/|别名）。 */
   start: number;
   end: number;
+  /** 整个引用语法的区间（wiki 含 `![[…]]` 与别名；导出转标准 Markdown 时整体替换）。 */
+  fullStart: number;
+  fullEnd: number;
   /** 目标原文（md 去掉 `<>`；wiki 去掉 `#`/`|` 后缀）。 */
   target: string;
   /** md 目标是否被 `<>` 包裹。 */
   wrapped: boolean;
+  /** wiki 的 `|别名`（导出时作为链接文字/图片 alt）。 */
+  alias?: string;
 }
 
 /** 已解析出仓库相对路径的附件引用。 */
@@ -116,12 +122,17 @@ export function scanNoteRefs(content: string): RawNoteRef[] {
       const innerStart = offset + wiki.index + (wiki[1] ? 3 : 2);
       // 前导空格不算目标（区间只包住路径本身）
       const lead = rawPart.length - rawPart.trimStart().length;
+      const fullStart = offset + wiki.index;
+      const pipe = inner.indexOf("|");
       refs.push({
         kind: wiki[1] ? "wiki-embed" : "wiki-link",
         start: innerStart + lead,
         end: innerStart + lead + pathPart.length,
+        fullStart,
+        fullEnd: fullStart + wiki[0].length,
         target: pathPart,
         wrapped: false,
+        alias: pipe >= 0 ? inner.slice(pipe + 1).trim() : undefined,
       });
     }
 
@@ -143,6 +154,8 @@ export function scanNoteRefs(content: string): RawNoteRef[] {
           kind: md[1] ? "md-image" : "md-link",
           start: offset + cursor,
           end: offset + close + 1,
+          fullStart: offset + cursor,
+          fullEnd: offset + close + 1,
           target,
           wrapped: true,
         });
@@ -162,6 +175,8 @@ export function scanNoteRefs(content: string): RawNoteRef[] {
         kind: md[1] ? "md-image" : "md-link",
         start: offset + cursor + lead,
         end: offset + cursor + lead + target.length,
+        fullStart: offset + cursor + lead,
+        fullEnd: offset + cursor + lead + target.length,
         target,
         wrapped: false,
       });
@@ -311,7 +326,11 @@ export function bundleAttachmentNames(sources: string[]): Map<string, string> {
   return out;
 }
 
-/** 导出包内引用改写：md 与 wiki 都指向 `attachments/` 下（笔记在包根）。 */
+/** 导出包内引用改写：md 与 wiki 都指向 `attachments/` 下（笔记在包根）。
+ *
+ * 0.39.51（12-08 用户反馈「图片链接是 obsidian 格式，很多软件不支持，转成通用的」）：
+ * wiki 引用整体换成标准 Markdown —— 图片 `![alt](path)`，其它附件 `[名称](path)`。
+ */
 export function buildBundleRefEdits(
   refs: NoteAttachmentRef[],
   names: Map<string, string>,
@@ -320,11 +339,17 @@ export function buildBundleRefEdits(
   for (const ref of refs) {
     const name = names.get(ref.source);
     if (!name) continue;
-    const text =
-      ref.kind === "wiki-embed" || ref.kind === "wiki-link"
-        ? `attachments/${name}`
-        : formatMarkdownDest(`attachments/${name}`);
-    edits.push({ start: ref.start, end: ref.end, text });
+    const target = formatMarkdownDest(`attachments/${name}`);
+    if (ref.kind === "wiki-embed" || ref.kind === "wiki-link") {
+      const text =
+        ref.kind === "wiki-embed" && IMAGE_EXT.test(name)
+          ? `![${ref.alias ?? ""}](${target})`
+          : `[${ref.alias || baseNameOf(name)}](${target})`;
+      // wiki 用整段语法区间：别名/尖括号一起换掉，不残留 `|别名]]`
+      edits.push({ start: ref.fullStart, end: ref.fullEnd, text });
+    } else {
+      edits.push({ start: ref.start, end: ref.end, text: target });
+    }
   }
   return edits;
 }

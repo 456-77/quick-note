@@ -1789,6 +1789,16 @@ div.tree-item:focus-visible {
   overflow-x: auto;
 }
 
+/* 0.39.51（12-08 用户反馈「预览 docx 时显示区域过小两边会被截断」）：
+   docx-preview 自带 wrapper 是灰底 + align-items:center——页面比容器宽时
+   两侧同时溢出，左边滚不到。改成透明底、左上对齐；缩放交给 applyDocxLayout
+   的 fit/手动倍率，手动放大时由外层的 overflow-x 正常滚动。 */
+.file-preview-docx .docx-wrapper {
+  background: transparent;
+  padding: 0;
+  align-items: flex-start;
+}
+
 /* 窄视窗时收拢留白，尽量少出现横向滚动 */
 @media (max-width: 720px) {
   .file-preview-docx {

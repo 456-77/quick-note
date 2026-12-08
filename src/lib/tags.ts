@@ -80,11 +80,30 @@ export function codeExcludedRanges(text: string): Array<[number, number]> {
   return ranges;
 }
 
-/** 正文里的标签（跳过代码块与行内代码），按出现顺序去重。 */
-export function noteTags(text: string): string[] {
+/**
+ * 正文里的标签（跳过代码块与行内代码），按出现顺序去重。
+ *
+ * `headLines > 0` 时只扫文件顶部这么多行（0.39.51，12-08 用户需求「只扫描文件
+ * 顶部几行中定义的标签，如果全文扫描的话，会将文件中的不相关的内容当作标签」）。
+ * 调用方负责传设置值；标签增删等内部操作仍按全文（默认 0），避免漏判已存在的标签。
+ */
+export function noteTags(text: string, headLines = 0): string[] {
+  let source = text;
+  if (headLines > 0) {
+    let offset = 0;
+    for (let line = 0; line < headLines; line += 1) {
+      const next = text.indexOf("\n", offset);
+      if (next < 0) {
+        offset = text.length;
+        break;
+      }
+      offset = next + 1;
+    }
+    source = text.slice(0, offset);
+  }
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const item of findTags(text, 0, codeExcludedRanges(text))) {
+  for (const item of findTags(source, 0, codeExcludedRanges(source))) {
     if (!seen.has(item.name)) {
       seen.add(item.name);
       out.push(item.name);

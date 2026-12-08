@@ -78,6 +78,11 @@ export interface Settings {
   autoTagNewNote: boolean;
   autoTagName: string;
   /**
+   * 标签索引只扫描文件顶部这么多行（0.39.51，12-08 用户需求）：全文扫描会把
+   * 密码里的 `@#67`、表格编号之类当成标签；0 = 全文。
+   */
+  tagScanHeadLines: number;
+  /**
    * 全局截图快捷键（OS 级，应用不在前台也响应；0.20 用户需求）。
    * 格式 `Ctrl+Alt+G` 这类；空串 = 关闭。截图后在弹窗里框选区域、识别文字或存进笔记。
    * 默认避开 Ctrl+Alt+A/Q（微信/QQ 截图的常见占用）。
@@ -337,6 +342,8 @@ export const DEFAULTS: Settings = {
   quickCaptureFile: "Inbox.md",
   autoTagNewNote: true,
   autoTagName: "待整理",
+  // 标签行约定在第 3 行；给足 10 行容错（frontmatter/天气等），0 = 全文
+  tagScanHeadLines: 10,
   screenshotHotkey: "Ctrl+Alt+G",
   renderStyle: "default",
   exportFolder: "导出",
@@ -406,7 +413,10 @@ function load(): Settings {
  * 迁移等于没发生。
  */
 function migrateSettings(merged: Settings): Settings {
-  return migrateAiProviderLegacy(migrateOpenNoteMode(merged));
+  const value = Number(merged.tagScanHeadLines);
+  const headLines = Number.isFinite(value) ? Math.min(500, Math.max(0, Math.trunc(value))) : 10;
+  const normalized = headLines === merged.tagScanHeadLines ? merged : { ...merged, tagScanHeadLines: headLines };
+  return migrateAiProviderLegacy(migrateOpenNoteMode(normalized));
 }
 
 function migrateOpenNoteMode(merged: Settings): Settings {

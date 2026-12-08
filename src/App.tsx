@@ -2758,10 +2758,13 @@ export default function App() {
   const noteTagList = useMemo(
     () =>
       current && isMarkdownPath(current.path)
-        ? noteTags(viewRef.current?.state.doc.toString() ?? "")
+        ? noteTags(
+            viewRef.current?.state.doc.toString() ?? "",
+            getSettings().tagScanHeadLines,
+          )
         : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [current, revision],
+    [current, revision, settings.tagScanHeadLines],
   );
 
   /** 词表：{ 仓库路径: 标签[] }。 */
@@ -3604,7 +3607,9 @@ export default function App() {
           if (index >= paths.length) break;
           try {
             const note = await readNoteOptional(vault, paths[index]);
-            if (note) map[paths[index]] = noteTags(note.content);
+            if (note) {
+              map[paths[index]] = noteTags(note.content, getSettings().tagScanHeadLines);
+            }
           } catch {
             // 单篇读失败不影响整体：它只是不进索引
           }
@@ -3635,7 +3640,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [leftView, drawerView, vault, tagScanPathsKey, tagScanToken]);
+  }, [leftView, drawerView, vault, tagScanPathsKey, tagScanToken, settings.tagScanHeadLines]);
 
   // 0.39.45 用户反馈「修改了文件的标签为什么标签栏没有更新」：全库索引只在
   // 进入标签视图 / 文件清单变化时扫描（见上），在标签视图下编辑当前笔记根本
@@ -3650,11 +3655,11 @@ export default function App() {
       const live: Record<string, string[]> = {};
       const owner = viewOwnerRef.current;
       if (view && owner && isMarkdownPath(owner)) {
-        live[owner] = noteTags(view.state.doc.toString());
+        live[owner] = noteTags(view.state.doc.toString(), getSettings().tagScanHeadLines);
       }
       const splitOwner = splitActiveRef.current;
       if (split && splitOwner && isMarkdownPath(splitOwner)) {
-        live[splitOwner] = noteTags(split.state.doc.toString());
+        live[splitOwner] = noteTags(split.state.doc.toString(), getSettings().tagScanHeadLines);
       }
       if (Object.keys(live).length === 0) return;
       setTagIndex((prev) => {
@@ -6942,7 +6947,7 @@ export default function App() {
       currentPath: path,
       selection: getAiSelection(),
       openTabs: [...openTabsRef.current.map((tab) => tab.path), ...rightTabsRef.current],
-      currentTags: path ? noteTags(text) : [],
+      currentTags: path ? noteTags(text, getSettings().tagScanHeadLines) : [],
     };
   }, [getAiSelection, vaultName]);
 
