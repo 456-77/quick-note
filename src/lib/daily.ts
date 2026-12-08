@@ -19,9 +19,10 @@
 
 import moment from "moment";
 import type { Moment } from "moment";
+import { DEFAULT_DAILY_CONFIG_FILE } from "./functionalFiles.ts";
 
-/** 库内状态文件。插件刻意不带前导点——Remotely Save 这类同步工具会跳过点开头的路径。 */
-export const DAILY_CONFIG_FILE = "quick-daily-note.json";
+/** 库内状态文件（0.39.53 起收进 `.quicknote/`；旧位置由打开仓库时的迁移处理）。 */
+export const DAILY_CONFIG_FILE = DEFAULT_DAILY_CONFIG_FILE;
 
 export const DEFAULT_DATE_FORMAT = "YYYY-MM-DD";
 

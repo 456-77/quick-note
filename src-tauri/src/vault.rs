@@ -19,6 +19,11 @@ use std::os::windows::process::CommandExt;
 /// 目录递归深度上限，防止符号链接成环导致无限递归。
 const MAX_DEPTH: usize = 32;
 
+/// Quick Note 的功能文件目录（0.39.53，12-08 用户需求「设置/功能文件收进
+/// .quicknote」）。点开头目录默认一律拒绝，只对这一个第一段做特判：
+/// 文件树/list_entries 仍隐藏它，读写/搜索/同步/监听按需放行。
+pub(crate) const QUICKNOTE_DIR: &str = ".quicknote";
+
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 
 #[derive(Serialize)]
@@ -152,6 +157,7 @@ fn validate_rel(rel: &str) -> Result<PathBuf, String> {
         return Err(format!("路径必须是相对路径: {rel}"));
     }
     let mut out = PathBuf::new();
+    let mut first = true;
     for c in Path::new(rel).components() {
         match c {
             Component::Normal(s) => {
@@ -159,10 +165,13 @@ fn validate_rel(rel: &str) -> Result<PathBuf, String> {
                 if s.is_empty() {
                     continue;
                 }
-                if s.starts_with('.') {
+                // 0.39.53：只放行第一段 `.quicknote`（功能文件目录）；其余点开头
+                // 路径（.trash/.obsidian/嵌套隐藏目录）仍然拒绝。
+                if s.starts_with('.') && !(first && s == QUICKNOTE_DIR) {
                     return Err(format!("不允许访问隐藏路径: {rel}"));
                 }
                 out.push(s);
+                first = false;
             }
             _ => return Err(format!("非法路径: {rel}")),
         }
@@ -212,11 +221,20 @@ fn resolve_new(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(full)
 }
 
-/// 递归收集仓库内的目录与文件（跳过点开头的隐藏项）。
+/// 递归收集仓库内的目录与文件（默认跳过点开头的隐藏项）。
 ///
 /// 目录也会作为条目返回，**包括空目录**：文件树需要它们，否则"新建了一个空文件夹"
 /// 在界面上完全看不到。非 `.md` 文件同样返回（界面上以弱化样式列出，不可编辑）。
-fn walk_entries(dir: &Path, root: &Path, out: &mut Vec<EntryMeta>, depth: usize) {
+///
+/// `include_quicknote`（0.39.53）：同步/搜索/改名引用需要看见 `.quicknote/` 里的
+/// 功能文件；文件树（list_entries）传 false，继续隐藏。只放行仓库根这一层。
+fn walk_entries(
+    dir: &Path,
+    root: &Path,
+    out: &mut Vec<EntryMeta>,
+    depth: usize,
+    include_quicknote: bool,
+) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -228,7 +246,8 @@ fn walk_entries(dir: &Path, root: &Path, out: &mut Vec<EntryMeta>, depth: usize)
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         // 跳过点开头的文件与目录：.obsidian / .git / .trash 等。
-        if name.starts_with('.') {
+        // 例外：仓库根的 `.quicknote`（仅当调用方要求包含时）。
+        if name.starts_with('.') && !(include_quicknote && depth == 0 && name == QUICKNOTE_DIR) {
             continue;
         }
         let Ok(file_type) = entry.file_type() else {
@@ -249,7 +268,7 @@ fn walk_entries(dir: &Path, root: &Path, out: &mut Vec<EntryMeta>, depth: usize)
                 size: 0,
                 modified: meta.as_ref().map(mtime_ms).unwrap_or(0),
             });
-            walk_entries(&path, root, out, depth + 1);
+            walk_entries(&path, root, out, depth + 1, false);
         } else if file_type.is_file() {
             out.push(EntryMeta {
                 path: relative,
@@ -472,7 +491,7 @@ fn update_wiki_references(
     }
 
     let mut notes = Vec::new();
-    walk_entries(root, root, &mut notes, 0);
+    walk_entries(root, root, &mut notes, 0, true);
 
     let mut updated = Vec::new();
     for note in notes {
@@ -694,10 +713,19 @@ pub fn write_attachment(
 /// 前端用一份数据同时做三件事：渲染文件树（**含空目录**）、建立 wiki 语法的
 /// 「文件名 → 相对路径」索引、统计笔记数量。因此目录与非 `.md` 文件都要返回。
 #[tauri::command(async)]
-pub fn list_entries(vault: String) -> Result<Vec<EntryMeta>, String> {
+pub fn list_entries(
+    vault: String,
+    include_quicknote: Option<bool>,
+) -> Result<Vec<EntryMeta>, String> {
     let root = vault_root(&vault)?;
     let mut out = Vec::new();
-    walk_entries(&root, &root, &mut out, 0);
+    walk_entries(
+        &root,
+        &root,
+        &mut out,
+        0,
+        include_quicknote.unwrap_or(false),
+    );
     out.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
     Ok(out)
 }
@@ -939,7 +967,7 @@ pub fn search_vault(
     }
 
     let mut entries = Vec::new();
-    walk_entries(&root, &root, &mut entries, 0);
+    walk_entries(&root, &root, &mut entries, 0, true);
 
     let mut files = Vec::new();
     for entry in entries {
@@ -1096,7 +1124,7 @@ pub async fn sync_scan(
     tauri::async_runtime::spawn_blocking(move || {
         let root = vault_root(&vault)?;
         let mut entries = Vec::new();
-        walk_entries(&root, &root, &mut entries, 0);
+        walk_entries(&root, &root, &mut entries, 0, true);
 
         let mut files = Vec::new();
         let mut skipped = Vec::new();
@@ -1417,17 +1445,26 @@ fn is_attachment_path(path: &str) -> bool {
     if path.ends_with(".md") {
         return false;
     }
-    if path == "daily-sync-todos.json" {
+    if path == "daily-sync-todos.json" || path == ".quicknote/daily-sync-todos.json" {
         // TODO_SYNC_PATH，与 src/lib/todos.ts 的常量一致（两处必须同步改）
         return false;
     }
-    if path == "quick-daily-note.json" {
+    if path == "quick-daily-note.json" || path == ".quicknote/quick-daily-note.json" {
         // 库内配置（0.39.3 用户反馈「更新后设置项被重置」）：多端各自读写的共享
         // 配置不能整文件双向同步——旧副本会把其他端的新设置覆盖掉，且可能含插件
         // 凭据。与 src/lib/sync.ts 的 isAttachmentPath 同口径（两处必须同步改）。
+        // 0.39.53 配置迁到 .quicknote/ 后新路径同样排除。
         return false;
     }
-    !path.split('/').any(|segment| segment.starts_with('.'))
+    // 0.39.53：只放行第一段 `.quicknote`；其他点开头路径仍排除（walk 已滤，
+    // 这里是双保险，供其他调用方复用）。
+    let mut segments = path.split('/');
+    if let Some(first) = segments.next() {
+        if first.starts_with('.') && first != QUICKNOTE_DIR {
+            return false;
+        }
+    }
+    !segments.any(|segment| segment.starts_with('.'))
 }
 
 /// 附件通道的范围判定：与 in_sync_scope 同一套 folder 归一化与前缀逻辑，但不限 .md
@@ -1680,7 +1717,7 @@ pub async fn sync_scan_attachments(
     tauri::async_runtime::spawn_blocking(move || {
         let root = vault_root(&vault)?;
         let mut entries = Vec::new();
-        walk_entries(&root, &root, &mut entries, 0);
+        walk_entries(&root, &root, &mut entries, 0, true);
 
         // 引用解析的候选：全库非 .md 且非 todo 快照的文件（**不**套 scope：
         // 引用解析与 Obsidian 一致是全库的）
@@ -1773,6 +1810,40 @@ pub fn ensure_vault_dir(vault: String, dir: String) -> Result<String, String> {
     let target = resolve_new(&root, &clean)?;
     fs::create_dir_all(&target).map_err(|e| format!("创建目录失败: {e}"))?;
     Ok(clean)
+}
+
+/// 把仓库根的功能/设置文件迁进 `.quicknote/`（0.39.53，12-08 用户需求）。
+///
+/// 幂等：目标已存在就跳过（不覆盖、也不动旧文件，留给用户处理）；没有旧文件时
+/// 不会凭空创建 `.quicknote/`。返回本次实际移动的文件名（仓库根原名）。
+#[tauri::command(async)]
+pub fn migrate_quicknote_files(vault: String) -> Result<Vec<String>, String> {
+    let root = vault_root(&vault)?;
+    let target_dir = root.join(QUICKNOTE_DIR);
+    // 与 src/lib/functionalFiles.ts 的迁移清单保持一致
+    let legacy = [
+        "quick-daily-note.json",
+        "AI 记忆.md",
+        "数据库表DDL.md",
+        "Java实体.md",
+        "单词本.md",
+    ];
+    let mut moved = Vec::new();
+    for name in legacy {
+        let source = root.join(name);
+        if !source.is_file() {
+            continue;
+        }
+        let target = target_dir.join(name);
+        if target.exists() {
+            // 目标已有同名文件：不覆盖（可能是用户后来新建的/另一台设备同步来的）
+            continue;
+        }
+        fs::create_dir_all(&target_dir).map_err(|e| format!("创建 .quicknote 失败: {e}"))?;
+        rename_with_retry(&source, &target).map_err(|e| format!("迁移 {name} 失败: {e}"))?;
+        moved.push(name.to_string());
+    }
+    Ok(moved)
 }
 
 /// 压缩包内条目：包内名称 + 仓库相对路径（附件）。
@@ -2014,6 +2085,11 @@ mod tests {
         assert!(validate_rel("notes/.hidden/a.md").is_err());
         // 文件名本身以点开头也算隐藏
         assert!(validate_rel("notes/.keep.md").is_err());
+        // 0.39.53：唯一例外是第一段 .quicknote（功能文件目录）
+        assert!(validate_rel(".quicknote/数据库表DDL.md").is_ok());
+        assert!(validate_rel(".quicknote").is_ok());
+        assert!(validate_rel(".quicknote/.hidden/a.md").is_err());
+        assert!(validate_rel("notes/.quicknote/a.md").is_err());
     }
 
     #[test]
@@ -2141,6 +2217,41 @@ mod tests {
         // 点开头的目录整体不同步（.trash 里的东西不该上云）
         assert!(!is_attachment_path(".trash/图.png"));
         assert!(!is_attachment_path("a/.hidden/图.png"));
+        // 0.39.53：.quicknote 第一段放行（功能文件要同步），配置文件仍排除
+        assert!(is_attachment_path(".quicknote/图.png"));
+        assert!(!is_attachment_path(".quicknote/quick-daily-note.json"));
+        assert!(!is_attachment_path(".quicknote/.hidden/图.png"));
+    }
+
+    #[test]
+    fn migrates_functional_files_into_quicknote_dir() {
+        let dir = std::env::temp_dir().join(format!("qn-migrate-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("quick-daily-note.json"), "{}").unwrap();
+        fs::write(dir.join("数据库表DDL.md"), "# DDL").unwrap();
+        fs::write(dir.join("AI 记忆.md"), "# 记忆").unwrap();
+        let vault = dir.to_string_lossy().to_string();
+        let moved = migrate_quicknote_files(vault.clone()).unwrap();
+        assert_eq!(moved.len(), 3);
+        assert!(dir.join(".quicknote/quick-daily-note.json").is_file());
+        assert!(dir.join(".quicknote/数据库表DDL.md").is_file());
+        assert!(dir.join(".quicknote/AI 记忆.md").is_file());
+        assert!(!dir.join("数据库表DDL.md").exists());
+        // 幂等：第二次什么都不动
+        assert!(migrate_quicknote_files(vault.clone()).unwrap().is_empty());
+        // 目标已存在时不覆盖旧文件（留根上让用户处理）
+        fs::write(dir.join("Java实体.md"), "# 新版").unwrap();
+        fs::create_dir_all(dir.join(".quicknote")).unwrap();
+        fs::write(dir.join(".quicknote/Java实体.md"), "# 已有").unwrap();
+        let moved2 = migrate_quicknote_files(vault).unwrap();
+        assert!(moved2.is_empty());
+        assert!(dir.join("Java实体.md").is_file());
+        assert_eq!(
+            fs::read_to_string(dir.join(".quicknote/Java实体.md")).unwrap(),
+            "# 已有"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

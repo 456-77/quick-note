@@ -40,7 +40,7 @@ const STATE_FILE = join(APP_CONFIG_DIR, `sync-state-${vaultStateKey(vault)}.json
 const SHARED_STATE_FILE = join(APP_CONFIG_DIR, "sync-state.json");
 
 /** 库内配置：同步范围 scope=folder 时推的是它的 folder。 */
-const CONFIG = join(vault, "quick-daily-note.json");
+const CONFIG = join(vault, ".quicknote", "quick-daily-note.json");
 /**
  * 配置文件的备份。
  *

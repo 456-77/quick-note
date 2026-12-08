@@ -229,9 +229,11 @@ cat > "$VAULT/模板/周记模板.md" <<'EOF'
 本周周一：{{date}}
 EOF
 
-# 库内配置：与 Obsidian 插件共用同一份。刻意塞进一批 Quick Note **不认识**的键
+# 库内配置：与 Obsidian 插件共用同一份。0.39.53 起收进 .quicknote/。
+# 刻意塞进一批 Quick Note **不认识**的键
 # （emailAccessKey、天气、提醒开关……），用来验证"补丁式写回"真的没有把它们抹掉。
-cat > "$VAULT/quick-daily-note.json" <<EOF
+mkdir -p "$VAULT/.quicknote"
+cat > "$VAULT/.quicknote/quick-daily-note.json" <<EOF
 {
   "folder": "日记",
   "dateFormat": "YYYY-MM-DD",

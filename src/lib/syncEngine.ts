@@ -488,7 +488,9 @@ export class SyncEngine {
     // 因此这里必须问一次完整的文件表（含范围外的文件），而不是拿扫描结果当全集。
     const hashed = Object.keys(this.state.hashes).filter((path) => path !== TODO_SYNC_PATH);
     if (hashed.length > 0) {
-      const entries = await listEntries(this.vault);
+      // 0.39.53：删除判定必须看见 .quicknote/ 里的功能文件，否则每轮都会被当成
+      // 本地已删除而推墓碑（文件树仍用默认的隐藏口径）
+      const entries = await listEntries(this.vault, true);
       const onDisk = new Set(entries.filter((entry) => !entry.isDir).map((entry) => entry.path));
       for (const path of hashed) {
         if (this.conflictHold.has(path)) continue; // 冲突待裁决，不自动推墓碑
@@ -1160,7 +1162,8 @@ export class SyncEngine {
   /** 本地是否已有同名文件（按文件名比，跨目录也算）。 */
   private async hasLocalFileNamed(name: string): Promise<boolean> {
     const lower = name.toLowerCase();
-    const entries = await listEntries(this.vault);
+    // .quicknote/ 里的功能文件也算本地已有（避免同名附件重复拉取）
+    const entries = await listEntries(this.vault, true);
     return entries.some((entry) => !entry.isDir && entry.name.toLowerCase() === lower);
   }
 

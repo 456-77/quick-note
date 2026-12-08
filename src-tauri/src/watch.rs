@@ -27,9 +27,13 @@ pub struct WatcherState(Mutex<Option<RecommendedWatcher>>);
 fn relevant(path: &Path, root: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     let mut parts: Vec<&str> = Vec::new();
-    for component in rel.components() {
+    for (index, component) in rel.components().enumerate() {
         let segment = component.as_os_str().to_str()?;
-        if segment.starts_with('.') {
+        // 0.39.53：`.quicknote/` 里的功能文件（配置/AI 记忆/DDL/实体）也要跟随
+        // 外部修改；其余点开头路径仍静默（.obsidian/.trash/.git）。
+        if segment.starts_with('.')
+            && !(index == 0 && segment == crate::vault::QUICKNOTE_DIR)
+        {
             return None;
         }
         parts.push(segment);

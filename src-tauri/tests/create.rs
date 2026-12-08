@@ -107,7 +107,7 @@ fn listing_includes_empty_folders_and_non_markdown_files() {
     fs::create_dir_all(vault.join(".obsidian")).unwrap();
     fs::write(vault.join(".hidden.md"), "# 隐藏").unwrap();
 
-    let entries = list_entries(vault_str(&vault)).unwrap();
+    let entries = list_entries(vault_str(&vault), None).unwrap();
     let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
 
     // 这是本次修复的核心：空目录必须出现在列表里，否则界面上完全看不到它
@@ -282,7 +282,7 @@ fn delete_moves_to_trash_and_stays_recoverable() {
     );
 
     // 回收目录属于隐藏路径，不应出现在列表里
-    let entries = list_entries(vault_str(&vault)).unwrap();
+    let entries = list_entries(vault_str(&vault), None).unwrap();
     assert!(
         !entries.iter().any(|entry| entry.path.starts_with(".trash")),
         "回收目录不应出现在仓库列表中"

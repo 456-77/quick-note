@@ -56,6 +56,7 @@ const check = (ok, label, detail = "") => {
 const work = join(tmpdir(), `qn-1204-${Date.now()}`);
 const vault = join(work, "仓库");
 mkdirSync(join(vault, "资料", "子目录"), { recursive: true });
+mkdirSync(join(vault, ".quicknote"), { recursive: true });
 const longLine = (n) => `private static final String LINE_${n} = "` + `第${n}行超长内容`.repeat(14) + `"; // 行尾注释 ${n}`;
 writeFileSync(
   join(vault, "长代码.md"),
@@ -80,7 +81,7 @@ const ddl = [
   "```",
   "",
 ].join("\n");
-writeFileSync(join(vault, "数据库表DDL.md"), ddl, "utf8");
+writeFileSync(join(vault, ".quicknote", "数据库表DDL.md"), ddl, "utf8");
 writeFileSync(join(vault, "测试引用.md"), "# 引用\n\n引用 `dt_mapping_meta_data_dto` 表。\n", "utf8");
 const udf = join(work, "udf");
 mkdirSync(udf, { recursive: true });

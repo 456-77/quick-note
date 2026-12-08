@@ -57,9 +57,10 @@ const vault = join(work, "仓库");
 const noteDir = join(vault, "附件整理示例");
 mkdirSync(join(noteDir, "图片和附件"), { recursive: true });
 mkdirSync(join(vault, "attachments"), { recursive: true });
+mkdirSync(join(vault, ".quicknote"), { recursive: true });
 const noteRel = "附件整理示例/示例笔记.md";
 writeFileSync(
-  join(vault, "quick-daily-note.json"),
+  join(vault, ".quicknote", "quick-daily-note.json"),
   JSON.stringify({ pastedImageFolder: "attachments" }),
   "utf8",
 );

@@ -7,6 +7,12 @@
 
 import { isMobile } from "./platform.ts";
 import type { ThemeMode } from "./theme.ts";
+import {
+  DEFAULT_AI_MEMORY_PATH,
+  DEFAULT_DDL_PATH,
+  DEFAULT_JAVA_ENTITY_PATH,
+  upgradedFunctionalPath,
+} from "./functionalFiles.ts";
 
 /** 一个模型的配置（0.39.47 用户需求「用户可以修改一些模型设置，比如是否视觉模型，上下文大小」）。 */
 export interface AiModelInfo {
@@ -369,9 +375,10 @@ export const DEFAULTS: Settings = {
   bgRotateMode: "random",
   bgImageAbsPath: "",
   ddlHover: true,
-  // 仓库根的普通笔记：用户要能直接看到、手工编辑（同步也覆盖），不走隐藏目录
-  ddlFilePath: "数据库表DDL.md",
-  javaEntityFilePath: "Java实体.md",
+  // 0.39.53（12-08 用户需求）：功能/设置文件统一收进 `.quicknote/`（文件树隐藏，
+  // 读写/搜索/同步/监听放行；打开仓库时自动从仓库根迁移）
+  ddlFilePath: DEFAULT_DDL_PATH,
+  javaEntityFilePath: DEFAULT_JAVA_ENTITY_PATH,
   ddlCaptureMode: "append",
   recentsShowOtherVaults: false,
   aiBaseUrl: "",
@@ -383,7 +390,7 @@ export const DEFAULTS: Settings = {
   aiProviders: [],
   aiActive: null,
   aiMemoryEnabled: true,
-  aiMemoryPath: "AI 记忆.md",
+  aiMemoryPath: DEFAULT_AI_MEMORY_PATH,
   aiVisionSystemPrompt: "",
   codeBlockWrap: true,
   markdownFontSize: 16,
@@ -416,7 +423,39 @@ function migrateSettings(merged: Settings): Settings {
   const value = Number(merged.tagScanHeadLines);
   const headLines = Number.isFinite(value) ? Math.min(500, Math.max(0, Math.trunc(value))) : 10;
   const normalized = headLines === merged.tagScanHeadLines ? merged : { ...merged, tagScanHeadLines: headLines };
-  return migrateAiProviderLegacy(migrateOpenNoteMode(normalized));
+  return migrateQuicknoteDir(migrateAiProviderLegacy(migrateOpenNoteMode(normalized)));
+}
+
+/**
+ * 0.39.53：把「恰好是旧默认值」的功能文件路径升级到 `.quicknote/`。
+ * 自定义路径不动；一次性标记防止用户手动改回旧路径后又被搬走。
+ */
+function migrateQuicknoteDir(merged: Settings): Settings {
+  const FLAG = "quicknote.settings.quicknoteDirMigrated.v1";
+  if (localStorage.getItem(FLAG)) return merged;
+  try {
+    localStorage.setItem(FLAG, "1");
+  } catch {
+    return merged;
+  }
+  const ddl = upgradedFunctionalPath(merged.ddlFilePath);
+  const java = upgradedFunctionalPath(merged.javaEntityFilePath);
+  const memory = upgradedFunctionalPath(merged.aiMemoryPath);
+  if (ddl === merged.ddlFilePath && java === merged.javaEntityFilePath && memory === merged.aiMemoryPath) {
+    return merged;
+  }
+  const next: Settings = {
+    ...merged,
+    ddlFilePath: ddl,
+    javaEntityFilePath: java,
+    aiMemoryPath: memory,
+  };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // 写不回只影响下次启动，本次会话照常生效
+  }
+  return next;
 }
 
 function migrateOpenNoteMode(merged: Settings): Settings {

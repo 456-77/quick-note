@@ -16,7 +16,7 @@ import { join } from "node:path";
 
 const vault = process.argv[2] ?? "test-vault";
 const port = process.argv[3] ?? "9222";
-const CONFIG = join(vault, "quick-daily-note.json");
+const CONFIG = join(vault, ".quicknote", "quick-daily-note.json");
 
 /** 把库内配置备份下来，结束后原样还原（测试会改它）。 */
 const configBackup = readFileSync(CONFIG, "utf8");

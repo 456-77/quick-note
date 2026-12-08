@@ -69,6 +69,7 @@ const work = join(tmpdir(), `qn-03940-${Date.now()}`);
 mkdirSync(work, { recursive: true });
 const vault = join(work, "仓库").replace(/\\/g, "/");
 mkdirSync(vault, { recursive: true });
+mkdirSync(join(vault, ".quicknote"), { recursive: true });
 const udf = join(work, "udf");
 mkdirSync(udf, { recursive: true });
 const note = [
@@ -84,7 +85,7 @@ const note = [
 ].join("\n");
 writeFileSync(join(vault, "测试笔记.md"), note, "utf8");
 writeFileSync(
-  join(vault, "数据库表DDL.md"),
+  join(vault, ".quicknote", "数据库表DDL.md"),
   [
     "# 数据库表 DDL",
     "",

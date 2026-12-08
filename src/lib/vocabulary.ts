@@ -22,8 +22,10 @@
  * （字符串进字符串出），Node 可直接断言；读写文件由调用方（App）负责。
  */
 
-/** 单词本笔记的文件名（仓库根）。 */
+/** 单词本笔记的旧文件名（仓库根，仅迁移时读取）。 */
 export const VOCAB_FILENAME = "单词本.md";
+/** 0.39.53 起旧单词本随其它功能文件迁进 `.quicknote/`，迁移读取两处都看。 */
+export const VOCAB_QUICKNOTE_PATH = ".quicknote/单词本.md";
 
 export const VOCAB_SECTION_TODO = "## 待学习";
 export const VOCAB_SECTION_DONE = "## 已掌握";

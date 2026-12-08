@@ -1,12 +1,14 @@
 /**
  * agent 长期记忆（0.39.47 用户需求「agent 添加记忆功能，参考 zcode」）。
  *
- * 记忆存成仓库内一篇普通 Markdown（默认 `AI 记忆.md`，跟仓库同步、跨设备），
+ * 记忆存成仓库内一篇普通 Markdown（默认 `.quicknote/AI 记忆.md`，跟仓库同步、跨设备），
  * 每次运行前把全文注入系统提示词（截断防膨胀）；agent 通过 remember / forget
  * 工具追加或删除条目。这里全部是纯字符串函数，便于 verify-ai-agent 断言。
  */
 
-export const DEFAULT_MEMORY_PATH = "AI 记忆.md";
+import { DEFAULT_AI_MEMORY_PATH } from "../functionalFiles.ts";
+
+export const DEFAULT_MEMORY_PATH = DEFAULT_AI_MEMORY_PATH;
 
 /** 记忆文件总长上限（字符）：超了拒绝继续追加。 */
 export const MEMORY_MAX_CHARS = 20_000;

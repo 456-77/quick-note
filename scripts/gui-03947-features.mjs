@@ -159,6 +159,7 @@ const work = join(tmpdir(), `qn-03947-${Date.now()}`);
 mkdirSync(work, { recursive: true });
 const vault = join(work, "仓库").replace(/\\/g, "/");
 mkdirSync(vault, { recursive: true });
+mkdirSync(join(vault, ".quicknote"), { recursive: true });
 const subdir = join(vault, "子目录");
 mkdirSync(subdir, { recursive: true });
 writeFileSync(join(vault, "测试笔记.md"), "# 测试笔记\n\n正文。\n", "utf8");
@@ -380,7 +381,7 @@ try {
 
   // ---------------------------------------------------------- 注入双供应商配置 + 记忆
   writeFileSync(
-    join(vault, "AI 记忆.md"),
+    join(vault, ".quicknote", "AI 记忆.md"),
     "# AI 记忆\n\n## 用户偏好\n- 回答用中文，代码注释用英文\n",
     "utf8",
   );
@@ -407,7 +408,7 @@ try {
         ],
         aiActive: { providerId: "pa", modelId: "model-a" },
         aiMemoryEnabled: true,
-        aiMemoryPath: "AI 记忆.md"
+        aiMemoryPath: ".quicknote/AI 记忆.md"
       });
       localStorage.setItem("quicknote.settings", JSON.stringify(settings));
       return true;

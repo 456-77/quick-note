@@ -31,6 +31,7 @@ import type { DailyController } from "../lib/useDaily";
 import { issuePortalTicket, type SyncController } from "../lib/useSync";
 import { openExternal } from "../lib/markdownExtras";
 import { isMobile } from "../lib/platform";
+import { DEFAULT_AI_MEMORY_PATH, DEFAULT_DDL_PATH, DEFAULT_JAVA_ENTITY_PATH } from "../lib/functionalFiles";
 import { setCapturing } from "../lib/hotkeys";
 import HotkeysPane from "./HotkeysPane";
 import {
@@ -1538,7 +1539,7 @@ export default function SettingsDialog({
           <Row
             label="表名悬浮预览"
             desc="光标悬停在已收录的表名上，浮动显示该表的建表语句。"
-            tip="先把建表语句收进仓库内的 DDL 笔记（默认「数据库表DDL.md」）：快捷键（默认 Ctrl+Alt+J）弹窗粘贴 CREATE TABLE 自动识别表名，或直接在那篇笔记里手写。之后笔记里悬停表名（如 ids_check_scenario）约 0.3 秒，会弹出该表的完整建表语句，类似数据库 IDE。"
+            tip="先把建表语句收进仓库内的 DDL 笔记（默认「.quicknote/数据库表DDL.md」）：快捷键（默认 Ctrl+Alt+J）弹窗粘贴 CREATE TABLE 自动识别表名，或直接在那篇笔记里手写。之后笔记里悬停表名（如 ids_check_scenario）约 0.3 秒，会弹出该表的完整建表语句，类似数据库 IDE。"
             keywords="DDL 建表 表名 悬浮 数据库"
           >
             <input
@@ -1558,14 +1559,14 @@ export default function SettingsDialog({
                 type="text"
                 className="settings-text"
                 value={settings.ddlFilePath}
-                placeholder="数据库表DDL.md"
+                placeholder={DEFAULT_DDL_PATH}
                 onChange={(event) => saveWithFlash({ ddlFilePath: event.target.value })}
               />
               <button
                 type="button"
                 className="btn btn-mini"
                 title="恢复默认路径"
-                onClick={() => saveWithFlash({ ddlFilePath: "数据库表DDL.md" })}
+                onClick={() => saveWithFlash({ ddlFilePath: DEFAULT_DDL_PATH })}
               >
                 重置
               </button>
@@ -1641,14 +1642,14 @@ export default function SettingsDialog({
                 type="text"
                 className="settings-text"
                 value={settings.javaEntityFilePath}
-                placeholder="Java实体.md"
+                placeholder={DEFAULT_JAVA_ENTITY_PATH}
                 onChange={(event) => saveWithFlash({ javaEntityFilePath: event.target.value })}
               />
               <button
                 type="button"
                 className="btn btn-mini"
                 title="恢复默认路径"
-                onClick={() => saveWithFlash({ javaEntityFilePath: "Java实体.md" })}
+                onClick={() => saveWithFlash({ javaEntityFilePath: DEFAULT_JAVA_ENTITY_PATH })}
               >
                 重置
               </button>
@@ -2795,7 +2796,7 @@ export default function SettingsDialog({
           <Row
             label="启用记忆"
             desc="每轮对话前把记忆文件注入系统提示词；agent 可用 remember 记住长期偏好/项目约定。"
-            tip="0.39.47 用户需求「agent 添加记忆功能，参考 zcode」。记忆存成仓库内一篇普通 Markdown（默认 AI 记忆.md），跟仓库同步、换设备也在。"
+            tip="0.39.47 用户需求「agent 添加记忆功能，参考 zcode」。记忆存成仓库内一篇普通 Markdown（默认 .quicknote/AI 记忆.md），跟仓库同步、换设备也在。"
             keywords="记忆 memory zcode 记住 remember 偏好 约定"
           >
             <input
@@ -2806,7 +2807,7 @@ export default function SettingsDialog({
           </Row>
           <Row
             label="记忆文件"
-            desc="仓库内 Markdown 路径（相对路径，空 = 默认 AI 记忆.md）。"
+            desc="仓库内 Markdown 路径（相对路径，空 = 默认 .quicknote/AI 记忆.md）。"
             keywords="记忆 文件 路径 memory path"
           >
             <span className="settings-inline">
@@ -2814,7 +2815,7 @@ export default function SettingsDialog({
                 type="text"
                 className="settings-text"
                 value={settings.aiMemoryPath}
-                placeholder="AI 记忆.md"
+                placeholder={DEFAULT_AI_MEMORY_PATH}
                 onChange={(event) => saveWithFlash({ aiMemoryPath: event.target.value })}
               />
               {onOpenNote && (

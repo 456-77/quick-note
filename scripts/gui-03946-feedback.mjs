@@ -85,6 +85,7 @@ const work = join(tmpdir(), `qn-03946-${Date.now()}`);
 mkdirSync(work, { recursive: true });
 const vault = join(work, "仓库").replace(/\\/g, "/");
 mkdirSync(vault, { recursive: true });
+mkdirSync(join(vault, ".quicknote"), { recursive: true });
 const udf = join(work, "udf");
 mkdirSync(udf, { recursive: true });
 
@@ -107,7 +108,7 @@ writeFileSync(
 );
 writeFileSync(join(vault, "测试文档.pdf"), "%PDF-1.4\n% fake pdf for palette smoke\n", "utf8");
 writeFileSync(
-  join(vault, "数据库表DDL.md"),
+  join(vault, ".quicknote", "数据库表DDL.md"),
   [
     "# 数据库表DDL",
     "",
@@ -124,7 +125,7 @@ writeFileSync(
   "utf8",
 );
 writeFileSync(
-  join(vault, "Java实体.md"),
+  join(vault, ".quicknote", "Java实体.md"),
   [
     "# Java实体",
     "",
@@ -208,8 +209,8 @@ try {
       const raw = localStorage.getItem("quicknote.settings");
       const settings = raw ? JSON.parse(raw) : {};
       Object.assign(settings, {
-        ddlFilePath: "数据库表DDL.md",
-        javaEntityFilePath: "Java实体.md"
+        ddlFilePath: ".quicknote/数据库表DDL.md",
+        javaEntityFilePath: ".quicknote/Java实体.md"
       });
       localStorage.setItem("quicknote.settings", JSON.stringify(settings));
       return true;

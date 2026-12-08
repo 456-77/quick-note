@@ -15,9 +15,17 @@
 import { readAppText, readNoteOptional, writeAppText } from "./api.ts";
 import {
   VOCAB_FILENAME,
+  VOCAB_QUICKNOTE_PATH,
   initialVocabulary,
   mergeVocabulary,
 } from "./vocabulary.ts";
+
+/** 读仓库里的旧单词本：仓库根（老版本）→ `.quicknote/单词本.md`（0.39.53 迁移后）。 */
+async function readLegacyVocab(vault: string) {
+  const root = await readNoteOptional(vault, VOCAB_FILENAME).catch(() => null);
+  if (root) return root;
+  return readNoteOptional(vault, VOCAB_QUICKNOTE_PATH).catch(() => null);
+}
 
 /** 账户级单词本在应用配置目录下的文件名。 */
 export const VOCAB_GLOBAL_FILE = "vocabulary.md";
@@ -79,9 +87,7 @@ export async function loadVocabularyContent(vault: string | null): Promise<strin
   const global = await readAppText(VOCAB_GLOBAL_FILE);
   let content = global;
   if (content === null) {
-    const local = vault
-      ? await readNoteOptional(vault, VOCAB_FILENAME).catch(() => null)
-      : null;
+    const local = vault ? await readLegacyVocab(vault) : null;
     content = local?.content ?? initialVocabulary();
     await saveVocabularyContent(content);
   }
@@ -94,7 +100,7 @@ export async function loadVocabularyContent(vault: string | null): Promise<strin
     migratedThisSession.add(key);
     return content;
   }
-  const local = await readNoteOptional(vault, VOCAB_FILENAME).catch(() => null);
+  const local = await readLegacyVocab(vault);
   const merged = local ? mergeVocabulary(content, local.content) : content;
   if (merged !== content) {
     await saveVocabularyContent(merged);

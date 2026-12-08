@@ -13,14 +13,15 @@ VAULT="${2:?缺少仓库路径}"
 SNAPSHOT="${VAULT}.baseline.txt"
 
 # 只统计应用会读写的文本文件：`.md` 与库内配置文件（quick-daily-note.json），
-# 且不含点开头的路径段（.obsidian/app.json 这类要排除）。
+# 且不含点开头的路径段（.obsidian/app.json 这类要排除；0.39.53 起库内配置
+# 在 .quicknote/ 下，这一层要保留）。
 #
-# 配置文件必须纳入：它与 Obsidian 插件共用，被写坏（丢掉插件键）比某篇笔记被改写
-# 严重得多，而它恰恰不在"只有 .md"的老口径里。
+# 配置文件必须纳入：它被写坏（丢掉未知键）比某篇笔记被改写严重得多，而它恰恰
+# 不在"只有 .md"的老口径里。
 list_files() {
   find "$VAULT" -type f \( -name '*.md' -o -name '*.json' \) \
     | sed "s|^$VAULT/||" \
-    | grep -v -E '(^|/)\.' \
+    | awk -F/ '{ if ($1 ~ /^\./ && $1 != ".quicknote") next; print }' \
     | sort
 }
 

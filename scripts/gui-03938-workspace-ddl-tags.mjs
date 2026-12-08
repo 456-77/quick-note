@@ -59,6 +59,7 @@ const work = join(tmpdir(), `qn-03938-${Date.now()}`);
 mkdirSync(work, { recursive: true });
 const vault = join(work, "仓库").replace(/\\/g, "/");
 mkdirSync(vault, { recursive: true });
+mkdirSync(join(vault, ".quicknote"), { recursive: true });
 const udf = join(work, "udf");
 mkdirSync(udf, { recursive: true });
 
@@ -78,7 +79,7 @@ writeFileSync(
   "utf8",
 );
 writeFileSync(
-  join(vault, "数据库表DDL.md"),
+  join(vault, ".quicknote", "数据库表DDL.md"),
   [
     "# 数据库表 DDL",
     "",
@@ -262,7 +263,7 @@ try {
   );
   check(!!saveMsg && String(saveMsg).includes("已保存"), "保存成功提示", `实际="${saveMsg}"`);
 
-  const ddlPath = join(vault, "数据库表DDL.md");
+  const ddlPath = join(vault, ".quicknote", "数据库表DDL.md");
   let ddlText = readFileSync(ddlPath, "utf8");
   check(ddlText.includes("-- @tags: 中粮, 新标签"), "@tags 写入库笔记（中粮 → 中粮, 新标签）", "");
   check(ddlText.includes("-- @tags: 海亮"), "海亮条目标签未被误改", "");

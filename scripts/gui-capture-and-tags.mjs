@@ -30,7 +30,7 @@ const pastDay = (() => {
 })();
 const mmdd = pastDay.slice(5).replace("-", "-");
 
-const CONFIG = join(absVault, "quick-daily-note.json");
+const CONFIG = join(absVault, ".quicknote", "quick-daily-note.json");
 const configBackup = existsSync(CONFIG) ? readFileSync(CONFIG, "utf8") : null;
 const settingsBackup = [];
 

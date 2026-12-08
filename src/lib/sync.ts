@@ -10,6 +10,7 @@
  */
 
 import { DAILY_CONFIG_FILE } from "./daily.ts";
+import { LEGACY_DAILY_CONFIG_FILE, QUICKNOTE_DIR } from "./functionalFiles.ts";
 import { mergeTodos, parseSnapshot, TODO_SYNC_PATH, type TodoMap } from "./todos.ts";
 
 /** 本设备独立的同步配置与状态（落盘在应用配置目录，**不进仓库**）。 */
@@ -427,9 +428,15 @@ export function decideRecord(input: RecordDecisionInput): RecordAction {
  */
 export function isAttachmentPath(path: string): boolean {
   if (path.endsWith(".md")) return false;
-  if (path === TODO_SYNC_PATH) return false;
-  if (path === DAILY_CONFIG_FILE) return false;
-  return !path.split("/").some((segment) => segment.startsWith("."));
+  if (path === TODO_SYNC_PATH || path === "daily-sync-todos.json") return false;
+  if (path === DAILY_CONFIG_FILE || path === LEGACY_DAILY_CONFIG_FILE) return false;
+  // 0.39.53：功能文件迁进 .quicknote/ 后要参与同步；只放行第一段 .quicknote，
+  // 其余点开头路径仍排除（与 Rust 侧 is_attachment_path 同口径）。
+  const segments = path.split("/");
+  return !segments.some(
+    (segment, index) =>
+      segment.startsWith(".") && !(index === 0 && segment === QUICKNOTE_DIR),
+  );
 }
 
 /** 附件的旁路缓存键：mtime 与 size 都没变就跳过重读重算。 */

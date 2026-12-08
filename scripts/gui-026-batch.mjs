@@ -287,7 +287,7 @@ try {
     await evaluate(ws, `(() => { const el = document.querySelector('.quick-todo .recent-search'); const set = ${nativeSet}; set(el, '明天 qn27待办验证'); return true; })()`);
     await key(ws, { mod: 0, key: "Enter" }, "Enter", 13);
     await sleep(600);
-    const todoCfg = join(vault, "quick-daily-note.json");
+    const todoCfg = join(vault, ".quicknote", "quick-daily-note.json");
     let todoText = "";
     try {
       todoText = readFileSync(todoCfg, "utf8");

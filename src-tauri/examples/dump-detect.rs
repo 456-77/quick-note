@@ -12,7 +12,7 @@ fn main() {
     let vault = std::env::args().nth(1).unwrap_or_else(|| "../test-vault".into());
 
     // 只关心笔记文件：目录与非 md 文件不参与换行符探测
-    let notes: Vec<_> = match list_entries(vault.clone()) {
+    let notes: Vec<_> = match list_entries(vault.clone(), None) {
         Ok(entries) => entries
             .into_iter()
             .filter(|entry| !entry.is_dir && entry.name.to_lowercase().ends_with(".md"))

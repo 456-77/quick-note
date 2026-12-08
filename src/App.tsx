@@ -68,7 +68,7 @@ import {
   IconTerminal,
   IconX,
 } from "./components/icons";
-import { allowAssetAnyDir, allowAssetDir, appDataPaths, betaUpdateInstall, copyEntry, copyExternalIntoVault, copyPathsToClipboard, createFolder, createNote, defaultVaultDir, deleteEntry, exportNoteZip, focusVaultWindow, ensureDirectory, ensureVaultDir, listDirImages, listVaults, localSyncedVaults, listEntries, moveEntry, onScreenshotHotkey, onVaultChanged, openedVaults, openLocalPath, pickDirectory, pickVault, readBinary, readClipboardFilePaths, readNote, readNoteOptional, registerOpenVault, renameEntry, openNewWindow, screenshotCapture, searchVault, setCustomDataDir, setScreenshotHotkey, startupFile, startupVault, unregisterOpenVault, vaultHomeGet, watchVault, writeAttachment, writeNote } from "./lib/api";
+import { allowAssetAnyDir, allowAssetDir, appDataPaths, betaUpdateInstall, copyEntry, copyExternalIntoVault, copyPathsToClipboard, createFolder, createNote, defaultVaultDir, deleteEntry, exportNoteZip, focusVaultWindow, ensureDirectory, ensureVaultDir, listDirImages, listVaults, localSyncedVaults, listEntries, migrateQuicknoteFiles, moveEntry, onScreenshotHotkey, onVaultChanged, openedVaults, openLocalPath, pickDirectory, pickVault, readBinary, readClipboardFilePaths, readNote, readNoteOptional, registerOpenVault, renameEntry, openNewWindow, screenshotCapture, searchVault, setCustomDataDir, setScreenshotHotkey, startupFile, startupVault, unregisterOpenVault, vaultHomeGet, watchVault, writeAttachment, writeNote } from "./lib/api";
 import { isMobile } from "./lib/platform";
 import { MobileVaultGate, vaultHomeSkipped } from "./components/MobileVaultGate";
 import type { AppDataPaths, EntryMeta, NoteContent, VaultInfo } from "./lib/api";
@@ -95,6 +95,7 @@ import {
   normalizeAttachmentFolder,
   type NoteAttachmentRef,
 } from "./lib/noteBundle.ts";
+import { DEFAULT_DDL_PATH } from "./lib/functionalFiles.ts";
 import { menuRefClampedToViewport } from "./lib/menuClamp";
 import { bgSettingsFor, getSettings, onSettingsChange, updateBgSettings, updateSettings, takeLegacyAttachmentFolder, type Settings } from "./lib/settings";
 import { allBindings, COMMAND_KEYS, formatKey, matchCommand, onHotkeysChange } from "./lib/hotkeys";
@@ -3831,7 +3832,7 @@ export default function App() {
   const loadDdlLibrary = useCallback(async (dir: string) => {
     try {
       const cfg = getSettings();
-      const ddlPath = cfg.ddlFilePath.trim() || "数据库表DDL.md";
+      const ddlPath = cfg.ddlFilePath.trim() || DEFAULT_DDL_PATH;
       const javaPath = cfg.javaEntityFilePath.trim();
       const [ddlNote, javaNote] = await Promise.all([
         readNoteOptional(dir, ddlPath),
@@ -3974,7 +3975,7 @@ export default function App() {
     async (ddlText: string, project = "", tags: string[] = [], mode: "replace" | "append" = "replace") => {
       const dir = vaultRef.current;
       if (!dir) throw new Error("打开仓库后才能保存建表语句");
-      const path = getSettings().ddlFilePath.trim() || "数据库表DDL.md";
+      const path = getSettings().ddlFilePath.trim() || DEFAULT_DDL_PATH;
       const existing = await readNoteOptional(dir, path);
       const base = existing?.content ?? ddlNoteIntro();
       // 0.39：新语句带 @time 收录时间行（速记有记录时间，语句库同样要有）；
@@ -4059,7 +4060,7 @@ export default function App() {
       const path =
         lang === "java"
           ? getSettings().javaEntityFilePath.trim()
-          : getSettings().ddlFilePath.trim() || "数据库表DDL.md";
+          : getSettings().ddlFilePath.trim() || DEFAULT_DDL_PATH;
       if (!path) throw new Error("实体库路径为空（设置 → 编辑 可配置）");
       const existing = await readNoteOptional(dir, path);
       if (!existing) throw new Error(`库笔记不存在：${path}`);
@@ -4099,7 +4100,7 @@ export default function App() {
   /** 两种库的笔记路径（面板定位/删除/打开共用；实体库留空报配置错误）。 */
   const libraryPathOf = useCallback((kind: LibraryKind): string => {
     const cfg = getSettings();
-    if (kind === "ddl") return cfg.ddlFilePath.trim() || "数据库表DDL.md";
+    if (kind === "ddl") return cfg.ddlFilePath.trim() || DEFAULT_DDL_PATH;
     const path = cfg.javaEntityFilePath.trim();
     if (!path) throw new Error("实体库路径为空（设置 → 编辑 可配置）");
     return path;
@@ -4289,7 +4290,7 @@ export default function App() {
       const dir = vaultRef.current;
       if (!dir) throw new Error("打开仓库后才能整理 DDL 库");
       const cfg = getSettings();
-      const ddlPath = cfg.ddlFilePath.trim() || "数据库表DDL.md";
+      const ddlPath = cfg.ddlFilePath.trim() || DEFAULT_DDL_PATH;
       const javaPath = cfg.javaEntityFilePath.trim();
       let total = 0;
       const touched: string[] = [];
@@ -4722,7 +4723,7 @@ export default function App() {
       dirtyTabs.current.delete(current.path);
       setDirty(false);
       // 手工编辑 DDL 笔记后，悬浮库跟着更新（0.31）
-      if (current.path === (getSettings().ddlFilePath.trim() || "数据库表DDL.md")) {
+      if (current.path === (getSettings().ddlFilePath.trim() || DEFAULT_DDL_PATH)) {
         void loadDdlLibrary(vault);
       }
       if (conflict) {
@@ -4925,7 +4926,10 @@ export default function App() {
   // 启动时确定仓库：**命令行显式指定的优先**，其次才是上次记住的。
   // 反过来的话，`quick-note.exe <目录>` 会被历史记录盖掉，看起来像参数没生效。
   useEffect(() => {
-    const useVault = (dir: string) => {
+    const useVault = async (dir: string) => {
+      // 0.39.53：先把仓库根的功能/设置文件迁进 .quicknote/（幂等）。
+      // 失败不阻塞打开——读写层对旧路径仍有兼容回退。
+      await migrateQuicknoteFiles(dir).catch(() => []);
       localStorage.setItem(VAULT_KEY, dir);
       recordVault(dir);
       setVault(dir);
@@ -5039,6 +5043,8 @@ export default function App() {
   const switchVault = useCallback(
     async (picked: string) => {
       setError(null);
+      // 0.39.53：切仓库同样先迁移功能文件（幂等；失败按旧路径兼容）
+      await migrateQuicknoteFiles(picked).catch(() => []);
       // 0.39.28 标签会话：切走前快照当前仓库的全部标签状态（含编辑器未保存内容
       // 与滚动位置），切回来时整包恢复——用户反馈「切换仓库时，已经打开的标签
       // 状态要保存」。refs 全部是渲染后镜像（609-622/2139-2143/2355/2361），
@@ -5648,7 +5654,7 @@ export default function App() {
       setSplitDirty(false);
       staleTabs.current.delete(path);
       // 右栏里编辑 DDL 笔记，悬浮库跟着更新（与主编辑器保存同一条规则）
-      if (path === (getSettings().ddlFilePath.trim() || "数据库表DDL.md")) {
+      if (path === (getSettings().ddlFilePath.trim() || DEFAULT_DDL_PATH)) {
         void loadDdlLibrary(vault);
       }
       setStatus(result.changed ? `分屏已保存 ${result.bytes} 字节` : "分屏内容未变，未落盘");
@@ -10218,7 +10224,7 @@ export default function App() {
       {/* 建表语句收录：合并进仓库内 DDL 笔记并重载悬浮库（默认键 Ctrl+Alt+J） */}
       {ddlDialogOpen && (
         <DdlDialog
-          ddlPath={getSettings().ddlFilePath.trim() || "数据库表DDL.md"}
+          ddlPath={getSettings().ddlFilePath.trim() || DEFAULT_DDL_PATH}
           tagSuggestions={ddlTagOptions}
           // 库中已有同名提示（0.39.29）：现役两库条目直接下发
           ddlTables={resourcesRef.current.ddlTables}
@@ -12536,7 +12542,7 @@ export default function App() {
             <LibraryManagerDialog
               tables={resourcesRef.current.ddlTables ?? new Map()}
               classes={resourcesRef.current.javaClasses ?? new Map()}
-              ddlPath={getSettings().ddlFilePath.trim() || "数据库表DDL.md"}
+              ddlPath={getSettings().ddlFilePath.trim() || DEFAULT_DDL_PATH}
               javaPath={getSettings().javaEntityFilePath.trim()}
               onClose={() => setLibraryPageOpen(false)}
               onJump={(kind, name, project, occurrence) => void jumpLibraryEntry(kind, name, project, occurrence)}
@@ -12552,7 +12558,7 @@ export default function App() {
                 setLibraryPageOpen(false);
                 void openNoteAt(
                   kind === "ddl"
-                    ? getSettings().ddlFilePath.trim() || "数据库表DDL.md"
+                    ? getSettings().ddlFilePath.trim() || DEFAULT_DDL_PATH
                     : getSettings().javaEntityFilePath.trim(),
                 );
               }}

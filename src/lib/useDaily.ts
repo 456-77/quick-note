@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import moment from "moment";
 import { readNoteOptional, writeNote } from "./api.ts";
+import { LEGACY_DAILY_CONFIG_FILE } from "./functionalFiles.ts";
 import {
   DAILY_CONFIG_FILE,
   dailyFolderFiles,
@@ -191,6 +192,9 @@ export function useDaily(options: {
 
     let cancelled = false;
     readNoteOptional(vault, DAILY_CONFIG_FILE)
+      // 0.39.53：迁移尚未跑完/迁移失败时回退读仓库根的旧配置（只读兼容；
+      // 写回一律新路径）。迁移成功后旧文件已移走，这里自然命中新路径。
+      .then((note) => note ?? readNoteOptional(vault, LEGACY_DAILY_CONFIG_FILE))
       .then((note) => {
         if (cancelled) return;
         const next = parseDailyConfig(note?.content ?? null);

@@ -342,7 +342,7 @@ for (const preset of AI_PROVIDER_PRESETS) {
 }
 
 // ---- agent 记忆（0.39.47：ZCode 式跨会话记忆） ----
-assert(resolveMemoryPath("") === "AI 记忆.md", "记忆路径空串回落默认");
+assert(resolveMemoryPath("") === ".quicknote/AI 记忆.md", "记忆路径空串回落默认（0.39.53 收进 .quicknote）");
 assert(resolveMemoryPath("notes\\AI 记忆.md") === "notes/AI 记忆.md", "记忆路径反斜杠归一");
 assert(normalizeMemorySection("偏好") === "用户偏好", "分节别名：偏好");
 assert(normalizeMemorySection("项目规范") === "项目约定", "分节别名：项目规范");

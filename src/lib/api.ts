@@ -92,7 +92,8 @@ export interface WriteResult {
  * 一份数据同时供三处使用：文件树（**含空目录**）、wiki 语法的「文件名 → 路径」索引、
  * 笔记计数。目录条目不可少——空目录如果不返回，文件树里就根本没有这个节点。
  */
-export const listEntries = (vault: string) => invoke<EntryMeta[]>("list_entries", { vault });
+export const listEntries = (vault: string, includeQuicknote = false) =>
+  invoke<EntryMeta[]>("list_entries", { vault, includeQuicknote });
 
 export const readNote = (vault: string, path: string) =>
   invoke<NoteContent>("read_note", { vault, path });
@@ -595,6 +596,13 @@ export interface NoteZipEntry {
 /** 幂等创建仓库内目录（已存在直接成功，不改名）。 */
 export const ensureVaultDir = (vault: string, dir: string) =>
   invoke<string>("ensure_vault_dir", { vault, dir });
+
+/**
+ * 把仓库根的功能/设置文件迁进 `.quicknote/`（0.39.53）：幂等，目标已存在则跳过。
+ * 返回本次实际移动的文件名。
+ */
+export const migrateQuicknoteFiles = (vault: string) =>
+  invoke<string[]>("migrate_quicknote_files", { vault });
 
 /**
  * 导出笔记压缩包（0.39.50）：正文由前端传入（引用已改写为包内路径），

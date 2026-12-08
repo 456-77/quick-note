@@ -402,13 +402,13 @@ try {
     await key(ws, { mod: CTRL, key: "Enter" }, "Enter", 13);
     const saved = await waitFor(ws, `(document.querySelector('.add-word-message')?.textContent ?? '').includes('已保存')`, 6000);
     check(saved, "收录成功提示（0.34.2 文案=已保存）", await evaluate(ws, `document.querySelector('.add-word-message')?.textContent ?? ''`));
-    const ddlFile = join(vaultA, "数据库表DDL.md");
+    const ddlFile = join(vaultA, ".quicknote", "数据库表DDL.md");
     let fileOk = false;
     for (let i = 0; i < 20 && !fileOk; i += 1) {
       fileOk = existsSync(ddlFile);
       if (!fileOk) await sleep(300);
     }
-    check(fileOk, "仓库根出现「数据库表DDL.md」");
+    check(fileOk, ".quicknote 出现「数据库表DDL.md」");
     if (fileOk) {
       const text = readFileSync(ddlFile, "utf8");
       check(text.includes("CREATE TABLE ids_qn31_tab") && text.includes("批测表"), "DDL 笔记含完整语句");
@@ -555,7 +555,7 @@ try {
     await key(ws, { mod: CTRL, key: "Enter" }, "Enter", 13);
     const savedJava = await waitFor(ws, `(document.querySelector('.add-word-message')?.textContent ?? '').includes('已保存')`, 6000);
     check(savedJava, "类收录成功", await evaluate(ws, `document.querySelector('.add-word-message')?.textContent ?? ''`));
-    const javaFile = join(vaultA, "Java实体.md");
+    const javaFile = join(vaultA, ".quicknote", "Java实体.md");
     let javaOk = false;
     let javaText = "";
     for (let i = 0; i < 20 && !javaOk; i += 1) {
@@ -566,7 +566,7 @@ try {
       }
       if (!javaOk) await sleep(300);
     }
-    check(javaOk, "Java实体.md 落盘且带 // @tags: 测试项目A（未分组区，0.39.17）", javaText.slice(0, 120));
+    check(javaOk, ".quicknote/Java实体.md 落盘且带 // @tags: 测试项目A（未分组区，0.39.17）", javaText.slice(0, 120));
 
     // 0.39.21 同名新增：再收一份**同名不同内容**的类（默认 append）→ 两份并存
     await evaluate(ws, `(() => {
@@ -639,7 +639,7 @@ try {
     //    两条断言拖成了假失败）。
     //    0.39.29 起 fixture **刻意保留旧式 ## 段落**：应用加载库时会把它迁移成
     //    块内 @tags 行——chips/下拉标签断言能过就等于端到端验证了迁移通道
-    appendFileSync(join(vaultA, "数据库表DDL.md"), "\n## 测试项目B\n\n```sql\n-- @time: 2026-01-01 10:00\nCREATE TABLE ids_qn31_tab (\n  name varchar(10) COMMENT 'B项目版'\n);\n```\n");
+    appendFileSync(join(vaultA, ".quicknote", "数据库表DDL.md"), "\n## 测试项目B\n\n```sql\n-- @time: 2026-01-01 10:00\nCREATE TABLE ids_qn31_tab (\n  name varchar(10) COMMENT 'B项目版'\n);\n```\n");
     await evaluate(ws, `(() => {
       const view = window.__qnView;
       view?.dispatch({ changes: { from: 0, to: 0, insert: "标签行 #测试项目B\\n" } });
@@ -681,7 +681,7 @@ try {
       chipsOk = !!tipUp && await evaluate(ws, `!!document.querySelector('.qn-ddl-tip-project-btn') && document.querySelectorAll('.qn-ddl-tip-project-item').length >= 2`);
       if (!chipsOk && i >= 12) {
         // 诊断：磁盘上的库文件 vs 页面里弹窗的实态（门禁排查用，不影响判定）
-        const ddlOnDisk = readFileSync(join(vaultA, "数据库表DDL.md"), "utf8");
+        const ddlOnDisk = readFileSync(join(vaultA, ".quicknote", "数据库表DDL.md"), "utf8");
         const diag = await evaluate(ws, `({
           tip: !!document.querySelector('.qn-ddl-tip'),
           options: document.querySelectorAll('.qn-ddl-tip-project-item').length,
@@ -830,7 +830,7 @@ try {
     const tagSaved = await waitFor(ws, `(document.querySelector('.lib-page .cm-toast')?.textContent ?? '').includes('标签')`, 6000).catch(() => false);
     check(tagSaved, '抽屉内 Enter 添加标签 → 落盘提示（0.39）', await evaluate(ws, `document.querySelector('.lib-page .cm-toast')?.textContent ?? ''`));
     await sleep(400);
-    const ddlDisk1 = readFileSync(join(vaultA, "数据库表DDL.md"), "utf8");
+    const ddlDisk1 = readFileSync(join(vaultA, ".quicknote", "数据库表DDL.md"), "utf8");
     check(/- @tags: 测试项目B, 批测标签C/.test(ddlDisk1), '标签行落盘 -- @tags: 测试项目B, 批测标签C（0.39）', ddlDisk1.match(/@tags:[^\n]*/g)?.join(' | ') ?? '');
     // 抽屉里 × 移除刚加的标签
     const removeTag = await evaluate(ws, `(() => { const tag = [...document.querySelectorAll('.lib-page .cm-drawer .cm-tag')].find((el) => el.textContent.includes('批测标签C')); tag?.querySelector('.cm-tag-x')?.click(); return !!tag; })()`);
@@ -854,7 +854,7 @@ try {
     const rowTagSaved = await waitFor(ws, `(document.querySelector('.lib-page .cm-toast')?.textContent ?? '').includes('批测行内标签')`, 6000).catch(() => false);
     check(rowTagSaved, '行内输入 Enter 添加标签 → 落盘（0.39 二轮）', await evaluate(ws, `document.querySelector('.lib-page .cm-toast')?.textContent ?? ''`));
     await sleep(300);
-    const ddlDiskRow = readFileSync(join(vaultA, "数据库表DDL.md"), "utf8");
+    const ddlDiskRow = readFileSync(join(vaultA, ".quicknote", "数据库表DDL.md"), "utf8");
     check(/- @tags: .*批测行内标签/.test(ddlDiskRow), '行内标签落盘', ddlDiskRow.match(/@tags:[^\n]*/g)?.join(' | ') ?? '');
     await sleep(250);
     // 批量：勾选两条 → 批量栏（cm-toolbar.is-batch）→ 添加标签
@@ -873,7 +873,7 @@ try {
     const bulkSaved = await waitFor(ws, `(document.querySelector('.lib-page .cm-toast')?.textContent ?? '').includes('添加标签')`, 6000).catch(() => false);
     check(bulkSaved, '批量添加标签成功（0.39）', await evaluate(ws, `document.querySelector('.lib-page .cm-toast')?.textContent ?? ''`));
     await sleep(300);
-    const ddlDisk2 = readFileSync(join(vaultA, "数据库表DDL.md"), "utf8");
+    const ddlDisk2 = readFileSync(join(vaultA, ".quicknote", "数据库表DDL.md"), "utf8");
     const tagLines = ddlDisk2.match(/@tags:[^\n]*/g) ?? [];
     check(tagLines.filter((line) => line.includes('批测批量标签')).length === 2, '两条语句都写入批量标签（0.39）', tagLines.join(' | '));
     // 0.39.29 项目段落退役：第 640 行追加的 `## 测试项目B` 段落在库加载时被
