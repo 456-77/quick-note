@@ -483,6 +483,8 @@ pub fn run() {
             xlsx_parse::parse_xlsx,
             xlsx_edit::edit_xlsx_cell,
             vault::write_binary,
+            vault::ensure_vault_dir,
+            vault::export_note_zip,
             watch::watch_vault,
             watch::allow_asset_dir,
             watch::allow_asset_any_dir,

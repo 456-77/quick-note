@@ -68,7 +68,7 @@ import {
   IconTerminal,
   IconX,
 } from "./components/icons";
-import { allowAssetAnyDir, allowAssetDir, appDataPaths, betaUpdateInstall, copyEntry, copyExternalIntoVault, copyPathsToClipboard, createFolder, createNote, defaultVaultDir, deleteEntry, focusVaultWindow, ensureDirectory, listDirImages, listVaults, localSyncedVaults, listEntries, moveEntry, onScreenshotHotkey, onVaultChanged, openedVaults, openLocalPath, pickDirectory, pickVault, readBinary, readClipboardFilePaths, readNote, readNoteOptional, registerOpenVault, renameEntry, openNewWindow, screenshotCapture, searchVault, setCustomDataDir, setScreenshotHotkey, startupFile, startupVault, unregisterOpenVault, vaultHomeGet, watchVault, writeAttachment, writeNote } from "./lib/api";
+import { allowAssetAnyDir, allowAssetDir, appDataPaths, betaUpdateInstall, copyEntry, copyExternalIntoVault, copyPathsToClipboard, createFolder, createNote, defaultVaultDir, deleteEntry, exportNoteZip, focusVaultWindow, ensureDirectory, ensureVaultDir, listDirImages, listVaults, localSyncedVaults, listEntries, moveEntry, onScreenshotHotkey, onVaultChanged, openedVaults, openLocalPath, pickDirectory, pickVault, readBinary, readClipboardFilePaths, readNote, readNoteOptional, registerOpenVault, renameEntry, openNewWindow, screenshotCapture, searchVault, setCustomDataDir, setScreenshotHotkey, startupFile, startupVault, unregisterOpenVault, vaultHomeGet, watchVault, writeAttachment, writeNote } from "./lib/api";
 import { isMobile } from "./lib/platform";
 import { MobileVaultGate, vaultHomeSkipped } from "./components/MobileVaultGate";
 import type { AppDataPaths, EntryMeta, NoteContent, VaultInfo } from "./lib/api";
@@ -85,6 +85,16 @@ import { lineEndingLabel } from "./lib/lineEndings";
 import { clearEmbedCache, renderMarkdownToHtml, splitEmbedTarget } from "./lib/embed";
 import { applyMermaidTheme, clearMermaidCache, requestDecorationRefresh, setMermaidNotice, toggleableBlockAt } from "./lib/livePreview";
 import { EMPTY_CONTEXT, absoluteInVault, localAbsolutePath, resolveWikiRelative, type LivePreviewContext } from "./lib/paths";
+import {
+  applyRefEdits,
+  attachmentsToMove,
+  buildBundleRefEdits,
+  buildMovedRefEdits,
+  bundleAttachmentNames,
+  collectNoteAttachments,
+  normalizeAttachmentFolder,
+  type NoteAttachmentRef,
+} from "./lib/noteBundle.ts";
 import { menuRefClampedToViewport } from "./lib/menuClamp";
 import { bgSettingsFor, getSettings, onSettingsChange, updateBgSettings, updateSettings, takeLegacyAttachmentFolder, type Settings } from "./lib/settings";
 import { allBindings, COMMAND_KEYS, formatKey, matchCommand, onHotkeysChange } from "./lib/hotkeys";
@@ -533,6 +543,18 @@ export default function App() {
   /** 待确认的删除（0.39.28 起支持批量：文件树多选后菜单「删除 N 项」）。 */
   const [pendingDelete, setPendingDelete] = useState<{
     targets: Array<{ path: string; isDir: boolean }>;
+  } | null>(null);
+  /**
+   * 待确认的附件整理（0.39.50，12-07 用户需求）：先扫描出引用数量给用户确认，
+   * 再移动文件并改写正文——批量移动是显式动作，不能点一下就直接执行。
+   */
+  const [pendingAttachmentMove, setPendingAttachmentMove] = useState<{
+    path: string;
+    folder: string;
+    content: string;
+    hasBom: boolean;
+    refs: NoteAttachmentRef[];
+    sources: string[];
   } | null>(null);
   /**
    * 右侧面板当前页签：日历 / 目录 / 统计。
@@ -1273,6 +1295,33 @@ export default function App() {
       setStatus(known ? `已加入工作文件 · ${group}` : "已加入工作文件");
     },
     [workingFiles, workingFileGroups, workingGroups, persistWorkingFiles, persistWorkingGroups],
+  );
+
+  /** 工作文件拖拽归类（0.39.50，12-07 用户需求「工作文件要支持拖动，改变其所在分类」）：
+      把一批文件归到 group（空串 = 根目录）。已在目标分类的跳过，不重复落盘。 */
+  const assignWorkingFilesGroup = useCallback(
+    (paths: string[], group: string) => {
+      const known = group !== "" && workingGroups.includes(group);
+      const key = known ? group : "";
+      const nextPaths = { ...workingFileGroups };
+      let changed = 0;
+      for (const path of paths) {
+        if (!workingFiles.includes(path)) continue;
+        const current = nextPaths[path] ?? "";
+        if (current === key) continue;
+        if (key) nextPaths[path] = key;
+        else delete nextPaths[path];
+        changed += 1;
+      }
+      if (changed === 0) return;
+      persistWorkingGroups(workingGroups, nextPaths);
+      setStatus(
+        key
+          ? `已把 ${changed} 个文件移到分类「${key}」`
+          : `已把 ${changed} 个文件移到根目录`,
+      );
+    },
+    [workingFiles, workingFileGroups, workingGroups, persistWorkingGroups],
   );
 
   /** 新建分类（可同时把 path 加入该分类）。重名直接拒绝。 */
@@ -7703,6 +7752,170 @@ export default function App() {
     }
   }, [vault, notice, settings.exportFolder]);
 
+  /**
+   * 读取笔记的当前内容（优先编辑器状态，其次磁盘）——0.39.50 附件整理/导出共用。
+   * `dirty` 交给调用方决定：整理附件要先保存，导出则允许带上未保存内容。
+   */
+  const noteBufferFor = useCallback(
+    async (
+      path: string,
+    ): Promise<{ content: string; hasBom: boolean; dirty: boolean } | null> => {
+      if (!vault) return null;
+      const meta = openTabsRef.current.find((tab) => tab.path === path);
+      const stored = stateStore.current.get(path);
+      const dirty =
+        dirtyTabs.current.has(path) || (activeTabRef.current === path && dirtyRef.current);
+      if (stored && meta) {
+        return { content: stored.sliceDoc(), hasBom: meta.hasBom, dirty };
+      }
+      const note = await readNote(vault, path);
+      return { content: note.content, hasBom: note.hasBom, dirty };
+    },
+    [vault],
+  );
+
+  /**
+   * 右键「整理附件到附件目录…」（0.39.50，12-07 用户需求）：
+   * 先扫描引用并弹确认横幅，确认后才移动（见 confirmAttachmentMove）。
+   */
+  const prepareAttachmentMove = useCallback(
+    async (path: string) => {
+      if (!vault) return;
+      try {
+        const buffer = await noteBufferFor(path);
+        if (!buffer) return;
+        if (buffer.dirty) {
+          notice("请先保存该笔记，再整理附件", "error");
+          return;
+        }
+        const folder = normalizeAttachmentFolder(dailyRef.current.settings.pastedImageFolder);
+        const files = new Set(entries.filter((entry) => !entry.isDir).map((entry) => entry.path));
+        const refs = collectNoteAttachments(buffer.content, path, resourcesRef.current, (candidate) =>
+          files.has(candidate),
+        );
+        const sources = attachmentsToMove(refs, folder);
+        if (sources.length === 0) {
+          notice("没有需要整理的附件（引用的附件都已在附件目录里）");
+          return;
+        }
+        setPendingAttachmentMove({
+          path,
+          folder,
+          content: buffer.content,
+          hasBom: buffer.hasBom,
+          refs,
+          sources,
+        });
+      } catch (e) {
+        setError(`整理附件失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [vault, entries, noteBufferFor, notice],
+  );
+
+  /** 确认整理：移动附件到附件目录 → 改写正文引用 → 落盘。 */
+  const confirmAttachmentMove = useCallback(async () => {
+    const pending = pendingAttachmentMove;
+    if (!pending || !vault) return;
+    setPendingAttachmentMove(null);
+    try {
+      // 扫描到确认之间用户可能又改了这篇笔记：脏了就停手，避免覆盖未保存内容
+      const dirty =
+        dirtyTabs.current.has(pending.path) ||
+        (activeTabRef.current === pending.path && dirtyRef.current);
+      if (dirty) {
+        notice("笔记已有未保存修改，已取消整理", "error");
+        return;
+      }
+      if (pending.folder) await ensureVaultDir(vault, pending.folder);
+      const moved = new Map<string, string>();
+      for (const source of pending.sources) {
+        try {
+          moved.set(source, await moveEntry(vault, source, pending.folder));
+        } catch {
+          // 单个文件失败（被占用/手动移走）不影响其余附件
+        }
+      }
+      if (moved.size === 0) {
+        setError("附件移动失败：没有文件被移动");
+        return;
+      }
+      const edits = buildMovedRefEdits(pending.refs, moved, pending.path);
+      await writeNote(
+        vault,
+        pending.path,
+        applyRefEdits(pending.content, edits),
+        pending.hasBom,
+      );
+      await refresh(vault);
+      setStatus(
+        `已移动 ${moved.size} 个附件到「${pending.folder || "仓库根目录"}」，更新 ${edits.length} 处引用`,
+      );
+    } catch (e) {
+      setError(`整理附件失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [pendingAttachmentMove, vault, refresh, notice]);
+
+  /**
+   * 右键「导出 Markdown 压缩包…」（0.39.50，12-07 用户需求）：
+   * 包内 = 笔记（放根）+ 引用到的图片/附件（放 attachments/），导出副本里的
+   * 链接会改写成包内相对路径；正文用编辑器当前内容（含未保存编辑）。
+   */
+  const exportNoteBundle = useCallback(
+    async (path: string) => {
+      if (!vault) return;
+      try {
+        const buffer = await noteBufferFor(path);
+        if (!buffer) return;
+        const files = new Set(entries.filter((entry) => !entry.isDir).map((entry) => entry.path));
+        const refs = collectNoteAttachments(buffer.content, path, resourcesRef.current, (candidate) =>
+          files.has(candidate),
+        );
+        const sources = [...new Set(refs.map((ref) => ref.source))];
+        const names = bundleAttachmentNames(sources);
+        const noteName = baseNameOf(path);
+        const noteContent = applyRefEdits(buffer.content, buildBundleRefEdits(refs, names));
+        const stem = noteName.replace(/\.md$/i, "");
+
+        // 预填目录：上次导出目录 > 设置里的导出目录（不存在时先建出来）
+        let lastDir = localStorage.getItem("quicknote.zipExportDir") ?? "";
+        if (!lastDir && settings.exportFolder) {
+          lastDir = `${vault}/${settings.exportFolder}`;
+          try {
+            await ensureVaultDir(vault, settings.exportFolder);
+          } catch {
+            // 预填失败不影响用户手动选目录
+          }
+        }
+        const { save } = await import("@tauri-apps/plugin-dialog");
+        const picked = await save({
+          defaultPath: `${lastDir ? `${lastDir.replace(/[\\/]+$/, "")}/` : ""}${stem}.zip`,
+          filters: [{ name: "ZIP 压缩包", extensions: ["zip"] }],
+        });
+        if (typeof picked !== "string") {
+          setStatus("已取消导出");
+          return;
+        }
+        const dir = picked.slice(0, Math.max(picked.lastIndexOf("/"), picked.lastIndexOf("\\")));
+        if (dir) localStorage.setItem("quicknote.zipExportDir", dir);
+
+        const zipEntries = [...names].map(([source, name]) => ({
+          name: `attachments/${name}`,
+          path: source,
+        }));
+        await exportNoteZip(vault, noteName, noteContent, zipEntries, picked);
+        setStatus(
+          `已导出「${noteName}」${zipEntries.length > 0 ? `（含 ${zipEntries.length} 个附件）` : ""}：${picked}`,
+        );
+        const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+        await revealItemInDir(picked).catch(() => {});
+      } catch (e) {
+        setError(`导出压缩包失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [vault, entries, noteBufferFor, settings.exportFolder],
+  );
+
   // ------------------------------------------------------------------ 周回顾
 
   /**
@@ -9390,6 +9603,7 @@ export default function App() {
       workingGroups={workingGroups}
       workingFileGroups={workingFileGroups}
       onWorkingGroupMenu={(group, x, y) => setWorkingGroupMenu({ group, x, y })}
+      onMoveToGroup={(paths, group) => assignWorkingFilesGroup(paths, group)}
       hiddenDirs={hiddenDirs}
       focusDir={treeFocusDir}
       onFocusClear={() => setTreeFocusDir(null)}
@@ -10415,6 +10629,22 @@ export default function App() {
         </div>
       )}
 
+      {pendingAttachmentMove && (
+        <div className="banner banner-warn">
+          <span>
+            「{baseNameOf(pendingAttachmentMove.path)}」有 {pendingAttachmentMove.sources.length}{" "}
+            个附件要移动到「{pendingAttachmentMove.folder || "仓库根目录"}」，并更新正文引用。移动后链接会自动改写。
+          </span>
+          <span className="spacer" />
+          <button type="button" className="btn" onClick={() => void confirmAttachmentMove()}>
+            移动并更新引用
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => setPendingAttachmentMove(null)}>
+            取消
+          </button>
+        </div>
+      )}
+
       {vaultMenu && (
         <>
           {/* 点空白处关闭菜单 */}
@@ -10572,6 +10802,28 @@ export default function App() {
                 }}
               >
                 复制仓库相对路径
+              </button>
+            )}
+            {!menuMultiPaths && !menu.isDir && isMarkdownPath(menu.path) && (
+              <button
+                type="button"
+                onClick={() => {
+                  void prepareAttachmentMove(menu.path);
+                  setMenu(null);
+                }}
+              >
+                整理附件到附件目录…
+              </button>
+            )}
+            {!menuMultiPaths && !menu.isDir && isMarkdownPath(menu.path) && (
+              <button
+                type="button"
+                onClick={() => {
+                  void exportNoteBundle(menu.path);
+                  setMenu(null);
+                }}
+              >
+                导出 Markdown 压缩包…
               </button>
             )}
             {!menuMultiPaths && menu.isDir && (

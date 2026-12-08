@@ -593,6 +593,7 @@ export default function FileTree({
   workingGroups,
   workingFileGroups,
   onWorkingGroupMenu,
+  onMoveToGroup,
   hiddenDirs,
   focusDir,
   onFocusClear,
@@ -624,6 +625,8 @@ export default function FileTree({
   workingFileGroups?: Record<string, string>;
   /** 分类头的 ⋯ / 右键菜单（重命名、删除），由 App 弹菜单。 */
   onWorkingGroupMenu?: (group: string, x: number, y: number) => void;
+  /** 工作文件视图里把拖拽的行归到某个分类（空串 = 根目录），由 App 落盘。 */
+  onMoveToGroup?: (paths: string[], group: string) => void;
   /** 被隐藏的一级目录集合（目录筛选，0.20 用户反馈：目录太多干扰阅读）。 */
   hiddenDirs?: ReadonlySet<string>;
   /** 「只显示选定目录」焦点（0.36.1 用户反馈，移动端大仓库）：只列该目录子树。 */
@@ -666,6 +669,10 @@ export default function FileTree({
   /** 工作文件视图里折叠起来的分类（0.39.48 用户反馈「工作文件页面的分类要
    *  类似文件列表页要有层级关系」：分类头变成可折叠的树节点）。 */
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  /** 正在被拖拽悬停的分类 / 根目录（0.39.50 用户需求「工作文件要支持拖动，
+   *  改变其所在分类」）。 */
+  const [groupDrop, setGroupDrop] = useState<string | null>(null);
+  const [workingRootDrop, setWorkingRootDrop] = useState(false);
   const toggleGroupCollapsed = (key: string) => {
     setCollapsedGroups((prev) => {
       const next = new Set(prev);
@@ -733,10 +740,13 @@ export default function FileTree({
     // 顶部，不再出现「根分类」标题；分类里也只列文件本身，不把文件所在目录
     // 建成树节点（目录树只属于文件列表页）。分类头仍保留折叠能力。
     const rootNodes = all.filter((node) => !groupNames.includes(groupOf[node.path]));
-    const renderRow = (node: TreeNode) => (
+    // 0.39.50（12-07 用户反馈「工作文件要有缩进体现层级关系」）：分类里的文件
+    // 缩进一级（42 = 文件列表页 depth 1 的口径），分类头与文件不再同层。
+    const renderRow = (node: TreeNode, indent?: number) => (
       <NoteRow
         key={node.path}
         node={node}
+        indent={indent}
         active={node.path === activePath}
         favorite={favoriteSet.has(node.path)}
         selected={selectedSet.has(node.path)}
@@ -753,7 +763,9 @@ export default function FileTree({
       const collapsed = collapsedGroups.has(label);
       return (
         <div
-          className={`tree-item tree-group-head${collapsed ? " is-collapsed" : ""}`}
+          className={`tree-item tree-group-head${collapsed ? " is-collapsed" : ""}${
+            groupDrop === label ? " is-drop" : ""
+          }`}
           role="button"
           tabIndex={0}
           aria-expanded={!collapsed}
@@ -794,13 +806,37 @@ export default function FileTree({
     };
     const renderGroupBody = (label: string, nodes: TreeNode[]) =>
       collapsedGroups.has(label) ? null : nodes.length > 0 ? (
-        nodes.map(renderRow)
+        nodes.map((node) => renderRow(node, 42))
       ) : (
         <div className="tree-empty tree-group-empty">分类为空。右键文件「移到分类…」放进来。</div>
       );
     return (
       <div
-        className="tree is-filtered"
+        className={`tree is-filtered${workingRootDrop ? " is-root-drop" : ""}`}
+        onDragOver={(event) => {
+          // 分类容器自己接住拖放（见下方 .tree-group）；这里只认空白=根目录
+          if (!event.dataTransfer.types.includes(TREE_DRAG_MIME)) return;
+          if ((event.target as HTMLElement).closest(".tree-group")) {
+            setWorkingRootDrop(false);
+            return;
+          }
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          setWorkingRootDrop(true);
+        }}
+        onDragLeave={(event) => {
+          const next = event.relatedTarget as Node | null;
+          if (!next || !event.currentTarget.contains(next)) setWorkingRootDrop(false);
+        }}
+        onDrop={(event) => {
+          setWorkingRootDrop(false);
+          if ((event.target as HTMLElement).closest(".tree-group")) return;
+          const source = event.dataTransfer.getData(TREE_DRAG_MIME);
+          if (!source) return;
+          event.preventDefault();
+          const paths = parseDragPaths(source);
+          if (paths.length > 0) onMoveToGroup?.(paths, "");
+        }}
         onContextMenu={(event) => {
           // 0.39.38：条目自己带右键菜单（冒泡上来直接放过），空白/空态区域
           // 交给 App 的工作区菜单（新建分类 / 清空工作文件）
@@ -813,11 +849,35 @@ export default function FileTree({
             工作文件还是空的。在文件或标签头上右键「添加到工作文件」。
           </div>
         )}
-        {rootNodes.map(renderRow)}
+        {rootNodes.map((node) => renderRow(node))}
         {groupNames.map((name) => {
           const nodes = all.filter((node) => groupOf[node.path] === name);
           return (
-            <div key={name} className="tree-group">
+            <div
+              key={name}
+              className="tree-group"
+              onDragOver={(event) => {
+                if (!event.dataTransfer.types.includes(TREE_DRAG_MIME)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                event.dataTransfer.dropEffect = "move";
+                setGroupDrop(name);
+              }}
+              onDragLeave={(event) => {
+                const next = event.relatedTarget as Node | null;
+                if (!next || !event.currentTarget.contains(next)) {
+                  setGroupDrop((current) => (current === name ? null : current));
+                }
+              }}
+              onDrop={(event) => {
+                if (!event.dataTransfer.types.includes(TREE_DRAG_MIME)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                setGroupDrop(null);
+                const paths = parseDragPaths(event.dataTransfer.getData(TREE_DRAG_MIME));
+                if (paths.length > 0) onMoveToGroup?.(paths, name);
+              }}
+            >
               {renderGroupHead(name, nodes.length)}
               {renderGroupBody(name, nodes)}
             </div>

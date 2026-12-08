@@ -143,6 +143,10 @@ echo "=== 18f/20 终端面板路径逻辑（0.39.47） ==="
 node --experimental-strip-types --no-warnings scripts/verify-terminal.mjs
 
 echo
+echo "=== 18g/20 附件整理与压缩包导出（0.39.50） ==="
+node --experimental-strip-types --no-warnings scripts/verify-note-bundle.mjs
+
+echo
 echo "=== 19/19 比对基线：确认文件未被改动 ==="
 bash scripts/verify-roundtrip.sh check "$VAULT"
 

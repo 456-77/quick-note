@@ -586,6 +586,28 @@ export const writeBinary = (vault: string, path: string, dataBase64: string) =>
     dataBase64,
   });
 
+/** 压缩包内的一条附件：包内名称 + 仓库相对路径。 */
+export interface NoteZipEntry {
+  name: string;
+  path: string;
+}
+
+/** 幂等创建仓库内目录（已存在直接成功，不改名）。 */
+export const ensureVaultDir = (vault: string, dir: string) =>
+  invoke<string>("ensure_vault_dir", { vault, dir });
+
+/**
+ * 导出笔记压缩包（0.39.50）：正文由前端传入（引用已改写为包内路径），
+ * 附件从仓库逐条读取。返回压缩包字节数。
+ */
+export const exportNoteZip = (
+  vault: string,
+  noteName: string,
+  noteContent: string,
+  entries: NoteZipEntry[],
+  dest: string,
+) => invoke<number>("export_note_zip", { vault, noteName, noteContent, entries, dest });
+
 /**
  * 订阅仓库变化事件。回调收到的是仓库相对路径列表（已去抖、已排序）。
  * 返回取消订阅函数。

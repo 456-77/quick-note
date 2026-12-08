@@ -1762,6 +1762,92 @@ pub async fn sync_scan_attachments(
     .map_err(|e| format!("扫描线程失败: {e}"))?
 }
 
+/// 幂等创建仓库内目录（0.39.50 整理附件用）：已存在直接成功，不改名、不加序号。
+#[tauri::command(async)]
+pub fn ensure_vault_dir(vault: String, dir: String) -> Result<String, String> {
+    let clean = dir.replace('\\', "/").trim_matches('/').to_string();
+    if clean.is_empty() {
+        return Ok(String::new());
+    }
+    let root = vault_root(&vault)?;
+    let target = resolve_new(&root, &clean)?;
+    fs::create_dir_all(&target).map_err(|e| format!("创建目录失败: {e}"))?;
+    Ok(clean)
+}
+
+/// 压缩包内条目：包内名称 + 仓库相对路径（附件）。
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteZipEntry {
+    pub name: String,
+    pub path: String,
+}
+
+/// zip 条目名校验：统一正斜杠，禁止绝对路径、空段与 `..`。
+fn zip_entry_name(name: &str) -> Result<String, String> {
+    let clean = name.replace('\\', "/");
+    if clean.is_empty() || clean.starts_with('/') {
+        return Err(format!("压缩包条目名不合法: {name}"));
+    }
+    if clean
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return Err(format!("压缩包条目名不合法: {name}"));
+    }
+    Ok(clean)
+}
+
+/// 导出笔记压缩包（0.39.50，12-07 用户需求「导出成 md 文件，压缩包（md 文件+图片和附件）」）。
+///
+/// 正文由前端传入（可包含未保存的编辑，且引用已改写成包内路径）；附件按
+/// `entries` 逐条从仓库读取。包内布局：笔记在根、附件在 `attachments/`。
+#[tauri::command(async)]
+pub fn export_note_zip(
+    vault: String,
+    note_name: String,
+    note_content: String,
+    entries: Vec<NoteZipEntry>,
+    dest: String,
+) -> Result<u64, String> {
+    use std::io::Write;
+
+    if dest.trim().is_empty() {
+        return Err("导出路径为空".into());
+    }
+    let root = vault_root(&vault)?;
+    let file = fs::File::create(&dest).map_err(|e| format!("创建压缩包失败: {e}"))?;
+    let mut writer = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .unix_permissions(0o644);
+
+    writer
+        .start_file(zip_entry_name(&note_name)?, options)
+        .map_err(|e| format!("写入压缩包失败: {e}"))?;
+    writer
+        .write_all(note_content.as_bytes())
+        .map_err(|e| format!("写入压缩包失败: {e}"))?;
+
+    for entry in entries {
+        let source = resolve_existing(&root, &entry.path)?;
+        if !source.is_file() {
+            return Err(format!("附件不是文件: {}", entry.path));
+        }
+        let bytes = fs::read(&source).map_err(|e| format!("读取附件失败 {}: {e}", entry.path))?;
+        writer
+            .start_file(zip_entry_name(&entry.name)?, options)
+            .map_err(|e| format!("写入压缩包失败: {e}"))?;
+        writer
+            .write_all(&bytes)
+            .map_err(|e| format!("写入压缩包失败: {e}"))?;
+    }
+
+    writer.finish().map_err(|e| format!("收尾压缩包失败: {e}"))?;
+    Ok(fs::metadata(&dest).map(|meta| meta.len()).unwrap_or(0))
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2055,6 +2141,82 @@ mod tests {
         // 点开头的目录整体不同步（.trash 里的东西不该上云）
         assert!(!is_attachment_path(".trash/图.png"));
         assert!(!is_attachment_path("a/.hidden/图.png"));
+    }
+
+    #[test]
+    fn zip_entry_names_are_sanitized() {
+        assert_eq!(
+            zip_entry_name("attachments/a.png").unwrap(),
+            "attachments/a.png"
+        );
+        assert_eq!(
+            zip_entry_name("attachments\\a.png").unwrap(),
+            "attachments/a.png"
+        );
+        assert!(zip_entry_name("../a.png").is_err());
+        assert!(zip_entry_name("/abs.png").is_err());
+        assert!(zip_entry_name("a//b.png").is_err());
+        assert!(zip_entry_name("a/./b.png").is_err());
+        assert!(zip_entry_name("").is_err());
+    }
+
+    #[test]
+    fn ensure_vault_dir_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("qn-mkdir-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let vault = dir.to_string_lossy().to_string();
+        assert_eq!(
+            ensure_vault_dir(vault.clone(), "attachments".into()).unwrap(),
+            "attachments"
+        );
+        // 第二次不能变成 attachments 1
+        assert_eq!(
+            ensure_vault_dir(vault.clone(), "attachments".into()).unwrap(),
+            "attachments"
+        );
+        assert!(dir.join("attachments").is_dir());
+        // 空目录名 = 仓库根，什么都不建
+        assert_eq!(ensure_vault_dir(vault, "".into()).unwrap(), "");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exports_note_zip_with_attachments() {
+        let dir = std::env::temp_dir().join(format!("qn-zip-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("attachments")).unwrap();
+        fs::write(dir.join("a.md"), "# a").unwrap();
+        fs::write(dir.join("attachments/x.png"), b"PNG").unwrap();
+        let dest = dir.join("out.zip");
+        let bytes = export_note_zip(
+            dir.to_string_lossy().to_string(),
+            "a.md".into(),
+            "![x](attachments/x.png)".into(),
+            vec![NoteZipEntry {
+                name: "attachments/x.png".into(),
+                path: "attachments/x.png".into(),
+            }],
+            dest.to_string_lossy().to_string(),
+        )
+        .unwrap();
+        assert!(bytes > 0, "zip 应有内容");
+        let file = fs::File::open(&dest).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        let mut names = Vec::new();
+        for index in 0..zip.len() {
+            names.push(zip.by_index(index).unwrap().name().unwrap().to_string());
+        }
+        assert!(names.contains(&"a.md".to_string()), "笔记在包根");
+        assert!(
+            names.contains(&"attachments/x.png".to_string()),
+            "附件在 attachments/ 下"
+        );
+        let mut body = String::new();
+        use std::io::Read;
+        zip.by_name("a.md").unwrap().read_to_string(&mut body).unwrap();
+        assert_eq!(body, "![x](attachments/x.png)");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1386,7 +1386,8 @@ div.tree-item:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 .tree-group-empty {
-  padding-left: 28px;
+  /* 0.39.50：分类内文件缩进 42px（depth 1），空态提示同口径 */
+  padding-left: 42px;
 }
 
 /* 分类输入浮层（新建/重命名分类） */
