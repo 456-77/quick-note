@@ -33,7 +33,7 @@ import type {
   EditorEditResult,
   ToolRuntime,
 } from "../lib/ai/types";
-import { aiConfig, aiConfigured, aiTestConnection, fetchAiModels } from "../lib/aiVision";
+import { aiConfig, aiTestConnection, fetchAiModels } from "../lib/aiVision";
 import { mergeModelInfos, newProviderId, providerGroups, providerNameFromBaseUrl, type ProviderGroup } from "../lib/ai/providers";
 import { AI_PROVIDER_PRESETS, type AiProviderPreset } from "../lib/ai/providerPresets";
 import { formatTokens, type TokenUsage } from "../lib/ai/tokens";
@@ -2304,7 +2304,11 @@ export default function AiChatPanel({
             rows={2}
             spellCheck={false}
             value={input}
-            placeholder={aiConfigured() ? "提出后续修改要求" : "发送任意消息开始配置模型…"}
+            placeholder={
+              sessionCfg.baseUrl && sessionCfg.apiKey && sessionCfg.model
+                ? "提出后续修改要求"
+                : "发送任意消息开始配置模型…"
+            }
             onPaste={handlePaste}
             onChange={(event) => {
               const value = event.target.value;
