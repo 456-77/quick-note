@@ -916,6 +916,19 @@ kbd {
   text-align: center;
   pointer-events: none;
 }
+/* AI 后台完成红点（0.39.55，12-10 用户反馈「收起 agent 面板，后台执行完后
+   这里展示一个红点」）：与收藏数徽标同位，纯圆点无数字 */
+.side-strip-badge.is-dot {
+  width: 8px;
+  height: 8px;
+  min-width: 0;
+  padding: 0;
+  top: 6px;
+  right: 6px;
+  bottom: auto;
+  background: #e5484d;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--panel) 82%, transparent);
+}
 
 /* 左栏的名称筛选框 */
 .sidebar-filter {
@@ -1797,17 +1810,22 @@ div.tree-item:focus-visible {
   border: 1px solid var(--border);
 }
 
-/* 文档类预览用白纸底色（文档本身是白底黑字） */
+/* 文档类预览（Word 自带白纸底色）。
+   0.39.55（12-10 用户反馈「docx 预览文件，两侧还是有很大空白，还有 docx 文件
+   只支持上下移动页面，不支持左右移动」）：此前宿主 `max-width:860px` 居中 +
+   自身 `overflow-x:auto`——宽窗口两侧永远留大片空白；放大后横向滚动发生在
+   宿主内部，预览容器（body）的 scrollLeft 不动，手型拖动/悬浮横滑条都拖不动。
+   改为铺满预览区、滚动统一交给 `.file-preview-body`（与 PDF 同一条滚动链路）。 */
 .file-preview-docx {
-  max-width: min(860px, 100%);
-  margin: 0 auto;
-  padding: 36px 40px;
-  background: #fff;
+  max-width: none;
+  margin: 0;
+  padding: 12px;
+  background: transparent;
   color: #222;
   border-radius: 6px;
   font-size: 14px;
   line-height: 1.75;
-  overflow-x: auto;
+  overflow: visible;
 }
 
 /* 0.39.51（12-08 用户反馈「预览 docx 时显示区域过小两边会被截断」）：
@@ -8808,6 +8826,21 @@ html.qn-mobile .ai-msg-tools {
   border-color: var(--accent);
   color: var(--accent);
 }
+/* 历史对话重命名（0.39.55，12-10 用户反馈「对话添加重命名功能」） */
+.ai-history-rename-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.ai-history-running {
+  color: var(--accent);
+}
 .ai-history-arch-toggle {
   width: 100%;
   margin-top: 4px;
@@ -8830,33 +8863,25 @@ html.qn-mobile .ai-msg-tools {
 }
 
 /* ---------------------------------------------------------------- 选中文本上下文 */
-/* 输入框上方：自动感应的「＋选中文本」入口 + 已挂上的 chip（可单个移除） */
-.ai-context-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  /* 0.39.54：常驻占位（内容条件出现/消失在固定面板里会挤压上方消息列表，
-     观感像抖动）。高度按 chip 实际高度留足。 */
-  min-height: 23px;
-  margin-bottom: 6px;
+/* 0.39.55（12-10 用户反馈「这个选中文本放进编辑框中」「这里空这么开干嘛」）：
+   chip 移进输入框内部（与附件卡片同一行样式），没有内容时不再常驻空占位。 */
+.ai-context-inline {
+  padding: 2px 1px 4px;
 }
-.ai-context-add {
-  display: inline-flex;
-  align-items: center;
+.ai-context-inline .ai-context-chip {
+  min-height: 20px;
+}
+/* 输入框底部工具条里的「选中文本」入口（有选区才出现，不占整行高度） */
+.ai-select-btn {
+  width: auto;
   gap: 3px;
-  padding: 3px 8px;
-  border: 1px dashed var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-dim);
+  padding: 0 6px;
   font: inherit;
   font-size: 11px;
-  cursor: pointer;
+  color: var(--text-dim);
 }
-.ai-context-add:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+.ai-select-btn span {
+  white-space: nowrap;
 }
 .ai-context-chip {
   display: inline-flex;

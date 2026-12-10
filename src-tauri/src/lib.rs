@@ -310,6 +310,46 @@ fn set_memory_usage_target(window: &tauri::WebviewWindow, low: bool) {
     });
 }
 
+/// 任务栏图标红点用的 overlay 图标（0.39.55，12-10 用户反馈「收起 agent 面板，
+/// 后台执行完后……底部软件图标也展示一个红点，参考 zcode」）：32×32 透明底 +
+/// 右下角红色圆点，Windows 任务栏会把它画在应用按钮的右下角。
+#[cfg(target_os = "windows")]
+fn badge_overlay_icon() -> tauri::image::Image<'static> {
+    const SIZE: u32 = 32;
+    const RADIUS: f32 = 7.0;
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    let center = SIZE as f32 - RADIUS - 2.0;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = x as f32 + 0.5 - center;
+            let dy = y as f32 + 0.5 - center;
+            if dx * dx + dy * dy <= RADIUS * RADIUS {
+                let idx = ((y * SIZE + x) * 4) as usize;
+                rgba[idx] = 235;
+                rgba[idx + 1] = 72;
+                rgba[idx + 2] = 77;
+                rgba[idx + 3] = 255;
+            }
+        }
+    }
+    tauri::image::Image::new_owned(rgba, SIZE, SIZE)
+}
+
+/// 设置/清除任务栏红点（只影响 Windows；移动端没有任务栏，静默忽略）。
+#[tauri::command]
+fn set_taskbar_badge(window: tauri::WebviewWindow, visible: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let icon = if visible { Some(badge_overlay_icon()) } else { None };
+        window.set_overlay_icon(icon).map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, visible);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // WebView2 启动参数与自定义数据目录都是桌面概念；移动端 WebView 由系统管理。
@@ -432,6 +472,7 @@ pub fn run() {
             startup_vault,
             startup_file,
             open_new_window,
+            set_taskbar_badge,
             open_vaults::open_vaults_register,
             open_vaults::open_vaults_unregister,
             open_vaults::open_vaults_list,

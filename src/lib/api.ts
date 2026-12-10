@@ -672,3 +672,9 @@ export const betaUpdateCheck = (manifestUrl: string) =>
  */
 export const betaUpdateInstall = (manifestUrl: string) =>
   invoke<void>("beta_update_install", { manifestUrl });
+
+// ---------------------------------------------------------------- 任务栏红点（0.39.55）
+
+/** 设置/清除任务栏图标红点（Windows overlay icon；其他平台静默忽略）。 */
+export const setTaskbarBadge = (visible: boolean) =>
+  invoke<void>("set_taskbar_badge", { visible });

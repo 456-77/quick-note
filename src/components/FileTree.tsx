@@ -63,7 +63,7 @@ const compareByDatePrefix = (a: string, b: string): number => {
   return compareFileNames(a, b);
 };
 
-export type LeftView = "files" | "favorites" | "working" | "recents";
+export type LeftView = "files" | "favorites" | "working" | "drafts" | "recents";
 
 /** 树内拖拽的 MIME 标记：dragover 时靠它区分「树内拖拽」与外部拖放。 */
 export const TREE_DRAG_MIME = "application/x-quicknote-tree-entry";
@@ -718,6 +718,12 @@ export default function FileTree({
       rest.sort(byName);
       return [...pinned, ...rest];
     }
+    if (view === "drafts") {
+      // 草稿视图：全仓库按文件名过滤（没打开过的草稿也要列出来）
+      return all
+        .filter((node) => /草稿/i.test(node.name))
+        .sort((a, b) => a.name.localeCompare(b.name, "zh"));
+    }
     // 最近：按打开顺序（recents 里已按新到旧），只显示还存在的
     return recents
       .map((path) => byPath.get(path))
@@ -914,6 +920,37 @@ export default function FileTree({
                 <IconStar size={14} className="tree-icon tree-icon-fav" />
               )
             }
+          />
+        ))}
+      </div>
+    );
+  }
+
+  if (view === "drafts") {
+    // 草稿视图（0.39.55，12-10 用户需求「新建一个功能标签，专门负责草稿」）：
+    // 聚合文件名含「草稿」的笔记（用户当前的「日期-项目-草稿.md」命名习惯），
+    // 平铺按名称排序，点开就是普通笔记，不额外建目录树。
+    const nodes = (flatNotes ?? []).filter((node) => /草稿/i.test(node.name));
+    return (
+      <div className="tree is-filtered">
+        {nodes.length === 0 && (
+          <div className="tree-empty">
+            还没有草稿。新建笔记时文件名带上「草稿」（例如 2026-12-10 项目-草稿.md）就会出现在这里。
+          </div>
+        )}
+        {nodes.map((node) => (
+          <NoteRow
+            key={node.path}
+            node={node}
+            active={node.path === activePath}
+            favorite={favoriteSet.has(node.path)}
+            selected={selectedSet.has(node.path)}
+            dragPaths={[...selectedSet]}
+            onOpen={onOpen}
+            onEntryClick={onEntryClick}
+            onContext={onContext}
+            onReveal={onReveal}
+            leading={<IconFileText size={14} className="tree-icon" />}
           />
         ))}
       </div>

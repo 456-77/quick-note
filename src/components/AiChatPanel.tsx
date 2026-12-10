@@ -34,7 +34,7 @@ import type {
   ToolRuntime,
 } from "../lib/ai/types";
 import { aiConfig, aiConfigured, aiTestConnection, fetchAiModels } from "../lib/aiVision";
-import { activeModelContextWindow, mergeModelInfos, newProviderId, providerGroups, providerNameFromBaseUrl, type ProviderGroup } from "../lib/ai/providers";
+import { mergeModelInfos, newProviderId, providerGroups, providerNameFromBaseUrl, type ProviderGroup } from "../lib/ai/providers";
 import { AI_PROVIDER_PRESETS, type AiProviderPreset } from "../lib/ai/providerPresets";
 import { formatTokens, type TokenUsage } from "../lib/ai/tokens";
 import { isMobile } from "../lib/platform";
@@ -95,6 +95,9 @@ export interface AiChatPanelProps {
   /** 周记素材通道（0.39.46 用户需求「agent 工具总结一周日记」）：给周一日期
    *  返回周标识、该周日记路径与周记文件路径。 */
   weekInfo?: (mondayISO: string) => { weekKey: string; dailyPaths: string[]; weeklyPath: string };
+  /** 面板不可见时后台完成一轮（0.39.55，12-10 用户反馈「收起 agent 面板，
+   *  后台执行完后这里展示一个红点」）。 */
+  onBackgroundDone?: () => void;
 }
 
 type ToolStatus = "running" | "waiting" | "ok" | "denied" | "error";
@@ -116,8 +119,16 @@ type Block = TextBlock | ToolBlock;
 type Turn =
   | { role: "user"; content: string; display?: string; attachments?: AttachmentMeta[] }
   /** elapsedMs：本轮从发问到收尾的耗时（0.39.44 用户需求「生成完后才有复制选项
-   *  和生成时间」）；旧历史没有这个字段，渲染时不显示时间。 */
-  | { role: "assistant"; content: string; blocks?: Block[]; elapsedMs?: number };
+   *  和生成时间」）；旧历史没有这个字段，渲染时不显示时间。
+   *  finishedAt（0.39.55，12-10 用户反馈「这里改成工作时刻，而不是耗时」）：
+   *  本轮工作的完成时刻——回复下方显示 HH:mm，耗时只在工具调用折叠头里显示。 */
+  | {
+      role: "assistant";
+      content: string;
+      blocks?: Block[];
+      elapsedMs?: number;
+      finishedAt?: number;
+    };
 
 /** 一次会话（历史对话列表的一行）。archived = 归档（0.39.46 用户需求「历史
  *  对话添加归档功能」）：从主列表收起，底部「已归档」分组里可恢复。 */
@@ -128,15 +139,23 @@ type Session = {
   updatedAt: number;
   turns: Turn[];
   archived?: boolean;
+  /** 用户手动改过标题（0.39.55「对话添加重命名功能」）：之后新消息不再自动顶掉。 */
+  titleLocked?: boolean;
   /** 最近一轮的 token 用量（0.39.47；刷新后仍展示，方便回看上下文占用）。 */
   usage?: TokenUsage;
+  /** 该会话自己的权限模式（0.39.55，12-10 用户反馈「底部的这些选项互不干扰」）：
+   *  切换对话不串，默认 false = 写操作需确认。 */
+  autoApprove?: boolean;
+  /** 该会话自己的模型选择（同上「互不干扰」）：未设置时沿用全局激活模型。 */
+  model?: { providerId: string; modelId: string };
 };
 
 /** 本次输入附带的选中文本（不落进历史消息的 display，只并进 content）。 */
 type ContextChip = { id: number; label: string; text: string };
 
-/** 正在跑的一轮 agent：blocks/text 先写 ref，40ms 合帧刷进会话状态。
- *  startedAt 用于收尾时计算生成耗时（0.39.44）。 */
+/** 正在跑的一轮 agent：blocks/text 先写进 run 对象，40ms 合帧刷进会话状态。
+ *  startedAt 用于计算生成耗时（0.39.44）；abort/flushTimer 跟着 run 走
+ *  （0.39.55 多会话并行：每个会话一条独立的运行态，互不覆盖）。 */
 type RunState = {
   sessionId: string;
   turnIndex: number;
@@ -144,6 +163,16 @@ type RunState = {
   text: string;
   hadTool: boolean;
   startedAt: number;
+  flushTimer: number | null;
+  abort: AbortController;
+};
+
+/** 等待用户确认的写工具调用（0.39.55 多会话并行：按到达顺序排队，一次只
+ *  显示一个确认条；确认的归属会话跟着记录走，不串到别的对话）。 */
+type PendingConfirm = {
+  sessionId: string;
+  request: ConfirmRequest;
+  resolve: (decision: ConfirmDecision) => void;
 };
 
 const SESSION_KEY = "quicknote.aiChatSessions.v1";
@@ -199,6 +228,14 @@ function formatReplyElapsed(ms: number): string {
   const seconds = total % 60;
   const pad = (value: number) => String(value).padStart(2, "0");
   return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
+}
+
+/** 完成时刻 `HH:mm`（0.39.55，12-10 用户反馈「这里改成工作时刻，而不是耗时」：
+ *  回复下方显示的是「几点完成」，耗时留在工具调用折叠头里）。 */
+function formatClock(ts: number): string {
+  const date = new Date(ts);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function newSessionId(): string {
@@ -272,6 +309,10 @@ function normalizeTurn(value: unknown): Turn | null {
         typeof raw.elapsedMs === "number" && Number.isFinite(raw.elapsedMs) && raw.elapsedMs >= 0
           ? raw.elapsedMs
           : undefined,
+      finishedAt:
+        typeof raw.finishedAt === "number" && Number.isFinite(raw.finishedAt) && raw.finishedAt > 0
+          ? raw.finishedAt
+          : undefined,
     };
   }
   return null;
@@ -295,7 +336,22 @@ function normalizeSession(value: unknown): Session | null {
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : createdAt,
     turns,
     archived: raw.archived === true ? true : undefined,
+    titleLocked: raw.titleLocked === true ? true : undefined,
     usage,
+    autoApprove: raw.autoApprove === true ? true : undefined,
+    model:
+      raw.model &&
+      typeof raw.model === "object" &&
+      typeof (raw.model as { modelId?: unknown }).modelId === "string" &&
+      (raw.model as { modelId: string }).modelId.trim() !== ""
+        ? {
+            providerId:
+              typeof (raw.model as { providerId?: unknown }).providerId === "string"
+                ? (raw.model as { providerId: string }).providerId
+                : "",
+            modelId: (raw.model as { modelId: string }).modelId,
+          }
+        : undefined,
   };
 }
 
@@ -305,6 +361,10 @@ function compactTurn(turn: Turn): Turn {
   return {
     role: "assistant",
     content: turn.content,
+    // 0.39.55：耗时/完成时刻跟着压缩结果一起保留（旧实现落盘时丢了 elapsedMs，
+    // 刷新后回复下方的时间就不见了）
+    elapsedMs: turn.elapsedMs,
+    finishedAt: turn.finishedAt,
     blocks: turn.blocks?.map((block) =>
       block.kind === "text"
         ? { kind: "text", text: block.text.slice(0, MAX_SELECTION_CHARS) }
@@ -507,6 +567,7 @@ export default function AiChatPanel({
   onPendingConsumed,
   onOpenSettings,
   weekInfo,
+  onBackgroundDone,
 }: AiChatPanelProps) {
   const [store, setStore] = useState<{ sessions: Session[]; activeId: string }>(loadSessions);
   const activeIdRef = useRef(store.activeId);
@@ -530,32 +591,37 @@ export default function AiChatPanel({
   })();
 
   const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
-  /** 本轮开始时刻（0.39.44 运行中计时行用；null = 没有在跑）。 */
-  const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
-  /** 运行中已用秒数（每秒刷新一次）。 */
+  /**
+   * 正在运行的会话集合（0.39.55，12-10 用户反馈「一个对话正在执行时，切换
+   * 对话，发现底部显示状态是执行中。不能够多个对话同时运行吗」）：运行态按
+   * 会话隔离，这里只负责让 UI 感知哪些会话在跑。
+   */
+  const [runningIds, setRunningIds] = useState<ReadonlySet<string>>(() => new Set());
+  /** 运行中已用秒数（每秒刷新一次；跟随当前查看的会话）。 */
   const [runElapsedSec, setRunElapsedSec] = useState(0);
+  /** 面板级错误（模型列表刷新/复制失败等）。 */
   const [error, setError] = useState<string | null>(null);
+  /** 会话级错误（请求/工具失败）：跟着会话走，切到别的对话不串显示。 */
+  const [sessionErrors, setSessionErrors] = useState<Record<string, string>>({});
   const [historyOpen, setHistoryOpen] = useState(false);
   /** 历史对话搜索词（0.39.46 用户需求「agent 历史对话添加搜索功能」）。 */
   const [historyQuery, setHistoryQuery] = useState("");
   /** 已归档分组是否展开（0.39.46 用户需求「历史对话添加归档功能」）。 */
   const [archiveOpen, setArchiveOpen] = useState(false);
   /**
-   * 当前模型（0.39.40 用户需求「同时在对话框用户可以手动切换模型」）：面板里
-   * 直接下拉切换，写回 settings → 下一次请求（engine 每次读最新配置）立即生效。
+   * 当前模型（0.39.40 用户需求「同时在对话框用户可以手动切换模型」）。
+   * 0.39.55（12-10 用户反馈「底部的这些选项互不干扰」）：模型跟着会话走——
+   * 每个会话记自己的选择，切换会话时底部显示的是那个对话的模型。
    */
-  const [modelValue, setModelValue] = useState(() => aiConfig().model);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   /** 按供应商分组的模型列表（0.39.47 多厂商；空 id = 迁移前的旧单供应商）。 */
   const [modelGroups, setModelGroups] = useState<ProviderGroup[]>(() => providerGroups(getSettings()));
   const [modelBusy, setModelBusy] = useState(false);
   const [modelError, setModelError] = useState("");
-  // 设置页改了模型 / 重新拉了列表：面板里的 chip 与下拉同步
+  // 设置页改了模型 / 重新拉了列表：下拉同步（会话模型在渲染期派生）
   useEffect(
     () =>
       onSettingsChange((next) => {
-        setModelValue(aiConfig().model);
         setModelGroups(providerGroups(next));
       }),
     [],
@@ -596,12 +662,9 @@ export default function AiChatPanel({
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const attachmentSeq = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  /** 完全访问：写工具不再逐次确认（默认关）。 */
-  const [autoApprove, setAutoApprove] = useState(false);
-  const autoApproveRef = useRef(false);
-  useEffect(() => {
-    autoApproveRef.current = autoApprove;
-  }, [autoApprove]);
+  /** 历史对话重命名（0.39.55，12-10 用户反馈「对话添加重命名功能」）。 */
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   /** 当前光标所在 @ 词 + 候选下拉状态。 */
   const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -611,14 +674,20 @@ export default function AiChatPanel({
   const wasActiveRef = useRef(active);
 
   // ---------------------------------------------------------------- agent 运行态
-  const runRef = useRef<RunState | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const flushTimerRef = useRef<number | null>(null);
-  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  // 0.39.55 多会话并行（12-10 用户反馈「不能够多个对话同时运行吗」）：运行态
+  // 按 sessionId 存在 Map 里——切走不打断、也不把别的会话的「执行中」显示到
+  // 当前会话底部。同一会话仍不允许并发两轮（发送按钮在 runningHere 时是停止键）。
+  const runsRef = useRef<Map<string, RunState>>(new Map());
+  const [confirmState, setConfirmState] = useState<PendingConfirm | null>(null);
   const [confirmFeedback, setConfirmFeedback] = useState("");
-  const confirmReqRef = useRef<ConfirmRequest | null>(null);
-  const confirmResolverRef = useRef<((decision: ConfirmDecision) => void) | null>(null);
-  const sessionAllowedRef = useRef(new Set<string>());
+  const confirmQueueRef = useRef<PendingConfirm[]>([]);
+  /** 每个会话允许过的工具（「本会话允许」按会话隔离）。 */
+  const sessionAllowedRef = useRef<Map<string, Set<string>>>(new Map());
+  /** 面板是否处于可见状态（后台完成红点用）。 */
+  const activeRef = useRef(active);
+  useEffect(() => {
+    activeRef.current = active;
+  }, [active]);
 
   const patchSession = useCallback((id: string, patch: (current: Session) => Session) => {
     setStore((prev) => ({
@@ -627,41 +696,44 @@ export default function AiChatPanel({
     }));
   }, []);
 
-  /** 把 runRef 的增量写进会话状态（40ms 合帧，避免每个 token 一次 setState）。 */
-  const flushNow = useCallback(() => {
-    if (flushTimerRef.current !== null) {
-      window.clearTimeout(flushTimerRef.current);
-      flushTimerRef.current = null;
-    }
-    const run = runRef.current;
-    if (!run) return;
-    const blocks = run.blocks.map((block) => ({ ...block }));
-    const text = run.text;
-    const index = run.turnIndex;
-    patchSession(run.sessionId, (current) => {
-      if (index < 0 || index >= current.turns.length) return current;
-      if (current.turns[index].role !== "assistant") return current;
-      const nextTurns = current.turns.slice();
-      nextTurns[index] = { role: "assistant", content: text, blocks };
-      return { ...current, updatedAt: Date.now(), turns: nextTurns };
-    });
-  }, [patchSession]);
+  /** 把 run 的增量写进会话状态（40ms 合帧，避免每个 token 一次 setState）。 */
+  const flushNow = useCallback(
+    (run: RunState) => {
+      if (run.flushTimer !== null) {
+        window.clearTimeout(run.flushTimer);
+        run.flushTimer = null;
+      }
+      const blocks = run.blocks.map((block) => ({ ...block }));
+      const text = run.text;
+      const index = run.turnIndex;
+      patchSession(run.sessionId, (current) => {
+        if (index < 0 || index >= current.turns.length) return current;
+        if (current.turns[index].role !== "assistant") return current;
+        const nextTurns = current.turns.slice();
+        nextTurns[index] = { role: "assistant", content: text, blocks };
+        return { ...current, updatedAt: Date.now(), turns: nextTurns };
+      });
+    },
+    [patchSession],
+  );
 
-  const scheduleFlush = useCallback(() => {
-    if (flushTimerRef.current !== null) return;
-    flushTimerRef.current = window.setTimeout(() => {
-      flushTimerRef.current = null;
-      flushNow();
-    }, 40);
-  }, [flushNow]);
+  const scheduleFlush = useCallback(
+    (run: RunState) => {
+      if (run.flushTimer !== null) return;
+      run.flushTimer = window.setTimeout(() => {
+        run.flushTimer = null;
+        flushNow(run);
+      }, 40);
+    },
+    [flushNow],
+  );
 
   const findTool = (run: RunState, id: string): ToolBlock | undefined =>
     run.blocks.find((block): block is ToolBlock => block.kind === "tool" && block.id === id);
 
-  const applyEvent = useCallback(
-    (event: AgentEvent) => {
-      const run = runRef.current;
-      if (!run) return;
+  /** 每个 run 一个事件闭包（并行时事件只能写回自己的会话，不能读「当前 run」）。 */
+  const makeApplyEvent = useCallback(
+    (run: RunState) => (event: AgentEvent) => {
       switch (event.type) {
         case "text.delta": {
           const last = run.blocks[run.blocks.length - 1];
@@ -674,11 +746,11 @@ export default function AiChatPanel({
             run.text += prefix;
           }
           run.text += event.delta;
-          scheduleFlush();
+          scheduleFlush(run);
           break;
         }
         case "text.done":
-          flushNow();
+          flushNow(run);
           break;
         case "reasoning.delta":
           // P1 不把推理过程上屏（deepseek 的 reasoning 可能很长）；事件先归一化保留
@@ -686,13 +758,13 @@ export default function AiChatPanel({
         case "tool.start":
           run.hadTool = true;
           run.blocks.push({ kind: "tool", id: event.id, name: event.name, args: "", status: "running" });
-          flushNow();
+          flushNow(run);
           break;
         case "tool.args": {
           const tool = findTool(run, event.id);
           if (tool) {
             tool.args += event.delta;
-            scheduleFlush();
+            scheduleFlush(run);
           }
           break;
         }
@@ -702,19 +774,19 @@ export default function AiChatPanel({
             tool.args = event.args;
             tool.status = "running";
           }
-          flushNow();
+          flushNow(run);
           break;
         }
         case "tool.wait": {
           const tool = findTool(run, event.id);
           if (tool) tool.status = "waiting";
-          flushNow();
+          flushNow(run);
           break;
         }
         case "tool.confirm": {
           const tool = findTool(run, event.id);
           if (tool) tool.status = event.approved ? "running" : "denied";
-          flushNow();
+          flushNow(run);
           break;
         }
         case "tool.result": {
@@ -727,58 +799,66 @@ export default function AiChatPanel({
             else if (tool.status !== "denied") tool.status = "error";
             if (!event.ok && payload.error) tool.summary = payload.error;
           }
-          flushNow();
+          flushNow(run);
           break;
         }
         case "error":
-          setError(event.message);
-          flushNow();
+          setSessionErrors((prev) => ({ ...prev, [run.sessionId]: event.message }));
+          flushNow(run);
           break;
         case "step.done":
           break;
         case "done":
-          flushNow();
+          flushNow(run);
           break;
       }
     },
     [flushNow, scheduleFlush],
   );
 
-  /** 写工具确认：挂在引擎里的 execute 上，await 用户点按钮/填修改意见。 */
-  const requestConfirm = useCallback((request: ConfirmRequest) => {
-    return new Promise<ConfirmDecision>((resolve) => {
-      // 同一时刻只有一个 run；异常情况下先按拒绝收尾上一个
-      confirmResolverRef.current?.({ approved: false });
-      confirmReqRef.current = request;
-      confirmResolverRef.current = resolve;
-      setConfirmFeedback("");
-      setConfirmReq(request);
-    });
+  /** 写工具确认：挂在引擎里的 execute 上，await 用户点按钮/填修改意见。
+   *  多会话并行时按到达顺序排队——同一时刻只展示一个确认条（避免 A 会话的
+   *  悬挂确认被 B 会话覆盖），归属会话一起入队，确认/允许只作用于该会话。 */
+  const requestConfirm = useCallback((sessionId: string) => {
+    return (request: ConfirmRequest) =>
+      new Promise<ConfirmDecision>((resolve) => {
+        confirmQueueRef.current.push({ sessionId, request, resolve });
+        setConfirmState(confirmQueueRef.current[0] ?? null);
+        setConfirmFeedback("");
+      });
   }, []);
 
   const settleConfirm = useCallback((approved: boolean, remember: boolean, feedback?: string) => {
-    const request = confirmReqRef.current;
-    if (remember && approved && request) sessionAllowedRef.current.add(request.tool);
-    const resolve = confirmResolverRef.current;
-    confirmReqRef.current = null;
-    confirmResolverRef.current = null;
-    setConfirmReq(null);
+    const current = confirmQueueRef.current[0];
+    if (!current) return;
+    if (remember && approved) {
+      let allowed = sessionAllowedRef.current.get(current.sessionId);
+      if (!allowed) {
+        allowed = new Set<string>();
+        sessionAllowedRef.current.set(current.sessionId, allowed);
+      }
+      allowed.add(current.request.tool);
+    }
+    confirmQueueRef.current.shift();
+    setConfirmState(confirmQueueRef.current[0] ?? null);
     setConfirmFeedback("");
-    resolve?.({ approved, feedback: feedback?.trim() || undefined });
+    current.resolve({ approved, feedback: feedback?.trim() || undefined });
   }, []);
 
-  // 确认悬挂太久（用户切走了）自动拒绝，避免 run 永远占着 busy
+  // 确认悬挂太久（用户切走了）自动拒绝，避免 run 永远占着确认队列
   useEffect(() => {
-    if (!confirmReq) return;
+    if (!confirmState) return;
     const timer = window.setTimeout(() => settleConfirm(false, false), 180_000);
     return () => window.clearTimeout(timer);
-  }, [confirmReq, settleConfirm]);
+  }, [confirmState, settleConfirm]);
 
-  // 组件卸载（关窗）：中止请求并把悬挂确认按拒绝收尾
+  // 组件卸载（关窗）：中止所有运行中的请求，并把悬挂确认全部按拒绝收尾
   useEffect(
     () => () => {
-      abortRef.current?.abort();
-      confirmResolverRef.current?.({ approved: false });
+      for (const run of runsRef.current.values()) run.abort.abort();
+      for (const pending of confirmQueueRef.current.splice(0)) {
+        pending.resolve({ approved: false });
+      }
     },
     [],
   );
@@ -812,24 +892,26 @@ export default function AiChatPanel({
   }, [active]);
 
   // 运行中计时（0.39.44 用户需求「参考 zcode 要有运行提示。左侧动态动画，右侧
-  // 显示执行时间」）：从本轮发问起每秒刷新，收尾时归零。
+  // 显示执行时间」）：跟随当前查看的会话——切到别的对话显示那个对话自己的
+  // 计时（没在跑就不显示），并行会话互不干扰（0.39.55）。
   useEffect(() => {
-    if (!busy || runStartedAt === null) {
+    const startedAt = session ? runsRef.current.get(session.id)?.startedAt : undefined;
+    if (startedAt === undefined) {
       setRunElapsedSec(0);
       return;
     }
-    const tick = () => setRunElapsedSec(Math.max(0, Math.floor((Date.now() - runStartedAt) / 1000)));
+    const tick = () => setRunElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [busy, runStartedAt]);
+  }, [runningIds, session?.id]);
 
   // 新消息 / 思考中占位 / 流式增量出现后滚到底
   useEffect(() => {
     if (!active) return;
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
-  }, [turns, busy, active]);
+  }, [turns, runningIds, active]);
 
   // 输入变高时自动撑高输入框（到上限后内部滚动）
   useEffect(() => {
@@ -1055,18 +1137,49 @@ export default function AiChatPanel({
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
+  /** 会话自己的模型配置（0.39.55「底部选项互不干扰」）：会话选过模型就用它，
+   *  否则沿用全局激活供应商/模型。 */
+  const configForSession = useCallback((target: Session | undefined) => {
+    const base = aiConfig();
+    const picked = target?.model;
+    if (!picked) return base;
+    if (picked.providerId === "") {
+      // 旧单供应商配置：没有供应商卡片可挑，直接覆盖模型名
+      return { ...base, model: picked.modelId, modelId: picked.modelId };
+    }
+    const settings = getSettings();
+    const provider = settings.aiProviders.find((item) => item.id === picked.providerId);
+    const model = provider?.models.find((item) => item.id === picked.modelId);
+    if (!provider || !model) {
+      // 供应商/模型已被删除：回落到全局激活配置，不让会话卡死
+      return base;
+    }
+    return {
+      baseUrl: provider.baseUrl.trim(),
+      apiKey: provider.apiKey.trim(),
+      model: model.id.trim(),
+      extraHeaders: provider.extraHeaders,
+      vision: model.vision,
+      contextWindow: Math.max(0, model.contextWindow),
+      providerId: provider.id,
+      modelId: model.id,
+    };
+  }, []);
+
   const send = async () => {
     const text = input.trim();
-    if ((!text && attachments.length === 0) || busy) return;
-    if (!aiConfigured()) {
+    if (!text && attachments.length === 0) return;
+    if (!session) return;
+    // 同一会话不允许并发两轮；别的会话在跑不受影响（0.39.55 多会话并行）
+    if (runsRef.current.has(session.id)) return;
+    const cfgNow = configForSession(session);
+    if (!cfgNow.baseUrl || !cfgNow.apiKey || !cfgNow.model) {
       // 0.39.47：不报错，进入对话式配置向导（消息与附件留在输入区）
       setError(null);
       setWizard((prev) => prev ?? { step: "provider" });
       return;
     }
-    if (!session) return;
     // 0.39.47：模型卡片里标记为非视觉模型时，图片附件直接拦下（不发出去浪费请求）
-    const cfgNow = aiConfig();
     if (attachments.some((attachment) => attachment.kind === "image") && cfgNow.vision === false) {
       setError(
         `当前模型「${cfgNow.model || "未命名"}」未标记为视觉模型：请到 设置 → AI 的模型卡片里开启「视觉模型」，或移除图片附件`,
@@ -1074,6 +1187,12 @@ export default function AiChatPanel({
       return;
     }
     setError(null);
+    setSessionErrors((prev) => {
+      if (!(session.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[session.id];
+      return next;
+    });
 
     const sessionId = session.id;
     // 编辑重发（0.39.54）：只认最后一条用户消息；发送时丢掉它和它之后的回复，
@@ -1107,7 +1226,7 @@ export default function AiChatPanel({
     // 编辑重发时 turns 从截断后的 baseTurns 重建（旧轮次与其回复一起丢弃）
     patchSession(sessionId, (current) => ({
       ...current,
-      title: current.turns.length === 0 ? titleFrom(text || "附件对话") : current.title,
+      title: current.titleLocked || current.turns.length > 0 ? current.title : titleFrom(text || "附件对话"),
       updatedAt: Date.now(),
       turns: [
         ...(editIndex !== null ? baseTurns : current.turns),
@@ -1127,15 +1246,19 @@ export default function AiChatPanel({
       text: "",
       hadTool: false,
       startedAt: Date.now(),
+      flushTimer: null,
+      abort: new AbortController(),
     };
-    runRef.current = run;
-    setBusy(true);
-    setRunStartedAt(run.startedAt);
+    runsRef.current.set(sessionId, run);
+    setRunningIds((prev) => {
+      const next = new Set(prev);
+      next.add(sessionId);
+      return next;
+    });
+    const autoApproveNow = session.autoApprove === true;
     // 0.39.43 用户反馈「手机上模型输出结果时，不要自动唤起输入弹窗」：发送后
     // 就收起输入框焦点（手机键盘随之收起），输出期间不再顶着键盘看结果
     if (isMobile()) inputRef.current?.blur();
-    const controller = new AbortController();
-    abortRef.current = controller;
 
     try {
       const refs = await resolveRefs(text, picked);
@@ -1180,25 +1303,34 @@ export default function AiChatPanel({
         editorInsert,
         editorReplaceSelection,
         editorAppend,
-        confirm: requestConfirm,
-        isAllowedForSession: (tool) => autoApproveRef.current || sessionAllowedRef.current.has(tool),
-        allowForSession: (tool) => sessionAllowedRef.current.add(tool),
+        confirm: requestConfirm(sessionId),
+        isAllowedForSession: (tool) =>
+          autoApproveNow || (sessionAllowedRef.current.get(sessionId)?.has(tool) ?? false),
+        allowForSession: (tool) => {
+          let allowed = sessionAllowedRef.current.get(sessionId);
+          if (!allowed) {
+            allowed = new Set<string>();
+            sessionAllowedRef.current.set(sessionId, allowed);
+          }
+          allowed.add(tool);
+        },
       };
 
       const result = await runAgent({
         context: getAgentContext(),
         messages: [...history, { role: "user", content: userContent }],
         runtime,
-        signal: controller.signal,
-        onEvent: applyEvent,
+        config: cfgNow,
+        signal: run.abort.signal,
+        onEvent: makeApplyEvent(run),
       });
-      flushNow();
+      flushNow(run);
       if (result.usage) {
         patchSession(sessionId, (current) => ({ ...current, usage: result.usage }));
       }
     } catch (e) {
       const aborted = e instanceof Error && e.name === "AbortError";
-      flushNow();
+      flushNow(run);
       if (!run.hadTool && run.text === "") {
         // 什么都没产生（含刚发出就停止）：撤掉乐观轮次，原文/附件/引用/chip 还回输入区。
         // 编辑重发时恢复到编辑前的完整轮次（baseTurns 是截断后的历史）。
@@ -1211,10 +1343,18 @@ export default function AiChatPanel({
           setPickedRefs(picked);
           setChips(attached);
           setAttachments(attachedFiles);
-          if (!aborted) setError(e instanceof Error ? e.message : String(e));
+          if (!aborted) {
+            setSessionErrors((prev) => ({
+              ...prev,
+              [sessionId]: e instanceof Error ? e.message : String(e),
+            }));
+          }
         }
       } else if (!aborted) {
-        setError(e instanceof Error ? e.message : String(e));
+        setSessionErrors((prev) => ({
+          ...prev,
+          [sessionId]: e instanceof Error ? e.message : String(e),
+        }));
       }
     } finally {
       // 0.39.43：异常/中断路径下仍 running/waiting 的工具卡兜底标停（不再永远
@@ -1225,41 +1365,43 @@ export default function AiChatPanel({
           block.summary = block.summary ?? "执行中断（已停止或达到单轮上限）";
         }
       }
-      flushNow();
+      flushNow(run);
       // 0.39.44 用户需求「生成完回复后，才有复制选项，和生成时间」：收尾时把
-      // 本轮耗时写进 assistant 轮（历史持久化保留），完成后回复下方显示。
+      // 本轮耗时写进 assistant 轮（历史持久化保留）。
+      // 0.39.55（12-10 用户反馈「这里改成工作时刻，而不是耗时」）：再记完成
+      // 时刻 finishedAt，回复下方显示 HH:mm；耗时只在工具折叠头里显示。
       // 必须在 flushNow 之后——它整轮重建 turn，会丢掉这里写的字段。
       const elapsedMs = Date.now() - run.startedAt;
+      const finishedAt = Date.now();
       patchSession(sessionId, (current) => {
         const index = run.turnIndex;
         const target = current.turns[index];
         if (!target || target.role !== "assistant" || target.content === "") return current;
         const nextTurns = current.turns.slice();
-        nextTurns[index] = { ...target, elapsedMs };
+        nextTurns[index] = { ...target, elapsedMs, finishedAt };
         return { ...current, turns: nextTurns };
       });
-      runRef.current = null;
-      abortRef.current = null;
-      if (flushTimerRef.current !== null) {
-        window.clearTimeout(flushTimerRef.current);
-        flushTimerRef.current = null;
-      }
-      setBusy(false);
-      setRunStartedAt(null);
+      runsRef.current.delete(sessionId);
+      setRunningIds((prev) => {
+        if (!prev.has(sessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(sessionId);
+        return next;
+      });
+      // 0.39.55（12-10 用户反馈「收起 agent 面板，后台执行完后展示一个红点」）：
+      // 面板不可见时完成才提示；当前会话在别的对话里完成不打扰。
+      if (!activeRef.current) onBackgroundDone?.();
       // 移动端不自动聚焦输入框（会弹键盘挡结果）；桌面端保持历史行为
       if (!isMobile()) requestAnimationFrame(() => inputRef.current?.focus());
     }
   };
 
-  /** 新建对话：旧会话保留在历史里，绝不清空。 */
+  /** 新建对话：旧会话保留在历史里，绝不清空；旧会话在跑也继续跑（可并行）。 */
   const newChat = () => {
-    if (busy) return;
-    sessionAllowedRef.current.clear();
     setHistoryOpen(false);
     setInput("");
     setChips([]);
     setAttachments([]);
-    setAutoApprove(false);
     setError(null);
     setMention(null);
     setPickedRefs([]);
@@ -1276,16 +1418,14 @@ export default function AiChatPanel({
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
-  /** 切到某条历史会话（草稿清空，避免串到别的会话）。 */
+  /** 切到某条历史会话（草稿清空，避免串到别的会话；在跑的会话继续后台运行）。 */
   const openSession = (id: string) => {
-    sessionAllowedRef.current.clear();
     setStore((prev) => ({ ...prev, activeId: id }));
     activeIdRef.current = id;
     setHistoryOpen(false);
     setInput("");
     setChips([]);
     setAttachments([]);
-    setAutoApprove(false);
     setError(null);
     setMention(null);
     setPickedRefs([]);
@@ -1298,6 +1438,25 @@ export default function AiChatPanel({
       ...prev,
       sessions: prev.sessions.map((item) =>
         item.id === id ? { ...item, archived: archived || undefined } : item,
+      ),
+    }));
+  };
+
+  /** 重命名历史对话（0.39.55，12-10 用户反馈「对话添加重命名功能」）。 */
+  const beginRename = (item: Session) => {
+    setRenamingId(item.id);
+    setRenameDraft(item.title);
+  };
+  const commitRename = () => {
+    const id = renamingId;
+    if (!id) return;
+    const title = renameDraft.trim().slice(0, 60);
+    setRenamingId(null);
+    if (title === "") return;
+    setStore((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((item) =>
+        item.id === id ? { ...item, title, titleLocked: true } : item,
       ),
     }));
   };
@@ -1333,15 +1492,21 @@ export default function AiChatPanel({
     }
   };
 
-  /** 停止：先放掉悬挂的确认（否则 run 会一直等），再中止请求。 */
+  /** 停止：只停当前查看的会话（并行时别的会话继续跑）；先放掉它的悬挂确认。 */
   const stopRun = () => {
-    settleConfirm(false, false);
-    abortRef.current?.abort();
+    if (!session) return;
+    const mine = confirmQueueRef.current.filter((item) => item.sessionId === session.id);
+    if (mine.length > 0) {
+      confirmQueueRef.current = confirmQueueRef.current.filter((item) => item.sessionId !== session.id);
+      for (const pending of mine) pending.resolve({ approved: false });
+      setConfirmState(confirmQueueRef.current[0] ?? null);
+    }
+    runsRef.current.get(session.id)?.abort.abort();
   };
 
   /** 重新拉取**当前供应商**的模型列表（打开下拉时列表为空 / 点「刷新」）。 */
   const refreshModelOptions = async () => {
-    const cfg = aiConfig();
+    const cfg = configForSession(session);
     if (cfg.baseUrl === "" || cfg.apiKey === "") {
       setModelError("先在 设置 → AI 配置供应商的 Base URL / API Key");
       return;
@@ -1368,7 +1533,6 @@ export default function AiChatPanel({
         });
       }
       setModelGroups(providerGroups(getSettings()));
-      setModelValue(aiConfig().model);
       if (list.length === 0) setModelError("供应商没有返回模型列表");
     } catch (e) {
       setModelError(e instanceof Error ? e.message : String(e));
@@ -1387,7 +1551,7 @@ export default function AiChatPanel({
     const groups = providerGroups(getSettings());
     setModelGroups(groups);
     // 当前供应商还没有模型：打开即自动获取（0.39.40「剩下的有程序自动获取」）
-    const cfg = aiConfig();
+    const cfg = configForSession(session);
     if (cfg.providerId) {
       const current = groups.find((group) => group.id === cfg.providerId);
       if (!current || current.models.length === 0) void refreshModelOptions();
@@ -1396,14 +1560,15 @@ export default function AiChatPanel({
     }
   };
 
+  /** 切换模型：只改**当前会话**的选择（0.39.55「底部选项互不干扰」），
+   *  全局激活模型留给设置页与其他新会话。 */
   const pickModel = (id: string, providerId?: string) => {
-    // 多供应商：写 aiActive（供应商 + 模型）；旧单供应商只写 aiModel
-    if (providerId) {
-      updateSettings({ aiActive: { providerId, modelId: id }, aiModel: id });
-    } else {
-      updateSettings({ aiModel: id });
+    if (session) {
+      patchSession(session.id, (current) => ({
+        ...current,
+        model: { providerId: providerId ?? "", modelId: id },
+      }));
     }
-    setModelValue(id);
     setModelMenuOpen(false);
   };
 
@@ -1497,15 +1662,18 @@ export default function AiChatPanel({
     setWizard({ step: "done", preset: { ...preset, name }, model });
   };
 
-  const modelLabel = modelValue || "未配置模型";
-  /** 当前激活供应商（模型下拉分组高亮用；空 = 旧单供应商）。 */
-  const activeProviderId = aiConfig().providerId ?? "";
+  const sessionCfg = configForSession(session);
+  const modelLabel = sessionCfg.model || "未配置模型";
+  /** 当前会话的模型所属供应商（模型下拉分组高亮用；空 = 旧单供应商）。 */
+  const activeProviderId = sessionCfg.providerId ?? "";
   /** 当前模型上下文窗口（0 = 未知，不显示分母）。 */
-  const contextWindow = activeModelContextWindow(getSettings());
+  const contextWindow = Math.max(0, sessionCfg.contextWindow ?? 0);
 
-  /** 当前查看的会话是否就是正在跑的那一轮：切到别的历史会话时不显示运行行，
-   *  也不隐藏那个会话回复的操作条（runRef 不触发渲染，busy/计时刷新时读到最新值）。 */
-  const runningHere = busy && runRef.current?.sessionId === session?.id;
+  /** 当前查看的会话是否正在跑（0.39.55：按会话判断，别的对话在跑不显示）。 */
+  const runningHere = session ? runningIds.has(session.id) : false;
+  /** 当前会话的权限模式（完全访问与否跟着会话走）。 */
+  const autoApprove = session?.autoApprove === true;
+  const sessionError = session ? sessionErrors[session.id] : undefined;
 
   return (
     <section
@@ -1532,9 +1700,8 @@ export default function AiChatPanel({
         <button
           type="button"
           className="icon-btn ai-head-btn"
-          title={busy ? "等待当前回复完成" : "新建对话（当前对话会保留在历史里）"}
+          title="新建对话（当前对话会保留在历史里，仍在运行也不受影响）"
           aria-label="新建对话"
-          disabled={busy}
           onClick={newChat}
         >
           <IconPlus size={14} />
@@ -1582,15 +1749,49 @@ export default function AiChatPanel({
             <div className="ai-history-list">
               {historyActive.map((item) => (
                 <div key={item.id} className="ai-history-row-wrap">
+                  {renamingId === item.id ? (
+                    <input
+                      className="ai-history-rename-input"
+                      autoFocus
+                      value={renameDraft}
+                      spellCheck={false}
+                      onChange={(event) => setRenameDraft(event.target.value)}
+                      onBlur={commitRename}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          commitRename();
+                        } else if (event.key === "Escape") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setRenamingId(null);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className={`ai-history-row${item.id === store.activeId ? " is-active" : ""}`}
+                      onClick={() => openSession(item.id)}
+                      onDoubleClick={() => beginRename(item)}
+                      title="双击重命名"
+                    >
+                      <span className="ai-history-title">{item.title}</span>
+                      <span className="ai-history-meta">
+                        {whenLabel(item.updatedAt)} · {item.turns.filter((turn) => turn.role === "user").length} 问
+                        {runningIds.has(item.id) && <span className="ai-history-running"> · 运行中</span>}
+                      </span>
+                    </button>
+                  )}
+                  {/* 0.39.55（12-10 用户反馈「对话添加重命名功能」） */}
                   <button
                     type="button"
-                    className={`ai-history-row${item.id === store.activeId ? " is-active" : ""}`}
-                    onClick={() => openSession(item.id)}
+                    className="ai-history-arch"
+                    title="重命名这个对话"
+                    onClick={() => beginRename(item)}
                   >
-                    <span className="ai-history-title">{item.title}</span>
-                    <span className="ai-history-meta">
-                      {whenLabel(item.updatedAt)} · {item.turns.filter((turn) => turn.role === "user").length} 问
-                    </span>
+                    改名
                   </button>
                   {/* 0.39.46 用户需求「历史对话添加归档功能」 */}
                   <button
@@ -1661,24 +1862,30 @@ export default function AiChatPanel({
         )}
         {turns.map((turn, index) => {
           const blocks = turn.role === "assistant" ? (turn.blocks ?? []) : [];
+          // 0.39.55（12-10 反馈「这里的工具调用和内容隔这么开干嘛」）：流式过程中
+          // 工具调用之间会产生空 text 块（只有 "\n\n" 前缀），折叠后每个空块都
+          // 撑一段间距——渲染层统一过滤掉纯空白块。
+          const visibleBlocks = blocks.filter(
+            (block) => block.kind !== "text" || block.text.trim() !== "",
+          );
           const isPending =
-            turn.role === "assistant" && turn.content === "" && blocks.length === 0;
-          // 断电/重启前留下的空占位（没有 busy 在跑它）不展示
-          if (isPending && !(busy && index === turns.length - 1)) return null;
+            turn.role === "assistant" && turn.content === "" && visibleBlocks.length === 0;
+          // 断电/重启前留下的空占位（没有 run 在跑它）不展示
+          if (isPending && !(runningHere && index === turns.length - 1)) return null;
           return (
             <div key={index} className={`ai-msg is-${turn.role}`}>
               {turn.role === "assistant" && <div className="ai-role">AI</div>}
               {turn.role === "assistant" ? (
-                blocks.length > 0 ? (
+                visibleBlocks.length > 0 ? (
                   <div className="ai-blocks">
                     {(() => {
-                      const toolCount = blocks.filter((block) => block.kind !== "text").length;
+                      const toolCount = visibleBlocks.filter((block) => block.kind !== "text").length;
                       const toolsOpen = openToolTurns.has(index);
-                      const isRunning = busy && index === turns.length - 1;
+                      const isRunning = runningHere && index === turns.length - 1;
                       // 折叠时只留正文 text 块；展开后按原顺序连工具卡一起显示
                       const shown = toolsOpen
-                        ? blocks
-                        : blocks.filter((block) => block.kind === "text");
+                        ? visibleBlocks
+                        : visibleBlocks.filter((block) => block.kind === "text");
                       return (
                         <>
                           {toolCount > 0 && (
@@ -1736,7 +1943,7 @@ export default function AiChatPanel({
                   <div className="ai-bubble">{turn.display ?? turn.content}</div>
                   {/* 0.39.54（12-09 用户反馈「上一轮对话添加编辑功能，可以修改
                       内容后重新发送」）：只有最后一条用户消息可编辑 */}
-                  {index === lastUserTurnIndex && !busy && (
+                  {index === lastUserTurnIndex && !runningHere && (
                     <button
                       type="button"
                       className="ai-msg-edit"
@@ -1775,9 +1982,12 @@ export default function AiChatPanel({
                       <IconPenLine size={13} />
                     </button>
                   )}
-                  {turn.elapsedMs !== undefined && (
-                    <span className="ai-msg-elapsed" title="本轮回答的生成耗时（不是时刻）">
-                      耗时 {formatReplyElapsed(turn.elapsedMs)}
+                  {/* 0.39.55（12-10 用户反馈「这里改成工作时刻，而不是耗时。工具
+                      调用才显示工作耗时」）：这里显示完成时刻，耗时留在上方
+                      「已工作 xx:xx · N 个工具调用」折叠头里。 */}
+                  {turn.finishedAt !== undefined && (
+                    <span className="ai-msg-elapsed" title="本轮工作完成的时刻（耗时见上方工具调用）">
+                      工作时刻 {formatClock(turn.finishedAt)}
                     </span>
                   )}
                 </div>
@@ -1822,14 +2032,22 @@ export default function AiChatPanel({
       )}
 
       {error && <div className="ai-error">{error}</div>}
+      {sessionError && <div className="ai-error">{sessionError}</div>}
 
-      {confirmReq && (
+      {confirmState && (
         <div className="ai-confirm" role="alertdialog" aria-label="工具调用确认">
           <div className="ai-confirm-title">
-            允许执行 <b>{confirmReq.tool}</b>？
-            <span className="ai-confirm-summary">{confirmReq.summary}</span>
+            {confirmState.sessionId !== session?.id && (
+              <span className="ai-confirm-session">
+                对话「{store.sessions.find((item) => item.id === confirmState.sessionId)?.title ?? "其他"}」请求：
+              </span>
+            )}
+            允许执行 <b>{confirmState.request.tool}</b>？
+            <span className="ai-confirm-summary">{confirmState.request.summary}</span>
           </div>
-          <pre className="ai-confirm-args">{clipText(prettyJson(confirmReq.args), 6000)}</pre>
+          <pre className="ai-confirm-args">
+            {clipText(prettyJson(confirmState.request.args), 6000)}
+          </pre>
           <input
             className="ai-confirm-input"
             value={confirmFeedback}
@@ -2027,53 +2245,46 @@ export default function AiChatPanel({
           </div>
         )}
 
-        {/* 0.39.54（12-09 用户反馈「选中文本时 agent 对话框内容会上移，取消又
-            回退，看起来像抖动」）：这一行**常驻占位**——条件挂载会让下方输入区
-            高度变化，面板总高固定时上方消息列表被挤压/回弹。空行由 CSS 的
-            min-height 撑住，内容出现/消失不再改变布局高度。 */}
-        <div className="ai-context-row">
-          {selectionAvailable && (
-            <button
-              type="button"
-              className="ai-context-add"
-              title="把编辑器里当前选中的文字加入本轮提问"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={addSelection}
-            >
-              ＋ 选中文本
-            </button>
-          )}
-          {chips.map((chip) => (
-            <span key={chip.id} className="ai-context-chip" title={`${chip.label}\n${chip.text.slice(0, 200)}`}>
-              <span className="ai-context-label">{chip.label}</span>
-              <button
-                type="button"
-                className="ai-context-remove"
-                title="移除这段选中文本"
-                aria-label="移除选中文本"
-                onClick={() => setChips((prev) => prev.filter((item) => item.id !== chip.id))}
-              >
-                ×
-              </button>
-            </span>
-          ))}
-          {editingTurnIndex !== null && (
-            <span className="ai-context-chip is-edit">
-              <span className="ai-context-label">正在编辑上一轮提问</span>
-              <button
-                type="button"
-                className="ai-context-remove"
-                title="取消编辑（Esc）"
-                aria-label="取消编辑"
-                onClick={() => setEditingTurnIndex(null)}
-              >
-                ×
-              </button>
-            </span>
-          )}
-        </div>
-
         <div className="ai-inputwrap">
+          {/* 0.39.55（12-10 用户反馈「这里空这么开干嘛」「这个选中文本放进编辑
+              框中」）：选中文本 chip 与附件卡片一样放进输入框内部——没有内容
+              时不再常驻一行空占位（此前为防抖动留的 23px 空白被用户点名）。 */}
+          {(chips.length > 0 || editingTurnIndex !== null) && (
+            <div className="ai-attach-row ai-context-inline">
+              {chips.map((chip) => (
+                <span
+                  key={chip.id}
+                  className="ai-context-chip"
+                  title={`${chip.label}\n${chip.text.slice(0, 200)}`}
+                >
+                  <span className="ai-context-label">{chip.label}</span>
+                  <button
+                    type="button"
+                    className="ai-context-remove"
+                    title="移除这段选中文本"
+                    aria-label="移除选中文本"
+                    onClick={() => setChips((prev) => prev.filter((item) => item.id !== chip.id))}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              {editingTurnIndex !== null && (
+                <span className="ai-context-chip is-edit">
+                  <span className="ai-context-label">正在编辑上一轮提问</span>
+                  <button
+                    type="button"
+                    className="ai-context-remove"
+                    title="取消编辑（Esc）"
+                    aria-label="取消编辑"
+                    onClick={() => setEditingTurnIndex(null)}
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
+            </div>
+          )}
           {attachments.length > 0 && (
             <div className="ai-attach-row">
               {attachments.map((attachment) => (
@@ -2164,6 +2375,21 @@ export default function AiChatPanel({
                 if (files.length > 0) void addFiles(files);
               }}
             />
+            {/* 0.39.55（12-10 用户反馈「这个选中文本放进编辑框中」）：入口放进
+                输入框底部工具条（有选区才出现，不占整行高度）。 */}
+            {selectionAvailable && (
+              <button
+                type="button"
+                className="ai-attach-btn ai-select-btn"
+                title="把编辑器里当前选中的文字加入本轮提问"
+                aria-label="加入选中文本"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={addSelection}
+              >
+                <IconFileText size={14} />
+                <span>选中文本</span>
+              </button>
+            )}
             <button
               type="button"
               className={`ai-mode-chip${autoApprove ? " is-auto" : ""}`}
@@ -2172,7 +2398,14 @@ export default function AiChatPanel({
                   ? "完全访问：写工具不再逐次确认（点击切回确认模式）"
                   : "写操作需确认（点击切换完全访问）"
               }
-              onClick={() => setAutoApprove((value) => !value)}
+              onClick={() => {
+                if (!session) return;
+                // 0.39.55：权限模式跟着会话走（切换对话不串）
+                patchSession(session.id, (current) => ({
+                  ...current,
+                  autoApprove: current.autoApprove === true ? undefined : true,
+                }));
+              }}
             >
               <IconShield size={13} />
               {autoApprove ? "完全访问" : "写操作需确认"}
@@ -2183,7 +2416,7 @@ export default function AiChatPanel({
               <button
                 type="button"
                 className={`ai-model-chip${modelMenuOpen ? " is-open" : ""}`}
-                title={`当前模型：${modelLabel}（点击切换）`}
+                title={`当前模型：${modelLabel}（点击切换；只影响当前对话）`}
                 aria-haspopup="listbox"
                 aria-expanded={modelMenuOpen}
                 onMouseDown={(event) => event.preventDefault()}
@@ -2230,13 +2463,13 @@ export default function AiChatPanel({
                                 key={`${group.id}:${id}`}
                                 type="button"
                                 role="option"
-                                aria-selected={activeHere && id === modelValue}
+                                aria-selected={activeHere && id === modelLabel}
                                 title={id}
-                                className={`ai-model-row${activeHere && id === modelValue ? " is-active" : ""}`}
+                                className={`ai-model-row${activeHere && id === modelLabel ? " is-active" : ""}`}
                                 onClick={() => pickModel(id, group.id || undefined)}
                               >
                                 <span className="ai-model-name">{id}</span>
-                                {activeHere && id === modelValue && <IconCheck size={12} />}
+                                {activeHere && id === modelLabel && <IconCheck size={12} />}
                               </button>
                             ))}
                           </div>
@@ -2247,11 +2480,11 @@ export default function AiChatPanel({
                 </>
               )}
             </span>
-            {busy ? (
+            {runningHere ? (
               <button
                 type="button"
                 className="ai-send is-stop"
-                title="停止生成"
+                title="停止当前对话的生成（其他对话继续运行）"
                 aria-label="停止生成"
                 onClick={stopRun}
               >

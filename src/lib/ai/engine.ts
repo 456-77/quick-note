@@ -15,7 +15,7 @@ import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { stepCountAtLeast, type Message } from "@xsai/shared-chat";
 import { streamText } from "@xsai/stream-text";
 import { rawTool } from "@xsai/tool";
-import { aiConfig, parseExtraHeaders } from "../aiVision";
+import { aiConfig, parseExtraHeaders, type AiVisionConfig } from "../aiVision";
 import { readNoteOptional } from "../api";
 import { getSettings } from "../settings";
 import { mapXsaiEvent, type EventMapperState } from "./events";
@@ -48,6 +48,9 @@ export interface RunAgentOptions {
   runtime: ToolRuntime;
   signal: AbortSignal;
   onEvent: (event: AgentEvent) => void;
+  /** 本轮的模型配置覆盖（0.39.55：每个对话可以选自己的模型，互不干扰）。
+   *  省略时读全局激活配置。 */
+  config?: AiVisionConfig;
 }
 
 /** 工具循环上限：防止模型反复调用同一工具（第 N 步只出工具调用时不会再执行，留 2 步余量）。 */
@@ -184,7 +187,7 @@ async function loadAgentMemory(vault: string | null): Promise<string | null> {
  * 返回正文与本轮 token 用量（网关不返回 usage 时按字符估算，estimated=true）。
  */
 export async function runAgent(options: RunAgentOptions): Promise<{ text: string; usage: TokenUsage }> {
-  const cfg = aiConfig();
+  const cfg = options.config ?? aiConfig();
   if (!cfg.baseUrl || !cfg.apiKey || !cfg.model) {
     throw new Error("先在 设置 → AI 配置模型供应商（Base URL / API Key / 模型名）");
   }

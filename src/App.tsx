@@ -68,7 +68,7 @@ import {
   IconTerminal,
   IconX,
 } from "./components/icons";
-import { allowAssetAnyDir, allowAssetDir, appDataPaths, betaUpdateInstall, copyEntry, copyExternalIntoVault, copyPathsToClipboard, createFolder, createNote, defaultVaultDir, deleteEntry, exportNoteZip, focusVaultWindow, ensureDirectory, ensureVaultDir, listDirImages, listVaults, localSyncedVaults, listEntries, migrateQuicknoteFiles, moveEntry, onScreenshotHotkey, onVaultChanged, openedVaults, openLocalPath, pickDirectory, pickVault, readBinary, readClipboardFilePaths, readNote, readNoteOptional, registerOpenVault, renameEntry, openNewWindow, screenshotCapture, searchVault, setCustomDataDir, setScreenshotHotkey, startupFile, startupVault, unregisterOpenVault, vaultHomeGet, watchVault, writeAttachment, writeNote } from "./lib/api";
+import { allowAssetAnyDir, allowAssetDir, appDataPaths, betaUpdateInstall, copyEntry, copyExternalIntoVault, copyPathsToClipboard, createFolder, createNote, defaultVaultDir, deleteEntry, exportNoteZip, focusVaultWindow, ensureDirectory, ensureVaultDir, listDirImages, listVaults, localSyncedVaults, listEntries, migrateQuicknoteFiles, moveEntry, onScreenshotHotkey, onVaultChanged, openedVaults, openLocalPath, pickDirectory, pickVault, readBinary, readClipboardFilePaths, readNote, readNoteOptional, registerOpenVault, renameEntry, openNewWindow, screenshotCapture, searchVault, setCustomDataDir, setScreenshotHotkey, setTaskbarBadge, startupFile, startupVault, unregisterOpenVault, vaultHomeGet, watchVault, writeAttachment, writeNote } from "./lib/api";
 import { isMobile } from "./lib/platform";
 import { MobileVaultGate, vaultHomeSkipped } from "./components/MobileVaultGate";
 import type { AppDataPaths, EntryMeta, NoteContent, VaultInfo } from "./lib/api";
@@ -615,7 +615,7 @@ export default function App() {
   /** 全局命令面板（Ctrl+K）开关。 */
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** 左栏视图：知识库 / 收藏 / 最近 / 标签 / 工作文件。 */
-  const [leftView, setLeftView] = useState<"files" | "favorites" | "recents" | "tags" | "working">("files");
+  const [leftView, setLeftView] = useState<"files" | "favorites" | "recents" | "tags" | "working" | "drafts">("files");
   /** 收藏的笔记（本机 localStorage，**按仓库分桶**：切换仓库各看各的收藏）。 */
   const [favorites, setFavorites] = useState<string[]>([]);
   /** 工作文件（0.39.31，按仓库分桶；右键文件/标签头加入，顺序即展示顺序）。 */
@@ -3186,6 +3186,21 @@ export default function App() {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   /** 速记管理视图（占据编辑区；命令面板 / Ctrl+Alt+M 打开，Esc 退出）。 */
   const [captureManagerOpen, setCaptureManagerOpen] = useState(false);
+  /**
+   * AI 后台完成未读（0.39.55，12-10 用户反馈「收起 agent 面板，后台执行完后，
+   * 这里展示一个红点。同时底部软件图标也展示一个红点」）：面板不可见时完成
+   * 一轮 → 右缘 AI 图标红点 + Windows 任务栏 overlay；重新打开 AI 面板即清除。
+   */
+  const [aiUnread, setAiUnread] = useState(false);
+  const aiPanelVisible = !captureManagerOpen && !rightCollapsed && rightPanel === "ai";
+  useEffect(() => {
+    if (aiPanelVisible && aiUnread) setAiUnread(false);
+  }, [aiPanelVisible, aiUnread]);
+  useEffect(() => {
+    // 移动端没有任务栏（悬浮窗由系统管理），只保留应用内红点
+    if (isMobile()) return;
+    void setTaskbarBadge(aiUnread).catch(() => undefined);
+  }, [aiUnread]);
   // 0.38 用户实测「打开语句库管理面板，然后打开 inbox，上面有问题」：两个整页
   // 同时渲染叠在一起（各自都有 display:none 通道，谁都没退场）。入口分散
   // （快捷键/命令面板/⋯菜单），统一用 effect 互斥：语句库管理页开着时再开
@@ -9665,7 +9680,7 @@ export default function App() {
 
   // 0.34.0 移动端左抽屉分区化后，桌面侧栏与移动抽屉共用同一批内容组件——
   // Props 只写一份，两个分支各取所需。
-  const renderTree = (view: "files" | "favorites" | "recents" | "working") => (
+  const renderTree = (view: "files" | "favorites" | "recents" | "working" | "drafts") => (
     <FileTree
       entries={entries}
       activePath={current?.path ?? null}
@@ -9759,7 +9774,7 @@ export default function App() {
   );
   // 移动端文件分区顶部的小页签（知识库/收藏/最近；标签升级成了独立分区）。
   // 桌面持久化的 leftView 停在被搬走的「tags」/「working」上时归位到知识库。
-  const mobileLeftView = leftView === "tags" || leftView === "working" ? "files" : leftView;
+  const mobileLeftView = leftView === "tags" || leftView === "working" || leftView === "drafts" ? "files" : leftView;
   // 抽屉底行的文件夹计数（Obsidian 图3：仓库名下挂「N 个文件, N 个文件夹」）
   const dirCount = useMemo(() => entries.filter((e) => e.isDir).length, [entries]);
   // 移动端抽屉分区清单（Obsidian 图3 底部卡）：文件列表/搜索/标签/单词本/日历
@@ -11746,6 +11761,8 @@ export default function App() {
                 { key: "files", label: "知识库", icon: <IconLibrary size={17} /> },
                 { key: "favorites", label: "收藏", icon: <IconStar size={17} /> },
                 { key: "working", label: "工作文件", icon: <IconBriefcase size={17} /> },
+                // 0.39.55（12-10 用户需求「新建一个功能标签，专门负责草稿」）
+                { key: "drafts", label: "草稿", icon: <IconPenLine size={17} /> },
                 { key: "recents", label: "最近", icon: <IconClock size={17} /> },
                 { key: "tags", label: "标签", icon: <IconTag size={17} /> },
               ] as const).map((v) => {
@@ -12049,7 +12066,7 @@ export default function App() {
               （收藏/最近/标签用不到）。移动端抽屉的 .left-view 页签行不受影响。 */}
           <div className="panel-head">
             <span className="panel-title">
-              {leftView === "files" ? "知识库" : leftView === "favorites" ? "收藏" : leftView === "working" ? "工作文件" : leftView === "recents" ? "最近" : "标签"}
+              {leftView === "files" ? "知识库" : leftView === "favorites" ? "收藏" : leftView === "working" ? "工作文件" : leftView === "drafts" ? "草稿" : leftView === "recents" ? "最近" : "标签"}
             </span>
             {leftView === "files" && (
               <>
@@ -12937,6 +12954,7 @@ export default function App() {
               setSettingsInitialSection("ai");
               setShowSettings(true);
             }}
+            onBackgroundDone={() => setAiUnread(true)}
             weekInfo={(mondayISO) => {
               // 0.39.46：read_week_diaries 的素材通道（日记路径 + 周记目标路径）
               const monday = moment(mondayISO, "YYYY-MM-DD", true).startOf("isoWeek");
@@ -13003,6 +13021,11 @@ export default function App() {
                 >
                   {v.icon}
                   <span className="side-strip-label">{v.label}</span>
+                  {/* 0.39.55（12-10 用户反馈「收起 agent 面板，后台执行完后这里
+                      展示一个红点」）：AI 后台完成未读 */}
+                  {v.key === "ai" && aiUnread && (
+                    <span className="side-strip-badge is-dot" title="AI 已完成回复" />
+                  )}
                 </button>
               );
             })}
