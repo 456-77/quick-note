@@ -358,16 +358,17 @@ function loadSessions(): { sessions: Session[]; activeId: string } {
   return { sessions: [first], activeId: first.id };
 }
 
-/** 会话列表里的时间：刚刚 / N 分钟前 / N 小时前 / 昨天 / M-D。 */
+/**
+ * 会话列表里的时间（0.39.54，12-09 用户反馈「显示时间改成日期加时间」）：
+ * 此前是 刚刚/N 分钟前/昨天/M-D 的相对时间，看不出具体时刻；统一改成
+ * `YYYY-MM-DD HH:mm`，每个会话都带日期与时间。
+ */
 function whenLabel(ts: number): string {
-  const diff = Date.now() - ts;
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
   const date = new Date(ts);
-  const yesterday = new Date(Date.now() - 86_400_000);
-  if (date.toDateString() === yesterday.toDateString()) return "昨天";
-  return `${date.getMonth() + 1}-${date.getDate()}`;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
 }
 
 function titleFrom(text: string): string {
@@ -438,9 +439,11 @@ function ToolCard({ block }: { block: ToolBlock }) {
         <IconChevronDown size={12} className={open ? "is-open" : undefined} />
       </button>
       {hint && !open && <div className="ai-tool-summary">{hint}</div>}
-      {open && block.args && <pre className="ai-tool-pre">{clipText(prettyJson(block.args), 6000)}</pre>}
+      {open && block.args && <pre className="ai-tool-pre">{clipText(prettyJson(block.args), 200_000)}</pre>}
       {open && block.result && (
-        <pre className="ai-tool-pre is-result">{clipText(block.result, 6000)}</pre>
+        // 0.39.54（12-10 反馈「不要截断」）：展开工具卡就是要看完整输出；
+        // 200k 只是防极端情况的保护值（工具本身已按 maxOutputChars 限流）
+        <pre className="ai-tool-pre is-result">{clipText(block.result, 200_000)}</pre>
       )}
       {open && !block.args && !block.result && <div className="ai-tool-summary">（暂无参数/结果）</div>}
     </div>
@@ -512,8 +515,19 @@ export default function AiChatPanel({
     activeIdRef.current = store.activeId;
     storeRef.current = store;
   }, [store]);
+  // 切换会话：工作过程折叠态与「编辑上一轮」都只属于当前这段对话，清空——
+  // 它们用 turn index 作键，留着会指到新会话的同序号轮次。
+  useEffect(() => {
+    setOpenToolTurns(new Set());
+    setEditingTurnIndex(null);
+  }, [store.activeId]);
   const session = store.sessions.find((item) => item.id === store.activeId) ?? store.sessions[0];
   const turns = session?.turns ?? [];
+  /** 最后一条用户消息的下标（只有它能「编辑重发」）。 */
+  const lastUserTurnIndex = (() => {
+    for (let i = turns.length - 1; i >= 0; i -= 1) if (turns[i].role === "user") return i;
+    return -1;
+  })();
 
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -566,6 +580,18 @@ export default function AiChatPanel({
   /** 本轮附带的选中文本（发送后清空，内容已并进消息历史）。 */
   const [chips, setChips] = useState<ContextChip[]>([]);
   const chipSeq = useRef(0);
+  /**
+   * 已展开过「工作过程」的助手轮（turn index）。0.39.54（12-09 用户反馈
+   * 「参考 zcode，agent 运行过程默认隐藏，点击后可以展开查看工作过程」）：
+   * 默认折叠，只有点过折叠头的轮次才展开；运行中的最后一轮始终展开。
+   */
+  const [openToolTurns, setOpenToolTurns] = useState<Set<number>>(new Set());
+  /**
+   * 正在编辑重发的上一轮用户消息（turn index；null = 普通发送）。
+   * 0.39.54（12-09 用户反馈「上一轮对话添加编辑功能，可以修改内容后重新发送」）：
+   * 只对**最后一条**用户消息开放编辑；发送时丢弃该轮及其后的回复，重新生成。
+   */
+  const [editingTurnIndex, setEditingTurnIndex] = useState<number | null>(null);
   /** 输入区的附件（图片带 base64，文本带正文；发送后清空）。 */
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const attachmentSeq = useRef(0);
@@ -1020,6 +1046,15 @@ export default function AiChatPanel({
     return blocks.length === 0 ? text : `${text}\n\n${blocks.join("\n\n")}`;
   };
 
+  /** 进入「编辑上一轮」：原文回填输入框，发送时替换该轮及之后（0.39.54）。 */
+  const beginEditTurn = (index: number) => {
+    const turn = session?.turns[index];
+    if (!turn || turn.role !== "user") return;
+    setInput(turn.display ?? turn.content);
+    setEditingTurnIndex(index);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
   const send = async () => {
     const text = input.trim();
     if ((!text && attachments.length === 0) || busy) return;
@@ -1041,7 +1076,18 @@ export default function AiChatPanel({
     setError(null);
 
     const sessionId = session.id;
-    const baseTurns = session.turns;
+    // 编辑重发（0.39.54）：只认最后一条用户消息；发送时丢掉它和它之后的回复，
+    // 从这条之前的历史继续，相当于「改完重问一遍」。
+    const fullTurns = session.turns;
+    let editIndex: number | null = editingTurnIndex;
+    if (editIndex !== null) {
+      const lastUser = fullTurns.reduce(
+        (hit, turn, index) => (turn.role === "user" ? index : hit),
+        -1,
+      );
+      editIndex = lastUser === editIndex ? editIndex : null;
+    }
+    const baseTurns = editIndex !== null ? fullTurns.slice(0, editIndex) : fullTurns;
     const attached = chips;
     const picked = pickedRefs;
     const attachedFiles = attachments;
@@ -1053,14 +1099,18 @@ export default function AiChatPanel({
     setPickedRefs([]);
     setChips([]);
     setAttachments([]);
+    setEditingTurnIndex(null);
+    // 新的一轮从折叠态开始（index 键会整体错位，旧展开状态没有意义）
+    setOpenToolTurns(new Set());
 
-    // 先乐观上屏（用户消息 + assistant 占位），读引用文件的几十毫秒不阻塞观感
+    // 先乐观上屏（用户消息 + assistant 占位），读引用文件的几十毫秒不阻塞观感；
+    // 编辑重发时 turns 从截断后的 baseTurns 重建（旧轮次与其回复一起丢弃）
     patchSession(sessionId, (current) => ({
       ...current,
       title: current.turns.length === 0 ? titleFrom(text || "附件对话") : current.title,
       updatedAt: Date.now(),
       turns: [
-        ...current.turns,
+        ...(editIndex !== null ? baseTurns : current.turns),
         {
           role: "user",
           content: display,
@@ -1150,8 +1200,12 @@ export default function AiChatPanel({
       const aborted = e instanceof Error && e.name === "AbortError";
       flushNow();
       if (!run.hadTool && run.text === "") {
-        // 什么都没产生（含刚发出就停止）：撤掉乐观轮次，原文/附件/引用/chip 还回输入区
-        patchSession(sessionId, (current) => ({ ...current, turns: baseTurns }));
+        // 什么都没产生（含刚发出就停止）：撤掉乐观轮次，原文/附件/引用/chip 还回输入区。
+        // 编辑重发时恢复到编辑前的完整轮次（baseTurns 是截断后的历史）。
+        patchSession(sessionId, (current) => ({
+          ...current,
+          turns: editIndex !== null ? fullTurns : baseTurns,
+        }));
         if (activeIdRef.current === sessionId) {
           setInput(text);
           setPickedRefs(picked);
@@ -1617,13 +1671,52 @@ export default function AiChatPanel({
               {turn.role === "assistant" ? (
                 blocks.length > 0 ? (
                   <div className="ai-blocks">
-                    {blocks.map((block, blockIndex) =>
-                      block.kind === "text" ? (
-                        <AiMarkdown key={blockIndex} text={block.text} />
-                      ) : (
-                        <ToolCard key={block.id} block={block} />
-                      ),
-                    )}
+                    {(() => {
+                      const toolCount = blocks.filter((block) => block.kind !== "text").length;
+                      const toolsOpen = openToolTurns.has(index);
+                      const isRunning = busy && index === turns.length - 1;
+                      // 折叠时只留正文 text 块；展开后按原顺序连工具卡一起显示
+                      const shown = toolsOpen
+                        ? blocks
+                        : blocks.filter((block) => block.kind === "text");
+                      return (
+                        <>
+                          {toolCount > 0 && (
+                            <button
+                              type="button"
+                              className={`ai-tools-toggle${toolsOpen ? " is-open" : ""}`}
+                              title={toolsOpen ? "收起工作过程" : "展开查看工作过程"}
+                              onClick={() =>
+                                setOpenToolTurns((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(index)) next.delete(index);
+                                  else next.add(index);
+                                  return next;
+                                })
+                              }
+                            >
+                              <span className="ai-tools-toggle-label">
+                                {isRunning ? "工作中" : "已工作"}
+                                {!isRunning && turn.elapsedMs !== undefined
+                                  ? ` ${formatReplyElapsed(turn.elapsedMs)}`
+                                  : ""}
+                                {` · ${toolCount} 个工具调用`}
+                              </span>
+                              <span className="ai-tools-caret" aria-hidden>
+                                ›
+                              </span>
+                            </button>
+                          )}
+                          {shown.map((block, blockIndex) =>
+                            block.kind === "text" ? (
+                              <AiMarkdown key={blockIndex} text={block.text} />
+                            ) : (
+                              <ToolCard key={block.id} block={block} />
+                            ),
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 ) : (
                   <AiMarkdown text={turn.content} />
@@ -1641,6 +1734,20 @@ export default function AiChatPanel({
                     </div>
                   )}
                   <div className="ai-bubble">{turn.display ?? turn.content}</div>
+                  {/* 0.39.54（12-09 用户反馈「上一轮对话添加编辑功能，可以修改
+                      内容后重新发送」）：只有最后一条用户消息可编辑 */}
+                  {index === lastUserTurnIndex && !busy && (
+                    <button
+                      type="button"
+                      className="ai-msg-edit"
+                      title="编辑后重新发送"
+                      aria-label="编辑后重新发送"
+                      onClick={() => beginEditTurn(index)}
+                    >
+                      <IconPenLine size={12} />
+                      编辑
+                    </button>
+                  )}
                 </>
               )}
               {/* 0.39.44 用户需求「生成完回复后，才有复制选项和生成时间，而不是
@@ -1669,8 +1776,8 @@ export default function AiChatPanel({
                     </button>
                   )}
                   {turn.elapsedMs !== undefined && (
-                    <span className="ai-msg-elapsed" title="生成耗时">
-                      {formatReplyElapsed(turn.elapsedMs)}
+                    <span className="ai-msg-elapsed" title="本轮回答的生成耗时（不是时刻）">
+                      耗时 {formatReplyElapsed(turn.elapsedMs)}
                     </span>
                   )}
                 </div>
@@ -1920,35 +2027,51 @@ export default function AiChatPanel({
           </div>
         )}
 
-        {(chips.length > 0 || selectionAvailable) && (
-          <div className="ai-context-row">
-            {selectionAvailable && (
+        {/* 0.39.54（12-09 用户反馈「选中文本时 agent 对话框内容会上移，取消又
+            回退，看起来像抖动」）：这一行**常驻占位**——条件挂载会让下方输入区
+            高度变化，面板总高固定时上方消息列表被挤压/回弹。空行由 CSS 的
+            min-height 撑住，内容出现/消失不再改变布局高度。 */}
+        <div className="ai-context-row">
+          {selectionAvailable && (
+            <button
+              type="button"
+              className="ai-context-add"
+              title="把编辑器里当前选中的文字加入本轮提问"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={addSelection}
+            >
+              ＋ 选中文本
+            </button>
+          )}
+          {chips.map((chip) => (
+            <span key={chip.id} className="ai-context-chip" title={`${chip.label}\n${chip.text.slice(0, 200)}`}>
+              <span className="ai-context-label">{chip.label}</span>
               <button
                 type="button"
-                className="ai-context-add"
-                title="把编辑器里当前选中的文字加入本轮提问"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={addSelection}
+                className="ai-context-remove"
+                title="移除这段选中文本"
+                aria-label="移除选中文本"
+                onClick={() => setChips((prev) => prev.filter((item) => item.id !== chip.id))}
               >
-                ＋ 选中文本
+                ×
               </button>
-            )}
-            {chips.map((chip) => (
-              <span key={chip.id} className="ai-context-chip" title={`${chip.label}\n${chip.text.slice(0, 200)}`}>
-                <span className="ai-context-label">{chip.label}</span>
-                <button
-                  type="button"
-                  className="ai-context-remove"
-                  title="移除这段选中文本"
-                  aria-label="移除选中文本"
-                  onClick={() => setChips((prev) => prev.filter((item) => item.id !== chip.id))}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
+            </span>
+          ))}
+          {editingTurnIndex !== null && (
+            <span className="ai-context-chip is-edit">
+              <span className="ai-context-label">正在编辑上一轮提问</span>
+              <button
+                type="button"
+                className="ai-context-remove"
+                title="取消编辑（Esc）"
+                aria-label="取消编辑"
+                onClick={() => setEditingTurnIndex(null)}
+              >
+                ×
+              </button>
+            </span>
+          )}
+        </div>
 
         <div className="ai-inputwrap">
           {attachments.length > 0 && (
@@ -2007,6 +2130,12 @@ export default function AiChatPanel({
                   setMention(null);
                   return;
                 }
+              }
+              if (event.key === "Escape" && editingTurnIndex !== null) {
+                event.preventDefault();
+                event.stopPropagation();
+                setEditingTurnIndex(null);
+                return;
               }
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();

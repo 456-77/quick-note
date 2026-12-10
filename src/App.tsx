@@ -7221,6 +7221,13 @@ export default function App() {
   // - 落在标签栏空白 / 编辑区（栏级）：把标签移到该栏末尾（Obsidian 式整栏接纳，
   //   跨栏时顺带激活）。固定标签不参与（不可拖也不当落点）。
   const dragTabRef = useRef<{ path: string; side: "main" | "split"; kind: "note" | "preview" } | null>(null);
+  /**
+   * 标签拖拽携带的 MIME（0.39.54，12-09 用户反馈「拖动标签头分屏失败，标签名
+   * 还被复制进当前文件」）：此前 dragstart 往 `text/plain` 里塞路径当兜底，
+   * 结果 drop 落到 CodeMirror 时 CM 把这段文本原样插进文档。改用自定义 MIME，
+   * 即使落到没被接管的区域也不会污染正文。
+   */
+  const TAB_DRAG_MIME = "application/x-qn-tab";
   /** 拖动悬停指示：标签前分界线 / 整栏接纳描边；drop/dragEnd 即清。 */
   type DropHint =
     | { kind: "before"; path: string; side: "main" | "split" }
@@ -7300,9 +7307,9 @@ export default function App() {
     }) => {
       dragTabRef.current = { path, side, kind };
       event.dataTransfer.effectAllowed = "move";
-      // 0.36.1 拖拽失效兜底：dragstart 不带任何数据的拖拽，部分内核/版本会直接
-      // 吞掉后续 drop——塞一份 text/plain 保底（顺带有了拖拽图像）
-      event.dataTransfer.setData("text/plain", path);
+      // 0.39.54：不再写 text/plain（CM 的 drop 会把它插进正文）；自定义 MIME
+      // 照样让部分内核认到"这次拖拽有数据"，保留 0.36.1 的防吞效果
+      event.dataTransfer.setData(TAB_DRAG_MIME, path);
     },
     onDragOver: (event: { preventDefault: () => void; stopPropagation: () => void }) => {
       const drag = dragTabRef.current;
@@ -7357,7 +7364,7 @@ export default function App() {
     }) => {
       dragTabRef.current = { path, side, kind: "preview" };
       event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setData("text/plain", path);
+      event.dataTransfer.setData(TAB_DRAG_MIME, path);
     },
     onDragOver: (event: { preventDefault: () => void; stopPropagation: () => void }) => {
       const drag = dragTabRef.current;
@@ -7524,6 +7531,63 @@ export default function App() {
     onDragEnd: () => {
       dragTabRef.current = null;
       setDropHint(null);
+    },
+  };
+
+  /** 拖标签落点相对 editor-main 的左右半区（右半 = 开分屏）。 */
+  const tabDropSideAt = (clientX: number): "main" | "split" => {
+    const rect = mainColRef.current?.parentElement?.getBoundingClientRect();
+    if (!rect) return "main";
+    return clientX - rect.left > rect.width / 2 ? "split" : "main";
+  };
+
+  /** 标签在编辑区落地：预览→移预览组；同栏→栏末；跨栏→换归属。 */
+  const finishTabDrop = (side: "main" | "split") => {
+    const drag = dragTabRef.current;
+    dragTabRef.current = null;
+    setDropHint(null);
+    if (!drag) return;
+    if (drag.kind === "preview") {
+      movePreviewTab(drag.path, side);
+      return;
+    }
+    if (drag.side === side) reorderTabToEnd(drag.path, side);
+    else dropTabCrossPane(drag.path, null, side);
+  };
+
+  /**
+   * 编辑器正文上的标签拖放（**capture 阶段**，0.39.54 · 12-09 用户反馈
+   * 「拖动标签头分屏失败，标签名还会被复制到当前文件」）。
+   *
+   * 坑在事件顺序：CodeMirror 的 drop 处理器挂在 contentDOM 上（target 阶段），
+   * 会读 `dataTransfer` 的文本直接插进文档；App 的冒泡级 onDrop 永远晚于它，
+   * 等分屏执行时正文已被污染。capture 阶段提前 preventDefault +
+   * stopPropagation，CM 收不到这个 drop，正文保持干净，落点半区也照常生效
+   * （右半开分屏、左半落到本栏末尾）。
+   */
+  const tabEditorDropProps = {
+    onDragOverCapture: (event: {
+      preventDefault: () => void;
+      stopPropagation: () => void;
+      clientX: number;
+    }) => {
+      if (!dragTabRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const side = tabDropSideAt(event.clientX);
+      setDropHint((cur) =>
+        cur?.kind === "pane" && cur.side === side ? cur : { kind: "pane", side },
+      );
+    },
+    onDropCapture: (event: {
+      preventDefault: () => void;
+      stopPropagation: () => void;
+      clientX: number;
+    }) => {
+      if (!dragTabRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      finishTabDrop(tabDropSideAt(event.clientX));
     },
   };
 
@@ -10972,25 +11036,31 @@ export default function App() {
                   ref={menuRefClampedToViewport(tabMenu.x, tabMenu.y)}
                   style={{ left: tabMenu.x, top: tabMenu.y }}
                 >
+                  {/* 0.39.54（12-10 用户反馈「右键预览文件和 md 文件两者的功能选项
+                      为什么不一致」）：预览菜单补齐笔记菜单的通用项（固定/工作文件/
+                      复制文件名/资源管理器/关闭其他与全部标签），两边不再是两套。 */}
                   <button
                     type="button"
                     onClick={() => {
-                      movePreviewTab(tabMenu.path, inSplit ? "main" : "split");
+                      togglePinTab(tabMenu.path);
                       setTabMenu(null);
                     }}
                   >
-                    {inSplit ? "移回左侧" : "分屏到右侧"}
+                    {pinnedSet.has(tabMenu.path) ? "取消固定" : "固定标签"}
                   </button>
+                  {workingFileMenuItems(tabMenu.path, tabMenu.x, tabMenu.y, () => setTabMenu(null))}
                   <button
                     type="button"
                     onClick={() => {
-                      // 0.39.12：树里展开并高亮该预览文件（同定位按钮的 treeReveal 通道）
-                      setTreeReveal({ path: tabMenu.path, seq: Date.now() });
-                      window.setTimeout(() => setTreeReveal(null), 2500);
+                      const name = tabMenu.path.slice(tabMenu.path.lastIndexOf("/") + 1);
+                      void navigator.clipboard.writeText(name).then(
+                        () => setStatus(`已复制文件名：${name}`),
+                        () => setError("复制失败：剪贴板不可用"),
+                      );
                       setTabMenu(null);
                     }}
                   >
-                    在文件树中定位
+                    复制文件名
                   </button>
                   <button
                     type="button"
@@ -11010,7 +11080,35 @@ export default function App() {
                   >
                     复制仓库相对路径
                   </button>
-                  {workingFileMenuItems(tabMenu.path, tabMenu.x, tabMenu.y, () => setTabMenu(null))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // 0.39.12：树里展开并高亮该预览文件（同定位按钮的 treeReveal 通道）
+                      setTreeReveal({ path: tabMenu.path, seq: Date.now() });
+                      window.setTimeout(() => setTreeReveal(null), 2500);
+                      setTabMenu(null);
+                    }}
+                  >
+                    在文件树中定位
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void revealInExplorer(tabMenu.path);
+                      setTabMenu(null);
+                    }}
+                  >
+                    在资源管理器中显示
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      movePreviewTab(tabMenu.path, inSplit ? "main" : "split");
+                      setTabMenu(null);
+                    }}
+                  >
+                    {inSplit ? "移回左侧" : "分屏到右侧"}
+                  </button>
                   <button
                     type="button"
                     disabled={rightPreviews.length === 0}
@@ -11059,6 +11157,37 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    disabled={otherCount === 0 && orderedOpenTabs.length === 0}
+                    onClick={() => {
+                      // 0.39.54：与笔记标签「关闭其他标签」同口径——保留当前预览，
+                      // 其余预览与全部笔记标签一起关掉
+                      setPreviewTabs(keepInSplit ? [] : [tabMenu.path]);
+                      setPreviewTabsSplit(keepInSplit ? [tabMenu.path] : []);
+                      setActivePreview(keepInSplit ? null : tabMenu.path);
+                      setActivePreviewSplit(keepInSplit ? tabMenu.path : null);
+                      void closeTabsBatch(orderedOpenTabs.map((tab) => tab.path));
+                      setTabMenu(null);
+                    }}
+                  >
+                    关闭其他标签{otherCount + orderedOpenTabs.length > 0 ? `（${otherCount + orderedOpenTabs.length}）` : ""}
+                  </button>
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={orderedOpenTabs.length === 0 && otherCount === 0}
+                    onClick={() => {
+                      setPreviewTabs([]);
+                      setPreviewTabsSplit([]);
+                      setActivePreview(null);
+                      setActivePreviewSplit(null);
+                      void closeTabsBatch(orderedOpenTabs.map((tab) => tab.path));
+                      setTabMenu(null);
+                    }}
+                  >
+                    关闭全部标签
+                  </button>
+                  <button
+                    type="button"
                     className="danger"
                     onClick={() => {
                       setPreviewTabs([]);
@@ -11080,6 +11209,17 @@ export default function App() {
           const right = orderedOpenTabs.slice(index + 1).filter(closable);
           const others = orderedOpenTabs.filter((tab) => tab.path !== tabMenu.path && closable(tab));
           const all = orderedOpenTabs.filter(closable);
+          // 0.39.54（12-09 用户反馈「这些预览文件也算是标签呀，关闭其它标签时，
+          // 这些预览文件也要关闭」）：预览标签与 md 标签同栏合并展示，但它们是
+          // 独立 state（previewTabs/previewTabsSplit），closeTabsBatch 只管 md
+          // ——「关闭其他/全部」要连带清空预览标签与激活的预览。
+          const hasPreviews = previewTabs.length > 0 || previewTabsSplit.length > 0;
+          const closeAllPreviews = () => {
+            setPreviewTabs([]);
+            setPreviewTabsSplit([]);
+            setActivePreview(null);
+            setActivePreviewSplit(null);
+          };
           const isPinned = pinnedSet.has(tabMenu.path);
           return (
             <>
@@ -11137,7 +11277,7 @@ export default function App() {
                     setTabMenu(null);
                   }}
                 >
-                  复制相对路径
+                  复制仓库相对路径
                 </button>
                 <button
                   type="button"
@@ -11195,9 +11335,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  disabled={others.length === 0}
+                  disabled={others.length === 0 && !hasPreviews}
                   onClick={() => {
                     void closeTabsBatch(others.map((tab) => tab.path));
+                    closeAllPreviews();
                     setTabMenu(null);
                   }}
                 >
@@ -11206,14 +11347,29 @@ export default function App() {
                 <button
                   type="button"
                   className="danger"
-                  disabled={all.length === 0}
+                  disabled={all.length === 0 && !hasPreviews}
                   onClick={() => {
                     void closeTabsBatch(all.map((tab) => tab.path));
+                    closeAllPreviews();
                     setTabMenu(null);
                   }}
                 >
                   关闭全部标签
                 </button>
+                {/* 0.39.54（12-10 用户反馈「右键预览文件和 md 文件的选项不一致」）：
+                    md 菜单也提供「关闭全部预览标签」，与预览菜单对齐 */}
+                {hasPreviews && (
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => {
+                      closeAllPreviews();
+                      setTabMenu(null);
+                    }}
+                  >
+                    关闭全部预览标签
+                  </button>
+                )}
               </div>
             </>
           );
@@ -12181,6 +12337,7 @@ export default function App() {
             <div
               className={`editor-host${mode === "live" && (!current || isMarkdownPath(current.path)) ? " is-live" : " is-source"}${activePreview ? " is-special-hidden" : ""}`}
               ref={hostRef}
+              {...tabEditorDropProps}
               onMouseDown={() => {
                 // 焦点窗格与目录跟随（0.32.2 分栏）：点左栏把它记为聚焦窗格
                 focusedPaneRef.current = "main";
@@ -12349,6 +12506,7 @@ export default function App() {
                 </div>
                 <SplitPane
                   hostClass={`editor-host${mode === "live" && (!splitActiveTab || isMarkdownPath(splitActiveTab)) ? " is-live" : " is-source"}${activePreviewSplit ? " is-special-hidden" : ""}`}
+                  dropProps={tabEditorDropProps}
                   onPaneFocus={() => {
                     focusedPaneRef.current = "split";
                     if (outlineFollow !== "split") setOutlineFollow("split");
@@ -12712,11 +12870,15 @@ export default function App() {
               // 面板（点条目跳页），md 大纲让位；无书签/非 PDF 预览维持空态
               pdfToc={outlinePdfToc}
               // 预览 pdf/docx 等文件时编辑器还装着上一篇 md，大纲继续显示它会误导
-              // （0.20 用户反馈"预览 pdf 时右侧目录还显示 md 的目录"），清空让空态接管
+              // （0.20 用户反馈"预览 pdf 时右侧目录还显示 md 的目录"），清空让空态接管。
+              // 0.39.54（12-09 反馈补充）：只判断**当前聚焦窗格**的预览——分屏时
+              // 左栏是预览、右栏是 md 且右栏聚焦，旧逻辑看左栏 activePreview 恒非空，
+              // 目录永远空着（右栏 md 的大纲不显示）。
               activeKey={
                 outlinePdfToc
                   ? outlinePdfToc.path
-                  : activePreview || libraryPageOpen
+                  : (outlineFollow === "split" ? activePreviewSplit : activePreview) ||
+                      libraryPageOpen
                     ? null
                     : outlineFollow === "split"
                       ? splitActiveTab

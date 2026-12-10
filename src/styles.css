@@ -1628,6 +1628,27 @@ div.tree-item:focus-visible {
   min-height: 0;
 }
 
+/* 手型拖动（0.39.54，12-09 用户反馈「pdf/docx 加箭头/手型切换」）：
+   箭头=选文字，手型=按住平移内容（滚动容器跟着指针走）。 */
+.file-preview-body.is-pan {
+  cursor: grab;
+  user-select: none;
+}
+.file-preview-body.is-pan * {
+  user-select: none;
+  cursor: inherit;
+}
+.file-preview-body.is-pan.is-panning {
+  cursor: grabbing;
+}
+/* PDF 文本层不接指针：否则按下落在透明文本层上，拖动选中文字而不是平移 */
+.file-preview-body.is-pan .textLayer {
+  pointer-events: none;
+}
+.pdf-float-pan.is-on {
+  color: var(--accent);
+}
+
 .file-preview-loading {
   padding: 20px;
   font-size: 12.5px;
@@ -3577,11 +3598,13 @@ html.qn-alt-held .cm-line {
   background: var(--hover);
 }
 
-/* 单元格编辑态：显示原文（**粗体** 这类标记），聚焦格给 accent 描边 */
+/* 单元格编辑态：显示原文（**粗体** 这类标记），聚焦格给 accent 描边。
+   0.39.54：编辑态也不换行（nowrap）——宽表统一「列按内容宽、表格横向滑动」，
+   编辑完提交时行高不会因为 pre-wrap→nowrap 跳一下。 */
 .cm-lp-table td[contenteditable="plaintext-only"],
 .cm-lp-table th[contenteditable="plaintext-only"] {
   cursor: text;
-  white-space: pre-wrap;
+  white-space: nowrap;
   outline: none;
   transition: box-shadow 0.12s ease;
 }
@@ -3593,65 +3616,17 @@ html.qn-alt-held .cm-line {
   background: var(--surface-2);
 }
 
-/* 底部「＋ 行」：整宽细条，默认淡出，悬停表格时显形 */
-/* 隐藏时 pointer-events:none：透明但可点击的按钮会拦截落点恰好在它上面的
-   点击/双击（自动化测试与键盘导航都可能踩中），悬停后才恢复可点。 */
-.cm-tb-addrow {
-  display: block;
-  width: 100%;
-  padding: 3px 0;
-  border: 1px dashed var(--border);
-  border-top: 0;
-  border-radius: 0 0 var(--radius) var(--radius);
-  background: transparent;
-  color: var(--text-faint);
-  font-size: 11px;
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease, color 0.12s ease;
+/* 0.39.54（12-09 用户反馈）：表格「＋ 行 / ＋ 列」浮动按钮已撤——插入/删除行
+   列走单元格右键菜单。宽表不再把列挤成竖排换行：单元格不换行、表格按内容宽度
+   撑开，超出部分交给 .cm-tb-scroll 横向滑动（对齐 zcode 的表格交互）。 */
+.cm-lp-table {
+  width: max-content;
+  min-width: 100%;
 }
 
-.cm-lp-tablewrap:hover .cm-tb-addrow,
-.cm-tb-addrow:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.cm-tb-addrow:hover {
-  color: var(--accent);
-}
-
-/* 右缘「＋ 列」：竖直居中的小圆钮 */
-.cm-tb-addcol {
-  position: absolute;
-  right: -26px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 1px dashed var(--border);
-  border-radius: 50%;
-  background: var(--surface);
-  color: var(--text-dim);
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease, color 0.12s ease, border-color 0.12s ease;
-}
-
-.cm-lp-tablewrap:hover .cm-tb-addcol,
-.cm-tb-addcol:focus-visible {
-  pointer-events: auto;
-  opacity: 1;
-}
-
-.cm-tb-addcol:hover {
-  color: var(--accent);
-  border-color: var(--accent);
+.cm-lp-table th,
+.cm-lp-table td {
+  white-space: nowrap;
 }
 
 /* ------------------------------------------------- mermaid */
@@ -8163,6 +8138,35 @@ html:not(.qn-mobile) .jsonfmt-head:active {
 .ai-msg.is-user {
   align-items: flex-end;
 }
+/* 「编辑后重新发送」（0.39.54）：最后一条用户消息下常显淡色，悬停加重
+   （12-10 用户再次反馈「上一轮对话的内容支持编辑」——hover 才出现太隐蔽） */
+.ai-msg-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: -1px;
+  padding: 1px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.ai-msg.is-user:hover .ai-msg-edit {
+  opacity: 1;
+}
+.ai-msg-edit:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ai-context-chip.is-edit {
+  border-style: dashed;
+  color: var(--text-dim);
+}
 .ai-role {
   font-size: 10.5px;
   color: var(--text-faint);
@@ -8832,6 +8836,9 @@ html.qn-mobile .ai-msg-tools {
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
+  /* 0.39.54：常驻占位（内容条件出现/消失在固定面板里会挤压上方消息列表，
+     观感像抖动）。高度按 chip 实际高度留足。 */
+  min-height: 23px;
   margin-bottom: 6px;
 }
 .ai-context-add {
@@ -8897,6 +8904,33 @@ html.qn-mobile .ai-msg-tools {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+}
+/* 工作过程折叠头（0.39.54，12-09 用户反馈「参考 zcode，agent 运行过程默认隐藏，
+   点击后展开」）：默认只留正文，这一行提示本轮工具调用次数与耗时，点击展开。 */
+.ai-tools-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ai-tools-toggle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ai-tools-caret {
+  display: inline-block;
+  transition: transform 0.15s ease;
+}
+.ai-tools-toggle.is-open .ai-tools-caret {
+  transform: rotate(90deg);
 }
 .ai-tool-card {
   min-width: 0;

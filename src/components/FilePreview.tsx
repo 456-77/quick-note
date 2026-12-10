@@ -394,6 +394,13 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
   const docxZoomRef = useRef<"fit" | number>("fit");
   const [docxScaleNow, setDocxScaleNow] = useState(1);
   const docxScaleRef = useRef(1);
+  /**
+   * 指针工具（0.39.54，12-09 用户反馈「pdf 和 docx 文件在这里添加一个选项，
+   * 切换鼠标类型（箭头：可以选择文本，手型：可以拖动文件改变显示位置）」）：
+   * 手型模式下按住拖动平移 body（scrollLeft/scrollTop），并临时禁用文本选择。
+   * 组件级状态，切文件保持当前工具，不持久化。
+   */
+  const [panMode, setPanMode] = useState(false);
   const pptxRef = useRef<import("pptx-preview").PPTXPreviewer | null>(null);
   const pptxHostRef = useRef<HTMLDivElement | null>(null);
   const scaleRef = useRef(1);
@@ -534,8 +541,11 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
 
   /**
    * DOCX 排版（0.39.51，12-08 用户需求「docx 类似于 pdf 支持放大缩小」）：
-   * 量页面自然宽度 → 写 wrapper 的 CSS zoom。fit = 面板比页面窄时等比缩到
-   * 铺满（不小于 0.4 防不可读），否则 100%。
+   * 量页面自然宽度 → 写 wrapper 的 CSS zoom。
+   *
+   * fit 语义（0.39.54，12-09 用户反馈「docx 预览文件，两侧有空余空间被浪费了」）：
+   * 面板比页面**宽**时也放大到铺满可用宽度（上限 2.5 倍防夸张），窄时等比缩小
+   * （不小于 0.4 防不可读）——此前封顶 1 倍，宽面板里页面两侧留大片空白。
    *
    * 12-08 另一条「显示区域过小时两边会被截断」：docx-preview 的 wrapper 默认
    * `align-items:center`，页面比容器宽时两侧同时溢出、左边滚不到；CSS 已改成
@@ -555,7 +565,7 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
       (Number.parseFloat(style.paddingRight) || 0);
     const available = Math.max(1, host.clientWidth - padding - 2);
     const natural = Math.max(1, page?.offsetWidth || wrapper.scrollWidth || host.scrollWidth);
-    const fit = Math.min(1, Math.max(PDF_ZOOM_MIN, available / natural));
+    const fit = Math.min(2.5, Math.max(PDF_ZOOM_MIN, available / natural));
     const scale = Math.min(
       PDF_ZOOM_MAX,
       Math.max(PDF_ZOOM_MIN, docxZoomRef.current === "fit" ? fit : docxZoomRef.current),
@@ -601,6 +611,63 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
     ro.observe(body);
     return () => ro.disconnect();
   }, [kind, applyDocxLayout]);
+
+  // 手型拖动（0.39.54）：按住左键平移预览内容。pointer 事件在 body 上，
+  // 浮条/标题条不参与；抓住指针后移动直接改 scrollLeft/scrollTop，与滚动条同一
+  // 套坐标（放大后的 PDF/DOCX 都能拖到任意位置）。
+  useEffect(() => {
+    if (!panMode || (kind !== "pdf" && kind !== "docx")) return;
+    const body = bodyRef.current;
+    if (!body) return;
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let startLeft = 0;
+    let startTop = 0;
+    const onDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.(".pdf-float-tools, .file-preview-bar")) return;
+      dragging = true;
+      startX = event.clientX;
+      startY = event.clientY;
+      startLeft = body.scrollLeft;
+      startTop = body.scrollTop;
+      body.classList.add("is-panning");
+      try {
+        body.setPointerCapture(event.pointerId);
+      } catch {
+        // 捕获失败不影响拖动（仍能收到冒泡的 pointermove）
+      }
+      event.preventDefault();
+    };
+    const onMove = (event: PointerEvent) => {
+      if (!dragging) return;
+      body.scrollLeft = startLeft - (event.clientX - startX);
+      body.scrollTop = startTop - (event.clientY - startY);
+    };
+    const onUp = (event: PointerEvent) => {
+      if (!dragging) return;
+      dragging = false;
+      body.classList.remove("is-panning");
+      try {
+        body.releasePointerCapture(event.pointerId);
+      } catch {
+        // ignore
+      }
+    };
+    body.addEventListener("pointerdown", onDown);
+    body.addEventListener("pointermove", onMove);
+    body.addEventListener("pointerup", onUp);
+    body.addEventListener("pointercancel", onUp);
+    return () => {
+      body.removeEventListener("pointerdown", onDown);
+      body.removeEventListener("pointermove", onMove);
+      body.removeEventListener("pointerup", onUp);
+      body.removeEventListener("pointercancel", onUp);
+      body.classList.remove("is-panning");
+    };
+  }, [panMode, kind]);
 
   /** 量内容自然尺寸（sandbox 带 allow-same-origin 才可读；脚本仍被禁）。
       0.39.17 起桌面也走这套（body 独享滚动 + JS 布局），不再只限移动端。
@@ -1688,7 +1755,7 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
       )}
 
       <div
-        className={`file-preview-body${mobile ? " is-mobile-body" : ""}${showBar ? "" : " is-barless"}${kind === "spreadsheet" ? " is-sheet" : ""}`}
+        className={`file-preview-body${mobile ? " is-mobile-body" : ""}${showBar ? "" : " is-barless"}${kind === "spreadsheet" ? " is-sheet" : ""}${panMode && (kind === "pdf" || kind === "docx") ? " is-pan" : ""}`}
         ref={bodyRef}
         onClick={() => {
           // 移动端点击内容区切药丸/底条显隐（0.38.7）；桌面不参与
@@ -1936,6 +2003,33 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
           移动端不渲染——缩放走捏合。 */}
       {(kind === "pdf" || kind === "html" || kind === "docx") && !error && embedded && !mobile && (
         <div className="pdf-float-tools" role="group" aria-label="预览缩放">
+          {(kind === "pdf" || kind === "docx") && (
+            <button
+              type="button"
+              className={`icon-btn pdf-float-pan${panMode ? " is-on" : ""}`}
+              aria-label={panMode ? "切换到选择文字" : "切换到拖动页面"}
+              aria-pressed={panMode}
+              title={
+                panMode
+                  ? "手型：按住拖动页面（点击切回箭头选择文字）"
+                  : "箭头：选择文字（点击切成手型拖动页面）"
+              }
+              onClick={() => setPanMode((value) => !value)}
+            >
+              {panMode ? (
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M18 11V6a2 2 0 0 0-4 0v5" />
+                  <path d="M14 10V4a2 2 0 0 0-4 0v6" />
+                  <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
+                  <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z" />
+                </svg>
+              )}
+            </button>
+          )}
           {kind === "pdf" ? (
             <>
               <button

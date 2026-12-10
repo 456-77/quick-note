@@ -5,8 +5,9 @@
  * 条链路（WebView 自带 fetch 在 Windows 上走 SChannel，过不了供应商证书链）。
  * 事件先过 mapXsaiEvent 归一化，UI 不直接依赖 xsAI 的类型。
  *
- * 首次请求偶发 transport error（冷启动/代理首轮）时自动重试一次；已经产出事件
- * （文本/工具调用）后不再重试，避免重复执行工具。
+ * 首次请求偶发 transport error（冷启动/代理首轮）时自动重试；重试上限 3 次、
+ * 退避 0.6/1.2/1.8 秒。已经输出过正文（text.delta）后不再重试，避免重复文本；
+ * 只执行过工具（没有正文）的重试允许——工具会重新执行，写工具仍走确认。
  */
 
 import "./polyfills";
@@ -206,12 +207,21 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
     ...options.messages,
   ] as Message[];
 
+  /** 重试次数上限：网络抖动自动重试（0.39.54，12-10 用户反馈「参考 zcode 自动重试」）。 */
+  const MAX_RETRIES = 3;
+  /** 本轮是否已经输出过正文：重试会导致重复文本，输出过就不再整轮重来。 */
+  let sawText = false;
   const runOnce = async (): Promise<{ text: string; usage: TokenUsage }> => {
     const state: EventMapperState = { activeToolId: null };
     let text = "";
     let streamError: string | null = null;
     /** 是否已经向 UI 发过事件：发过就不能整轮重试（工具可能已执行）。 */
     let emitted = false;
+    /** 已经输出过正文（text.delta）：重试会造成重复文本，不能再整轮重来。 */
+    const emit = (event: AgentEvent) => {
+      if (event.type === "text.delta" && event.delta) sawText = true;
+      options.onEvent(event);
+    };
     /** 已开始但还没收到结果的工具（收尾时补一条失败结果，卡片不挂着「执行中」）。 */
     const pendingTools = new Map<string, string>();
     /** token 用量（0.39.47）：优先用供应商流里的真实 usage，拿不到按字符估算。 */
@@ -260,7 +270,7 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
             usage.total += event.usage.totalTokens;
             usage.context = event.usage.inputTokens;
           }
-          options.onEvent(event);
+          emit(event);
         }
       }
     } catch (error) {
@@ -307,6 +317,7 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
       const hint = "\n\n（本轮工具调用达到上限，先停在这里；直接说「继续」我会接着做。）";
       text += hint;
       options.onEvent({ type: "text.delta", delta: hint });
+      sawText = true;
     }
 
     if (!realUsage) {
@@ -322,14 +333,22 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
     return { text, usage };
   };
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; ; attempt += 1) {
     try {
       return await runOnce();
     } catch (error) {
-      const emitted = (error as { emitted?: boolean }).emitted === true;
-      if (attempt === 0 && !emitted && !options.signal.aborted && isTransportError(error)) {
-        // 冷启动/代理首轮偶发 transport error：等半秒重试一次
-        await new Promise((resolve) => setTimeout(resolve, 600));
+      // 0.39.54（12-10 用户反馈「参考 zcode 自动重试」）：网络层失败自动重试。
+      // 即使本轮已经执行过工具（截图是 read_note 完成后下一次请求失败）也重试，
+      // 只要还没输出正文（sawText=false）——重试不会产生重复文本；写工具在重试
+      // 时会再次走确认，不会静默重复执行。
+      const retriable =
+        attempt < MAX_RETRIES &&
+        !options.signal.aborted &&
+        !sawText &&
+        isTransportError(error);
+      if (retriable) {
+        // 退避 0.6s / 1.2s / 1.8s
+        await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
         continue;
       }
       throw error;

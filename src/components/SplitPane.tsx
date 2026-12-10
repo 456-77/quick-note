@@ -5,7 +5,7 @@
  * 内容（EditorState）、保存、大纲、外部改动对账全在 App 侧。
  */
 
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type DragEvent } from "react";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 
@@ -14,6 +14,7 @@ export default function SplitPane({
   onPaneFocus,
   onReady,
   onDestroy,
+  dropProps,
 }: {
   /** 编辑区宿主的类名（is-live / is-source 随全局视图模式走）。 */
   hostClass: string;
@@ -23,6 +24,14 @@ export default function SplitPane({
   onReady: (view: EditorView) => void;
   /** 视图销毁后上报（App 清引用）。 */
   onDestroy: () => void;
+  /**
+   * 标签拖放的 capture 级处理器（0.39.54）：App 用它抢在 CodeMirror 的
+   * drop 处理之前接管，避免拖动的标签名被插进正文，并按半区决定分屏落点。
+   */
+  dropProps?: {
+    onDropCapture?: (event: DragEvent<HTMLDivElement>) => void;
+    onDragOverCapture?: (event: DragEvent<HTMLDivElement>) => void;
+  };
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const readyRef = useRef(onReady);
@@ -51,6 +60,8 @@ export default function SplitPane({
       className={`split-editor-host ${hostClass}`}
       ref={hostRef}
       onMouseDown={onPaneFocus}
+      onDropCapture={dropProps?.onDropCapture}
+      onDragOverCapture={dropProps?.onDragOverCapture}
     />
   );
 }

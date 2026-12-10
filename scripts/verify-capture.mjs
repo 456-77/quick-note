@@ -10,6 +10,7 @@ import {
   ARCHIVE_MARK,
   archivedLinesForTarget,
   buildCaptureLines,
+  captureTimestampMs,
   detectEol,
   lineAddTagEdit,
   lineArchiveEdit,
@@ -17,6 +18,7 @@ import {
   lineTextEditLines,
   lineTextEditText,
   parseCaptureEntries,
+  staleCaptureEntries,
 } from "../src/lib/capture.ts";
 import { parseCaptureEntries as reparsed } from "../src/lib/capture.ts";
 
@@ -257,6 +259,57 @@ check(
   roundMulti.text === "一段\n\n二段\n三段" && roundMulti.span === 4,
   "多行组装 → 解析往返一致",
   JSON.stringify({ text: roundMulti.text, span: roundMulti.span }),
+);
+
+// ---------------------------------------------------------------- 自动归档
+
+const nowMs = new Date(2026, 11, 9, 12, 0, 0).getTime(); // 本地 2026-12-09 12:00
+check(
+  captureTimestampMs("2026-12-08 10:19") === new Date(2026, 11, 8, 10, 19).getTime(),
+  "时间戳按本地时区解析",
+  String(captureTimestampMs("2026-12-08 10:19")),
+);
+check(captureTimestampMs(null) === null, "空时间戳 → null");
+check(captureTimestampMs("手写条目") === null, "非时间戳文本 → null");
+
+const autoEntries = parseCaptureEntries(
+  "Inbox.md",
+  [
+    "- 2026-12-01 09:00 超期未归档",
+    "- 2026-12-10 09:00 未来条目",
+    "- 2026-12-08 09:00 已归档 ^archived",
+    "- 手写行没有时间戳",
+    "- 2026-12-03 09:00 七天内（不归档）",
+    "- 2026-11-30 09:00 也超期",
+  ].join("\n") + "\n",
+);
+const stale = staleCaptureEntries(autoEntries, 7, nowMs);
+check(
+  stale.length === 2 && stale[0].text === "超期未归档" && stale[1].text === "也超期",
+  "超期 7 天：只命中未归档且有时间戳的条目",
+  JSON.stringify(stale.map((e) => e.text)),
+);
+check(staleCaptureEntries(autoEntries, 0, nowMs).length === 0, "天数 0 = 关闭");
+check(staleCaptureEntries(autoEntries, -3, nowMs).length === 0, "负天数 = 关闭");
+// 恰好 7 天（12-02 12:00 起算）不归档：严格早于 cutoff 才算超期
+const boundary = parseCaptureEntries("Inbox.md", "- 2026-12-02 12:00 边界条目\n");
+check(
+  staleCaptureEntries(boundary, 7, nowMs).length === 0,
+  "恰好等于阈值当天不归档（避免提前收走）",
+  JSON.stringify(staleCaptureEntries(boundary, 7, nowMs)),
+);
+const justOver = parseCaptureEntries("Inbox.md", "- 2026-12-02 11:59 刚过边界\n");
+check(staleCaptureEntries(justOver, 7, nowMs).length === 1, "早一分钟即超期");
+// 多行条目按头行时间戳判断，span 仍指向整段
+const multiAuto = parseCaptureEntries(
+  "Inbox.md",
+  "- 2026-11-01 08:00 头行\n  续行\n\n- 2026-12-09 08:00 新条目\n",
+);
+const multiStale = staleCaptureEntries(multiAuto, 30, nowMs);
+check(
+  multiStale.length === 1 && multiStale[0].span === 2 && multiStale[0].text === "头行\n续行",
+  "多行条目按头行时间戳判断",
+  JSON.stringify(multiStale),
 );
 
 console.log(failures === 0 ? "\n速记行格式验证通过 ✓" : `\n失败 ${failures} 项 ✗`);

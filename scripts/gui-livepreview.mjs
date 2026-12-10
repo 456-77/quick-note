@@ -414,7 +414,7 @@ check(
 );
 check(table?.delimiterVisible === false, "渲染后不再显示 `| --- |` 分隔行");
 
-// 单击表格：保持渲染，并浮现 ＋行 / ＋列 结构按钮
+// 单击表格：保持渲染；0.39.54 起不再浮现 ＋行 / ＋列 浮动按钮（改用右键菜单）
 const tableRect = await evaluate(
   ws,
   `(() => { const t = document.querySelector('table.cm-lp-table'); if (!t) return null; const r = t.getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()`,
@@ -429,9 +429,9 @@ check(
 check(
   (await evaluate(
     ws,
-    `!!document.querySelector('.cm-lp-tablewrap .cm-tb-addrow') && !!document.querySelector('.cm-lp-tablewrap .cm-tb-addcol')`,
+    `!document.querySelector('.cm-lp-tablewrap .cm-tb-addrow') && !document.querySelector('.cm-lp-tablewrap .cm-tb-addcol')`,
   )) === true,
-  "渲染态浮现 ＋行 / ＋列 结构按钮",
+  "渲染态不再浮现 ＋行 / ＋列 浮动按钮（改右键菜单）",
 );
 
 check(await clickLine(ws, "普通项目一"), "点击表格外的行");
@@ -440,12 +440,36 @@ check(
   "光标移出表格后重新渲染成表格",
 );
 
-// 底部「＋ 行」：行数 +1（tr[data-row] 由渲染组件标注）
+/** 右键表格单元格并点某个结构菜单项（0.39.54 起插入/删除行列的唯一入口）。 */
+const tableMenu = async (label) => {
+  await evaluate(
+    ws,
+    `(() => {
+      const cell = document.querySelector('table.cm-lp-table td');
+      if (!cell) return false;
+      const r = cell.getBoundingClientRect();
+      cell.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.x + 16, clientY: r.y + 10, button: 2 }));
+      return true;
+    })()`,
+  );
+  await sleep(300);
+  return await evaluate(
+    ws,
+    `(() => {
+      const btn = [...document.querySelectorAll('.context-menu button')].find((b) => (b.textContent ?? '').trim() === ${JSON.stringify(label)});
+      if (!btn) return false;
+      btn.click();
+      return true;
+    })()`,
+  );
+};
+
+// 右键「在下方插入行」：行数 +1（tr[data-row] 由渲染组件标注）
 const rowsBefore = await evaluate(
   ws,
   `document.querySelectorAll('.cm-lp-table tr[data-row]').length`,
 );
-await evaluate(ws, `document.querySelector('.cm-lp-tablewrap .cm-tb-addrow')?.click()`);
+check(await tableMenu("在下方插入行"), "右键菜单出现「在下方插入行」");
 let rowsAfter = rowsBefore;
 for (let i = 0; i < 20; i += 1) {
   await sleep(200);
@@ -455,14 +479,14 @@ for (let i = 0; i < 20; i += 1) {
   );
   if (rowsAfter === rowsBefore + 1) break;
 }
-check(rowsAfter === rowsBefore + 1, "底部「＋ 行」新增一行", `${rowsBefore} → ${rowsAfter}`);
+check(rowsAfter === rowsBefore + 1, "右键「在下方插入行」新增一行", `${rowsBefore} → ${rowsAfter}`);
 
-// 右缘「＋ 列」：列数 +1
+// 右键「在右侧插入列」：列数 +1
 const colsBefore = await evaluate(
   ws,
   `document.querySelectorAll('.cm-lp-table thead th').length`,
 );
-await evaluate(ws, `document.querySelector('.cm-lp-tablewrap .cm-tb-addcol')?.click()`);
+check(await tableMenu("在右侧插入列"), "右键菜单出现「在右侧插入列」");
 let colsAfter = colsBefore;
 for (let i = 0; i < 20; i += 1) {
   await sleep(200);
@@ -472,7 +496,7 @@ for (let i = 0; i < 20; i += 1) {
   );
   if (colsAfter === colsBefore + 1) break;
 }
-check(colsAfter === colsBefore + 1, "右缘「＋」新增一列", `${colsBefore} → ${colsAfter}`);
+check(colsAfter === colsBefore + 1, "右键「在右侧插入列」新增一列", `${colsBefore} → ${colsAfter}`);
 
 // 再双击退回源码一次，验证表格按钮/双击不破坏后续编辑
 await evaluate(
@@ -924,7 +948,13 @@ check(after.includes("```ts"), "代码块围栏在源码中原样保留（渲染
     "编辑落在所点的数据行（不覆盖其他行）",
     editedRow ?? "",
   );
-  check(afterTable.includes("| **粗体** | `code` |"), "其他数据行内容原样");
+  // 夹具表格后来加了空列/链接列（0.39.7 表头识别与空单元格修复），
+  // 按「粗体 + code 仍在同一行」匹配，不再按旧的精确单元格串。
+  check(
+    /\|\s*\*\*粗体\*\*\s*\|.*`code`/.test(afterTable),
+    "其他数据行内容原样",
+    afterTable.split("\n").find((l) => l.includes("粗体")) ?? "",
+  );
 
   // 8.5 Ctrl+A 两段式全选：第一次选本格，第二次升级为整张表
   {

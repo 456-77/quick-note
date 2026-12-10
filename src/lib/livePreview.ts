@@ -595,9 +595,11 @@ class CodeHeaderWidget extends WidgetType {
     wrap.title = this.wrap ? "自动换行：开（点击关闭本代码块换行）" : "自动换行：关（点击开启本代码块换行）";
     wrap.setAttribute("aria-pressed", String(this.wrap));
     wrap.setAttribute("aria-label", "自动换行");
-    // 折行箭头图标（与参考截图同款语义：换行开/关）
+    // 换行图标（0.39.54，12-09 用户反馈「修改代码块的换行符号」）：原来的
+    // 折返箭头容易被读成「返回/撤销」，换成标准的文本折行符号（三行文字、
+    // 第二行折回带箭头），与「自动换行」语义一一对应。
     wrap.innerHTML =
-      '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>';
+      '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"></path><path d="M3 12h12a3 3 0 0 1 0 6h-3"></path><path d="m14 15-3 3 3 3"></path><path d="M3 18h5"></path></svg>';
     wrap.addEventListener("mousedown", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -1856,28 +1858,11 @@ class TableWidget extends WidgetType {
     scroll.appendChild(table);
     wrap.appendChild(scroll);
 
-    // 底部「＋ 行」/ 右缘「＋ 列」：点击行为走 document 级委托
-    // （见 ensureTableOpsDelegate）——按钮会随 widget 重建，挂自身不可靠。
-    // 0.33.1：阅读态不渲染结构按钮（纯展示）
+    // 0.39.54（12-09 用户反馈）：撤掉底部「＋ 行」/ 右缘「＋ 列」浮动按钮——
+    // 右键表格已有完整的插入/删除行列菜单，浮动按钮既冗余又容易误触。
+    // 结构变换仍走 document 级委托（widget 会随结构变化整体重建，挂自身不可靠），
+    // tableOps 注册保留给右键菜单定位。
     if (editable) {
-      const addRow = document.createElement("button");
-      addRow.type = "button";
-      addRow.className = "cm-tb-addrow";
-      addRow.textContent = "＋ 行";
-      addRow.title = "在末尾添加一行";
-      addRow.addEventListener("mousedown", (event) => event.preventDefault());
-      wrap.appendChild(addRow);
-
-      const addCol = document.createElement("button");
-      addCol.type = "button";
-      addCol.className = "cm-tb-addcol";
-      addCol.textContent = "＋";
-      addCol.title = "在末尾添加一列";
-      addCol.addEventListener("mousedown", (event) => event.preventDefault());
-      wrap.appendChild(addCol);
-
-      // 「＋ 行 / ＋ 列」点击与右键结构菜单都走 document 级委托
-      // （同一套委托理由：widget 会随结构变化整体重建，挂自身不可靠）。
       ensureTableOpsDelegate();
       ensureTableContextMenuDelegate();
       tableOps.set(wrap, { view });

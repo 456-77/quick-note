@@ -27,12 +27,14 @@ import {
   lineRemoveTagEdit,
   lineTextEditLines,
   parseCaptureEntries,
+  staleCaptureEntries,
   type CaptureEntry,
 } from "../lib/capture";
 import { IMAGE_EXT } from "../lib/paths";
 import { openLightbox } from "../lib/lightbox";
 import { isMobile } from "../lib/platform";
 import { normalizeTagName } from "../lib/tags";
+import { getSettings } from "../lib/settings";
 import { IconCalendar, IconFilter, IconFolder, IconListTree, IconRefresh, IconTag, IconX } from "./icons";
 
 /** 「无标签」筛选项的内部键（不是真标签名）。 */
@@ -595,6 +597,63 @@ export default function CaptureManager({
     },
     [],
   );
+
+  /**
+   * 自动归档（0.39.54，12-08 用户需求「inbox 超过设置时间自动归档」）：
+   * 扫描完成后把超过 `captureAutoArchiveDays` 天仍未归档的速记打上
+   * `^archived`——只改源行标记、**不**追加到归档目标笔记（自动流程没有
+   * 「目标」可言，内容仍留在收件文件里，可撤销），无时间戳的手写条目跳过。
+   *
+   * 实现上有两个坑：
+   * - **StrictMode 双跑**（vite dev 下组件挂载会执行两遍 effect）：第一次的
+   *   cleanup 立刻把 cancelled 置真，若直接启动写盘会被丢掉；用延迟启动 +
+   *   cleanup 清定时器，只让存活的那一次执行。
+   * - 写盘后重扫，条目变已归档态，下一轮自然不再入选（lineArchiveEdit 对
+   *   已归档行返回 null，即便重试也不会重复打标记）。
+   */
+  const autoArchiveRewriteRef = useRef(rewriteLines);
+  autoArchiveRewriteRef.current = rewriteLines;
+  const autoArchiveNoticeRef = useRef(notice);
+  autoArchiveNoticeRef.current = notice;
+  const autoArchivingRef = useRef(false);
+  useEffect(() => {
+    if (!inboxVault || scan.loading || scan.error) return;
+    const days = getSettings().captureAutoArchiveDays;
+    const stale = staleCaptureEntries(scan.entries, days);
+    if (stale.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || autoArchivingRef.current) return;
+      autoArchivingRef.current = true;
+      void (async () => {
+        try {
+          const plan = new Map<string, Map<number, (line: string) => string | null>>();
+          for (const entry of stale) {
+            let bucket = plan.get(entry.file);
+            if (!bucket) {
+              bucket = new Map();
+              plan.set(entry.file, bucket);
+            }
+            bucket.set(entry.line, (line) => lineArchiveEdit(line, true));
+          }
+          const changed = await autoArchiveRewriteRef.current(inboxVault, plan);
+          if (cancelled) return;
+          if (changed > 0) {
+            setScanToken((value) => value + 1);
+            autoArchiveNoticeRef.current(`已自动归档 ${stale.length} 条超过 ${days} 天的速记`);
+          }
+        } catch (e) {
+          if (!cancelled) autoArchiveNoticeRef.current(`自动归档失败：${e}`, "error");
+        } finally {
+          autoArchivingRef.current = false;
+        }
+      })();
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [inboxVault, scan]);
 
   // ------------------------------------------------------------- 动效状态
 

@@ -250,3 +250,48 @@ export function archivedLinesForTarget(entry: CaptureEntry): string[] {
 export function detectEol(content: string): "\r\n" | "\n" {
   return content.includes("\r\n") ? "\r\n" : "\n";
 }
+
+// ------------------------------------------------------------------ 自动归档
+
+/**
+ * 速记时间戳（`YYYY-MM-DD HH:mm`，本地时区）→ epoch ms；空/格式不符返回 null。
+ *
+ * 按**本地时区**解析（与 `buildCaptureLines` 写入时用本地时间一致）；
+ * `new Date("2026-12-08 10:19")` 这类非 ISO 串在部分引擎行为不一致，不用。
+ */
+export function captureTimestampMs(timestamp: string | null): number | null {
+  if (!timestamp) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})/.exec(timestamp);
+  if (!m) return null;
+  const ms = new Date(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4]),
+    Number(m[5]),
+  ).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * 超期未归档的速记（自动归档候选，0.39.54 用户需求「超过设置时间自动归档」）。
+ *
+ * - `days <= 0` 返回空（关闭）；
+ * - 已归档、没有时间戳/时间戳不合法的条目一律跳过——手写行没有时间语义，
+ *   不能替用户判定「年代久远」；
+ * - 严格早于 `now - days` 才算超期（等于阈值当天不归档，避免「刚写满 N 天」
+ *   被提前收走）。
+ */
+export function staleCaptureEntries(
+  entries: CaptureEntry[],
+  days: number,
+  now = Date.now(),
+): CaptureEntry[] {
+  if (!Number.isFinite(days) || days <= 0) return [];
+  const cutoff = now - days * 86400000;
+  return entries.filter((entry) => {
+    if (entry.archived) return false;
+    const ms = captureTimestampMs(entry.timestamp);
+    return ms !== null && ms < cutoff;
+  });
+}

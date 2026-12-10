@@ -80,6 +80,12 @@ export interface Settings {
    */
   quickCaptureVault: string;
   quickCaptureFile: string;
+  /**
+   * 速记自动归档（0.39.54，12-08 用户需求「超过设置时间自动归档」）：
+   * 打开速记管理面板时，超过这么多天仍未归档的速记自动打上 `^archived`
+   * 标记（不删除、可撤销；不追加到归档目标笔记）。0 = 关闭。
+   */
+  captureAutoArchiveDays: number;
   /** 新建笔记时自动打上的标签（标签仪表盘里集中整理）；空串 = 不打。 */
   autoTagNewNote: boolean;
   autoTagName: string;
@@ -346,6 +352,8 @@ export const DEFAULTS: Settings = {
   syncRenameHeading: true,
   quickCaptureVault: "",
   quickCaptureFile: "Inbox.md",
+  // 默认关闭：升级后不能替用户批量归档存量速记；在设置里填天数后生效
+  captureAutoArchiveDays: 0,
   autoTagNewNote: true,
   autoTagName: "待整理",
   // 标签行约定在第 3 行；给足 10 行容错（frontmatter/天气等），0 = 全文
@@ -422,7 +430,14 @@ function load(): Settings {
 function migrateSettings(merged: Settings): Settings {
   const value = Number(merged.tagScanHeadLines);
   const headLines = Number.isFinite(value) ? Math.min(500, Math.max(0, Math.trunc(value))) : 10;
-  const normalized = headLines === merged.tagScanHeadLines ? merged : { ...merged, tagScanHeadLines: headLines };
+  const rawArchive = Number(merged.captureAutoArchiveDays);
+  const archiveDays = Number.isFinite(rawArchive)
+    ? Math.min(3650, Math.max(0, Math.trunc(rawArchive)))
+    : 0;
+  const normalized =
+    headLines === merged.tagScanHeadLines && archiveDays === merged.captureAutoArchiveDays
+      ? merged
+      : { ...merged, tagScanHeadLines: headLines, captureAutoArchiveDays: archiveDays };
   return migrateQuicknoteDir(migrateAiProviderLegacy(migrateOpenNoteMode(normalized)));
 }
 

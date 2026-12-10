@@ -1767,6 +1767,28 @@ export default function SettingsDialog({
               onChange={(event) => saveWithFlash({ quickCaptureFile: event.target.value })}
             />
           </Row>
+          <Row
+            label="自动归档天数"
+            desc="打开速记管理时，超过这些天仍未整理的速记自动归档（行尾打 ^archived，可撤销）。0 = 不自动归档。"
+            tip="只给带「日期 时间」的速记计时；手写条目没有时间语义，不会被自动归档。自动归档不移动正文，内容仍在收件文件里（切「已归档」可查看）。"
+            keywords="速记 自动 归档 inbox 超期 天数"
+          >
+            <input
+              type="number"
+              min={0}
+              max={3650}
+              step={1}
+              value={settings.captureAutoArchiveDays}
+              onChange={(event) =>
+                saveWithFlash({
+                  captureAutoArchiveDays: Math.min(
+                    3650,
+                    Math.max(0, Math.trunc(Number(event.target.value) || 0)),
+                  ),
+                })
+              }
+            />
+          </Row>
         </section>
 
         <section className="settings-sec" data-sec="appearance" style={{ display: searching || active === "appearance" ? undefined : "none" }}>

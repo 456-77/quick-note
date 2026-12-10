@@ -312,6 +312,46 @@ check(VOCAB_FILENAME === "单词本.md", "单词本落在仓库根的 单词本.
   );
 }
 
+// 0.39.54 删除墓碑：删除跨设备传播，重新添加（晚于删除）不被旧墓碑吃掉
+{
+  const base = addVocabEntry(initialVocabulary(), "req002", "2026-12-01 10:40 · 手动添加").content;
+  const removed = removeVocabEntry(base, "req002").content;
+  check(
+    /^- req002 \^deleted \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/m.test(removed),
+    "删除写成带时间的墓碑",
+    JSON.stringify(removed),
+  );
+  check(parseVocabulary(removed).length === 0, "墓碑条目不出现在列表");
+  const revived = mergeVocabulary(removed, base);
+  check(
+    parseVocabulary(revived).length === 0,
+    "合并：本机删除（墓碑）不被云端旧词复活",
+    JSON.stringify(revived),
+  );
+  // 重新添加（时间晚于墓碑）：清墓碑、词回来；再并云端旧内容不重复
+  const readded = addVocabEntry(removed, "req002", "2099-01-01 00:00 · 重新添加").content;
+  check(
+    parseVocabulary(readded).length === 1 && !readded.includes("^deleted"),
+    "重新添加清掉墓碑",
+    JSON.stringify(readded),
+  );
+  check(parseVocabulary(mergeVocabulary(readded, base)).length === 1, "合并：重新添加后云端旧词不重复");
+  // 反向：云端墓碑（晚于本地词）删除本地词
+  const remoteDeleted = removeVocabEntry(base, "req002").content;
+  check(
+    parseVocabulary(mergeVocabulary(base, remoteDeleted)).length === 0,
+    "合并：云端墓碑删除本地旧词",
+    JSON.stringify(mergeVocabulary(base, remoteDeleted)),
+  );
+  // 本地在删除之后重新添加：远端旧墓碑不能把它删掉
+  check(
+    parseVocabulary(mergeVocabulary(readded, remoteDeleted)).length === 1,
+    "合并：晚于墓碑的重新添加保留",
+    JSON.stringify(mergeVocabulary(readded, remoteDeleted)),
+  );
+  check(mergeVocabulary(removed, removed) === removed, "合并：墓碑内容自身并不变化");
+}
+
 // ---------------------------------------------------------------- 汇总
 
 if (failures > 0) {
