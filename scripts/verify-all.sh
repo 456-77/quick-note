@@ -147,6 +147,10 @@ echo "=== 18g/20 附件整理与压缩包导出（0.39.50） ==="
 node --experimental-strip-types --no-warnings scripts/verify-note-bundle.mjs
 
 echo
+echo "=== 18h/20 slash 命令菜单（0.39.56） ==="
+node --experimental-strip-types --no-warnings scripts/verify-slash-menu.mjs
+
+echo
 echo "=== 19/19 比对基线：确认文件未被改动 ==="
 bash scripts/verify-roundtrip.sh check "$VAULT"
 

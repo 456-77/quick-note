@@ -33,6 +33,7 @@ import { logLanguageDescription } from "./logLang";
 import { isCursorInTable, tableShiftTab, tableTab } from "./tableEdit";
 import type { EditorLanguage } from "./fileTypes";
 import { terminalHighlight } from "./terminalHighlight";
+import { slashMenuExtension } from "./slashMenu";
 
 /** 视图模式：Live Preview（渲染语法）或源码。 */
 export type ViewMode = "live" | "source";
@@ -306,6 +307,11 @@ export function createEditorState(
       codeBlockWrapField,
       attachment ? attachmentPaste(attachment) : [],
       codePasteOptions ? smartPaste(codePasteOptions) : [],
+      // slash 命令菜单（0.39.56，12-11 需求「参考飞书，使用 / 自动展开下拉框」）：
+      // 仅 Markdown 挂载。放在 listItemEnter 的 Prec.highest keymap 之前——
+      // 两者同为 highest 时按扩展顺序分发，菜单里有高亮项时 Enter/Tab 先应用命令，
+      // 未选中时让路（正常换行，`/查询词` 原样保留）。
+      language === "markdown" ? slashMenuExtension() : [],
       // 列表回车接管（highest 压过 lang-markdown 内置 Enter——它包在 Prec.high
       // 里，同级时先注册的它会赢）：空项退出（0.22）+ 松散延续接管（0.35.3）。
       // 见 listItemEnter / looseListEnter / exitEmptyListItem。
