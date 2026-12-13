@@ -15,7 +15,7 @@
 
 import { Prec, type EditorState, type Extension, RangeSetBuilder } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, keymap, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
 import {
   findNext,
@@ -174,7 +174,18 @@ function buildQuery(): SearchQuery {
 
 /** 光标所在的围栏代码块范围（不在代码块内返回 null）。 */
 function codeBlockRangeAt(state: EditorState, pos: number): { from: number; to: number } | null {
-  let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1);
+  // 语法树是惰性解析的：光标刚滚动/跳转到一个还没解析过的位置时，
+  // syntaxTree() 可能还是空树（或只覆盖旧视口）。ensureSyntaxTree 推进的是
+  // ParseContext 内部的树，不一定立刻写回 state.field(Language.state) 的快照
+  //（forceParsing 要靠 dispatch({}) 才刷新），所以用它的**返回值**。
+  //
+  // 注意必须用 resolve 而不是 resolveInner：在增量/重解析后的树上
+  // resolveInner 会返回错误的节点（12-11 实锤：位置 721 明明在 FencedCode
+  // 的 CodeText(687-909) 里，resolve/resolveCursor 都返回 CodeText，
+  // resolveInner 却返回后面段落的 Text）——搜索面板只需要命名节点，
+  // resolve 的口径就是「最内层命名节点」，足够且稳定。
+  const tree = ensureSyntaxTree(state, pos, 100) ?? syntaxTree(state);
+  let node: SyntaxNode | null = tree.resolve(pos, -1);
   for (; node; node = node.parent) {
     if (node.name === "FencedCode") return { from: node.from, to: node.to };
     if (node.name === "Document") break;
