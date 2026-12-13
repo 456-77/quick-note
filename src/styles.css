@@ -6709,6 +6709,24 @@ html.qn-bg-on .editor-empty {
   color: var(--text-dim);
 }
 
+/* 0.39.58「粘贴并规范标题」弹窗的次要出口：不调整标题、按原文插入。 */
+.clamp-heading-skip {
+  align-self: center;
+  padding: 4px 10px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.clamp-heading-skip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
 /* 全局截图：全屏冻结浮层（0.23 重设计）——截图铺满视口、十字光标框选，
    工具条浮在顶部。观感对齐微信/QQ 截图：按下热键那一刻的画面被"冻住"。 */
 

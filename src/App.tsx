@@ -955,8 +955,14 @@ export default function App() {
   const [customCssDraft, setCustomCssDraft] = useState(() => getCustomCss());
   /** 周回顾的选周弹窗（M4）。 */
   const [weekDialogOpen, setWeekDialogOpen] = useState(false);
-  /** 选区标题归一的级别选择弹窗（编辑器键位 / 命令面板触发）。 */
-  const [headingDialogOpen, setHeadingDialogOpen] = useState(false);
+  /**
+   * 标题级别选择弹窗：clamp=选区标题归一（编辑器键位 / 命令面板触发）；
+   * paste=Ctrl+N 粘贴并规范标题（0.39.58 用户需求：不再读设置里的固定等级，
+   * 改为参照标题归一弹窗现场选级别）。
+   */
+  const [headingDialog, setHeadingDialog] = useState<"clamp" | "paste" | null>(null);
+  /** Ctrl+N 已读到的剪贴板文本，等弹窗里选完级别再按该级别规范后插入。 */
+  const pendingPasteRef = useRef<string | null>(null);
   /** 全局截图（OS 级快捷键或命令面板触发）：弹窗展示的 PNG base64。 */
   const [screenshotImage, setScreenshotImage] = useState<string | null>(null);
   const [screenshotOpen, setScreenshotOpen] = useState(false);
@@ -8960,9 +8966,10 @@ export default function App() {
   }, []);
 
   // 0.39.46 用户需求「未选中内容，使用 Ctrl+N 直接粘贴内容，同时设置内容最大
-  // 标题等级」：读取剪贴板直接插入光标处（有选区则替换），按 设置 → 编辑 的
-  // 「粘贴内容最大标题等级」把标题钳到目标级别，避免 AI 生成内容带 H1/H2 打乱
-  // 笔记结构。焦点在输入框（AI 输入框/搜索框等）时让位，不抢它们的键。
+  // 标题等级」；0.39.58 12-14 用户需求「不要在设置中单独设置标题等级，而是参考
+  // 规范化选中文本的标题等级，搞一个弹窗供用户选择」：读剪贴板后先缓存文本，
+  // 弹窗里选完最大标题级别再插入（不再读 settings.pasteHeadingLevel）。焦点在
+  // 输入框（AI 输入框/搜索框等）时让位，不抢它们的键。
   const pasteNormalizedText = useCallback(async () => {
     const active = document.activeElement as HTMLElement | null;
     if (
@@ -8973,9 +8980,10 @@ export default function App() {
     ) {
       return;
     }
-    const view =
-      (focusedPaneRef.current === "split" ? splitViewRef.current : viewRef.current) ?? viewRef.current;
-    if (!view) return;
+    const hasView = Boolean(
+      (focusedPaneRef.current === "split" ? splitViewRef.current : viewRef.current) ?? viewRef.current,
+    );
+    if (!hasView) return;
     let text = "";
     try {
       text = await navigator.clipboard.readText();
@@ -8987,17 +8995,29 @@ export default function App() {
       notice("剪贴板为空", "error");
       return;
     }
-    const rawLevel = getSettings().pasteHeadingLevel;
-    const level = Number.isFinite(rawLevel) ? Math.max(0, Math.min(6, Math.round(rawLevel))) : 0;
     // 0.39.48（12-04 用户反馈「使用 ctrl+n 粘贴内容会出现这个」）：系统剪贴板
     // 文本是 CRLF，readText 拿到的 \r 会原样进 CM 文档、被 specialChars 画成
     // 「CR」记号。原生 Ctrl+V 由 CM 自己规整，这条自写通道必须自己转成 \n。
-    const normalized = normalizePastedNewlines(text);
-    const insert = level > 0 ? clampHeadingText(normalized, level) : normalized;
-    view.dispatch({ ...view.state.replaceSelection(insert), scrollIntoView: true });
-    view.focus();
-    notice(level > 0 ? `已粘贴（标题钳到 ${level} 级）` : "已粘贴");
+    pendingPasteRef.current = normalizePastedNewlines(text);
+    setHeadingDialog("paste");
   }, [notice]);
+
+  /** 0.39.58：Ctrl+N 弹窗选完级别后，把缓存的剪贴板文本规范并插入光标处。 */
+  const applyPendingPaste = useCallback(
+    (level: number) => {
+      const text = pendingPasteRef.current;
+      pendingPasteRef.current = null;
+      if (!text) return;
+      const view =
+        (focusedPaneRef.current === "split" ? splitViewRef.current : viewRef.current) ?? viewRef.current;
+      if (!view) return;
+      const insert = level > 0 ? clampHeadingText(text, level) : text;
+      view.dispatch({ ...view.state.replaceSelection(insert), scrollIntoView: true });
+      view.focus();
+      notice(level > 0 ? `已粘贴（标题规范到 ${level} 级）` : "已粘贴");
+    },
+    [notice],
+  );
 
   /** 快捷键动作表。命令面板按同一份文案生成动作项，这里集中定义避免两处漂移。 */
   const shortcuts = useMemo(
@@ -9098,7 +9118,7 @@ export default function App() {
       if (!view) return;
       // 选区标题归一：0.20 起改为弹窗选级别（不再每级一条命令）
       if (id === "clampHeading") {
-        setHeadingDialogOpen(true);
+        setHeadingDialog("clamp");
         return;
       }
       // 0.39.46：Ctrl+N 粘贴并规范标题（应用级动作，不依赖编辑器内部命令表）
@@ -9201,7 +9221,7 @@ export default function App() {
   // 编辑器键位触发的选区标题归一：keymap 在 CM 内部，弹窗由这里（React 侧）打开。
   useEffect(() => {
     const open = () => {
-      if (viewRef.current) setHeadingDialogOpen(true);
+      if (viewRef.current) setHeadingDialog("clamp");
     };
     window.addEventListener("qn-clamp-heading", open);
     return () => window.removeEventListener("qn-clamp-heading", open);
@@ -9868,6 +9888,7 @@ export default function App() {
     workingGroupEditor !== null ||
     workingGroupPicker !== null ||
     workingGroupMenu !== null ||
+    headingDialog !== null ||
     conflict !== null;
 
   return (
@@ -13430,9 +13451,14 @@ export default function App() {
       />
 
       <HeadingLevelDialog
-        open={headingDialogOpen}
-        onClose={() => setHeadingDialogOpen(false)}
+        open={headingDialog !== null}
+        variant={headingDialog ?? "clamp"}
+        onClose={() => setHeadingDialog(null)}
         onPick={(level) => {
+          if (headingDialog === "paste") {
+            applyPendingPaste(level);
+            return;
+          }
           const view = viewRef.current;
           if (view) clampHeadings(view, level);
         }}

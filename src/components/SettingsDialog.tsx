@@ -1251,29 +1251,9 @@ export default function SettingsDialog({
               }
             />
           </Row>
-          {/* 0.39.46 用户需求「未选中内容使用 Ctrl+N 直接粘贴内容，同时设置内容
-              最大标题等级」：避免 AI 生成内容带 H1/H2 打乱笔记结构。 */}
-          <Row
-            label="Ctrl+N 粘贴标题等级"
-            desc="Ctrl+N 直接粘贴剪贴板内容时，把内容里的最高级标题钳到该级；0 = 不调整（等同普通粘贴）。"
-            tip="0.39.46 用户需求。只影响 Ctrl+N（粘贴并规范标题），普通 Ctrl+V 不受影响；标题之间的层级关系保持不变，6 级封顶。"
-            keywords="粘贴 标题 等级 ctrl+n paste heading 最大标题"
-          >
-            <SettingsSelect
-              ariaLabel="Ctrl+N 粘贴标题等级"
-              value={String(settings.pasteHeadingLevel ?? 0)}
-              options={[
-                { value: "0", label: "不调整" },
-                { value: "1", label: "最多 1 级（#）" },
-                { value: "2", label: "最多 2 级（##）" },
-                { value: "3", label: "最多 3 级（###）" },
-                { value: "4", label: "最多 4 级（####）" },
-                { value: "5", label: "最多 5 级（#####）" },
-                { value: "6", label: "最多 6 级（######）" },
-              ]}
-              onChange={(value) => saveWithFlash({ pasteHeadingLevel: Number(value) })}
-            />
-          </Row>
+          {/* 0.39.58 12-14 用户需求「不要在设置中单独设置标题等级，而是参考规范化
+              选中文本的标题等级搞一个弹窗供用户选择」：Ctrl+N 改为粘贴后弹窗选级，
+              设置项已移除。 */}
           {/* 0.39.44 用户需求「添加设置，可以设置 md 正文字体大小，代码块中字体
               大小」：实时/阅读模式的正文与代码块字号 */}
           <Row
