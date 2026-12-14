@@ -96,6 +96,7 @@ import {
   type NoteAttachmentRef,
 } from "./lib/noteBundle.ts";
 import { DEFAULT_DDL_PATH, functionalDirOf, legacyFunctionalPath } from "./lib/functionalFiles.ts";
+import { countTextLines } from "./lib/ai/changes.ts";
 import { menuRefClampedToViewport } from "./lib/menuClamp";
 import { bgSettingsFor, getSettings, onSettingsChange, updateBgSettings, updateSettings, takeLegacyAttachmentFolder, type Settings } from "./lib/settings";
 import { allBindings, COMMAND_KEYS, formatKey, matchCommand, onHotkeysChange } from "./lib/hotkeys";
@@ -8787,7 +8788,8 @@ export default function App() {
       const { view, path } = agentEditorTarget();
       if (!view || !path) return { ok: false, message: "当前没有打开的笔记", path: null };
       view.dispatch({ ...view.state.replaceSelection(text), userEvent: "input" });
-      return { ok: true, message: `已插入到 ${path}`, path };
+      // 0.39.61 变更汇总：插入行数精确上报（agent 面板的「N 个文件已更改」卡片）
+      return { ok: true, message: `已插入到 ${path}`, path, added: countTextLines(text), removed: 0 };
     },
     [agentEditorTarget],
   );
@@ -8796,9 +8798,17 @@ export default function App() {
     (text: string): EditorEditResult => {
       const { view, path } = agentEditorTarget();
       if (!view || !path) return { ok: false, message: "当前没有打开的笔记", path: null };
-      if (view.state.selection.main.empty) return { ok: false, message: "当前没有选中文本", path };
+      const selection = view.state.selection.main;
+      if (selection.empty) return { ok: false, message: "当前没有选中文本", path };
+      const removed = countTextLines(view.state.sliceDoc(selection.from, selection.to));
       view.dispatch({ ...view.state.replaceSelection(text), userEvent: "input" });
-      return { ok: true, message: `已替换 ${path} 中的选中文本`, path };
+      return {
+        ok: true,
+        message: `已替换 ${path} 中的选中文本`,
+        path,
+        added: countTextLines(text),
+        removed,
+      };
     },
     [agentEditorTarget],
   );
@@ -8820,7 +8830,7 @@ export default function App() {
       selection: { anchor: doc.length + insert.length },
       userEvent: "input",
     });
-    return { ok: true, message: `已追加到 ${path}`, path };
+    return { ok: true, message: `已追加到 ${path}`, path, added: countTextLines(text), removed: 0 };
   }, []);
 
   /** 工具 open_note 的成员判断（标签栏任一栏里有就算打开）。 */

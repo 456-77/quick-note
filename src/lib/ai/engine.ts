@@ -21,12 +21,15 @@ import { mapXsaiEvent, type EventMapperState } from "./events";
 import { describeToolCall, executeTool } from "./executors";
 import { memoryForPrompt, resolveMemoryPath } from "./memory";
 import { readMemoryNote } from "./memoryStore";
+import { diffFileSnapshots, mergeFileChanges } from "./changes";
 import { clipText } from "./paths";
 import { buildSystemPrompt } from "./prompt";
 import { contentText, emptyUsage, estimateTokens, type TokenUsage } from "./tokens";
 import {
   TOOL_DEFS,
   type AgentEvent,
+  type FileChange,
+  type FileStamp,
   type ToolDef,
   type ToolResult,
   type ToolRuntime,
@@ -107,7 +110,21 @@ function buildTools(
   runtime: ToolRuntime,
   onEvent: (event: AgentEvent) => void,
   options: { dropWebSearch: boolean },
+  onFileChanges: (list: FileChange[]) => void = () => {},
 ) {
+  /**
+   * 文件快照（0.39.61 变更汇总）：只读元数据（路径/大小/mtime），**不读内容、
+   * 不做备份**——用户明确要求「agent 修改文件不要备份，太占空间了」。
+   */
+  const takeSnapshot = async (): Promise<Map<string, FileStamp> | null> => {
+    if (!runtime.listVaultFiles) return null;
+    try {
+      const entries = await runtime.listVaultFiles();
+      return new Map(entries.map((entry) => [entry.path, { size: entry.size, mtimeMs: entry.mtimeMs }]));
+    } catch {
+      return null;
+    }
+  };
   return TOOL_DEFS.filter(
     // 0.39.43 用户需求「有些模型是自己支持 websearch」：模型自带联网时不再
     // 注入 Bing 工具（避免模型退而求其次用 RSS 结果），由系统提示引导它直接
@@ -145,11 +162,20 @@ function buildTools(
           }
         }
 
+        // run_command 可能用 shell 改任意文件：执行前后各取一次文件快照，
+        // 差异就是本轮的改动（编辑类工具由执行器直接给出精确行数）。
+        const shellTool = def.name === "run_command";
+        const before = shellTool ? await takeSnapshot() : null;
         const result = await withTimeout(
           executeTool(def, args, runtime),
           def.timeoutMs,
           { ok: false, summary: `${def.name} 超时`, error: `超过 ${def.timeoutMs}ms` } satisfies ToolResult,
         );
+        if (result.fileChanges?.length) onFileChanges(result.fileChanges);
+        if (shellTool && before) {
+          const after = await takeSnapshot();
+          if (after) onFileChanges(diffFileSnapshots(before, after));
+        }
         return JSON.stringify({
           ok: result.ok,
           summary: result.summary,
@@ -202,9 +228,19 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
   // 「关闭」才真正移除工具。
   const webMode = getSettings().aiWebMode ?? "tool";
   const memory = await loadAgentMemory(options.runtime.vault);
-  const tools = buildTools(options.runtime, options.onEvent, {
-    dropWebSearch: webMode === "off",
-  });
+  /**
+   * 本轮的改动汇总（0.39.61）：编辑器工具给精确行数、run_command 用快照对比
+   * 找文件；同一路径多次修改累加，精确值优先于快照近似值。**不写任何备份文件。**
+   */
+  let collectedChanges: FileChange[] = [];
+  const tools = buildTools(
+    options.runtime,
+    options.onEvent,
+    { dropWebSearch: webMode === "off" },
+    (list) => {
+      collectedChanges = mergeFileChanges(collectedChanges, list);
+    },
+  );
   const messages = [
     { role: "system", content: buildSystemPrompt({ ...options.context, memory }, { webMode }) },
     ...options.messages,
@@ -332,7 +368,11 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
       usage.estimated = true;
     }
 
-    options.onEvent({ type: "done", text });
+    options.onEvent({
+      type: "done",
+      text,
+      changes: collectedChanges.length > 0 ? collectedChanges : undefined,
+    });
     return { text, usage };
   };
 

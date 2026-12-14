@@ -24,10 +24,13 @@ import {
 } from "../lib/ai/attachments";
 import type { AgentContentPart } from "../lib/ai/engine";
 import { runAgent } from "../lib/ai/engine";
+import { summarizeChanges } from "../lib/ai/changes";
+import { listEntries } from "../lib/api";
 import { clipText } from "../lib/ai/paths";
 import type {
   AgentContext,
   AgentEvent,
+  FileChange,
   ConfirmDecision,
   ConfirmRequest,
   EditorEditResult,
@@ -128,6 +131,8 @@ type Turn =
       blocks?: Block[];
       elapsedMs?: number;
       finishedAt?: number;
+      /** 本轮 agent 改了哪些文件（0.39.61「N 个文件已更改」卡片）。 */
+      changes?: FileChange[];
     };
 
 /** 一次会话（历史对话列表的一行）。archived = 归档（0.39.46 用户需求「历史
@@ -165,6 +170,8 @@ type RunState = {
   startedAt: number;
   flushTimer: number | null;
   abort: AbortController;
+  /** 本轮文件变更汇总（0.39.61；done 事件到达后填入，flushNow 写进 turn）。 */
+  changes: FileChange[];
 };
 
 /** 等待用户确认的写工具调用（0.39.55 多会话并行：按到达顺序排队，一次只
@@ -281,6 +288,23 @@ function normalizeAttachmentMeta(value: unknown): AttachmentMeta | null {
   return { name: raw.name, mime: raw.mime, size: raw.size, kind };
 }
 
+/** 归一化一条文件变更（历史数据容错；0.39.61）。 */
+function normalizeFileChange(value: unknown): FileChange | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const path = typeof raw.path === "string" ? raw.path.trim() : "";
+  if (path === "") return null;
+  const kind = raw.kind === "create" || raw.kind === "delete" ? raw.kind : "modify";
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : undefined);
+  return {
+    path,
+    kind,
+    added: num(raw.added),
+    removed: num(raw.removed),
+    approximate: raw.approximate === true ? true : undefined,
+  };
+}
+
 function normalizeTurn(value: unknown): Turn | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
@@ -301,10 +325,14 @@ function normalizeTurn(value: unknown): Turn | null {
     const blocks = Array.isArray(raw.blocks)
       ? raw.blocks.map(normalizeBlock).filter((block): block is Block => block !== null)
       : undefined;
+    const changes = Array.isArray(raw.changes)
+      ? raw.changes.map(normalizeFileChange).filter((change): change is FileChange => change !== null)
+      : undefined;
     return {
       role: "assistant",
       content: raw.content,
       blocks,
+      changes: changes && changes.length > 0 ? changes : undefined,
       elapsedMs:
         typeof raw.elapsedMs === "number" && Number.isFinite(raw.elapsedMs) && raw.elapsedMs >= 0
           ? raw.elapsedMs
@@ -365,6 +393,8 @@ function compactTurn(turn: Turn): Turn {
     // 刷新后回复下方的时间就不见了）
     elapsedMs: turn.elapsedMs,
     finishedAt: turn.finishedAt,
+    // 0.39.61：变更汇总跟着压缩结果保留（刷新后仍能看「本轮改了哪些文件」）
+    changes: turn.changes?.slice(0, 60),
     blocks: turn.blocks?.map((block) =>
       block.kind === "text"
         ? { kind: "text", text: block.text.slice(0, MAX_SELECTION_CHARS) }
@@ -480,9 +510,92 @@ function parseToolPayload(raw: string): { summary?: string; data?: string; error
   }
 }
 
+/**
+ * 「N 个文件已更改」卡片（0.39.61，12-14 用户需求「agent 修改文件不要备份，
+ * 太占空间了。参考 zcode，列出哪部分修改了」）。
+ *
+ * 只展示本轮 agent 的写入结果：文件名 + 父目录 + 行数（编辑器工具精确，
+ * run_command 改的文件显示「已修改」——不做文件备份，所以没有旧内容可 diff）。
+ * 行尾「打开」直接打开该文件。
+ */
+function FileChangesCard({
+  changes,
+  collapsed,
+  onToggle,
+  onOpen,
+}: {
+  changes: FileChange[];
+  collapsed: boolean;
+  onToggle: () => void;
+  onOpen: (path: string) => void;
+}) {
+  const stats = summarizeChanges(changes);
+  return (
+    <div className={`ai-changes${collapsed ? " is-collapsed" : ""}`}>
+      <button
+        type="button"
+        className="ai-changes-head"
+        aria-expanded={!collapsed}
+        title={collapsed ? "展开改动清单" : "收起改动清单"}
+        onClick={onToggle}
+      >
+        <span className="ai-changes-caret" aria-hidden>
+          {collapsed ? "›" : "⌄"}
+        </span>
+        <span className="ai-changes-title">{stats.files} 个文件已更改</span>
+        {stats.added > 0 && <span className="ai-changes-add">+{stats.added}</span>}
+        {stats.removed > 0 && <span className="ai-changes-del">-{stats.removed}</span>}
+      </button>
+      {!collapsed && (
+        <div className="ai-changes-list">
+          {changes.map((change) => {
+            const slash = change.path.lastIndexOf("/");
+            const name = slash >= 0 ? change.path.slice(slash + 1) : change.path;
+            const dir = slash >= 0 ? change.path.slice(0, slash + 1) : "";
+            return (
+              <div className="ai-changes-row" key={change.path}>
+                <IconFileText size={12} className="ai-changes-icon" />
+                <span className="ai-changes-name" title={change.path}>
+                  {name}
+                </span>
+                {dir !== "" && <span className="ai-changes-path">{dir}</span>}
+                <span className="ai-changes-mark">
+                  {change.kind === "create" ? (
+                    <span className="ai-changes-new">新建</span>
+                  ) : change.kind === "delete" ? (
+                    <span className="ai-changes-del">删除</span>
+                  ) : change.approximate ? (
+                    <span className="ai-changes-mod">已修改</span>
+                  ) : (
+                    <>
+                      {(change.added ?? 0) > 0 && (
+                        <span className="ai-changes-add">+{change.added}</span>
+                      )}
+                      {(change.removed ?? 0) > 0 && (
+                        <span className="ai-changes-del">-{change.removed}</span>
+                      )}
+                    </>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="ai-changes-open"
+                  title={`打开 ${change.path}`}
+                  onClick={() => onOpen(change.path)}
+                >
+                  打开
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** 工具调用卡片：标题行常显，参数/结果展开看。 */
-function ToolCard({ block }: { block: ToolBlock }) {
-  const [open, setOpen] = useState(false);
+function ToolCard({ block }: { block: ToolBlock }) {  const [open, setOpen] = useState(false);
   const hint =
     block.summary ?? (block.status === "waiting" ? "等待确认…" : block.status === "running" ? "执行中…" : "");
   return (
@@ -652,6 +765,8 @@ export default function AiChatPanel({
    * 默认折叠，只有点过折叠头的轮次才展开；运行中的最后一轮始终展开。
    */
   const [openToolTurns, setOpenToolTurns] = useState<Set<number>>(new Set());
+  /** 收起的「N 个文件已更改」卡片（0.39.61；默认展开，用户点折叠头才收起）。 */
+  const [collapsedChanges, setCollapsedChanges] = useState<Set<number>>(new Set());
   /**
    * 正在编辑重发的上一轮用户消息（turn index；null = 普通发送）。
    * 0.39.54（12-09 用户反馈「上一轮对话添加编辑功能，可以修改内容后重新发送」）：
@@ -714,11 +829,12 @@ export default function AiChatPanel({
       const blocks = run.blocks.map((block) => ({ ...block }));
       const text = run.text;
       const index = run.turnIndex;
+      const changes = run.changes.length > 0 ? run.changes.slice() : undefined;
       patchSession(run.sessionId, (current) => {
         if (index < 0 || index >= current.turns.length) return current;
         if (current.turns[index].role !== "assistant") return current;
         const nextTurns = current.turns.slice();
-        nextTurns[index] = { role: "assistant", content: text, blocks };
+        nextTurns[index] = { role: "assistant", content: text, blocks, changes };
         return { ...current, updatedAt: Date.now(), turns: nextTurns };
       });
     },
@@ -817,6 +933,8 @@ export default function AiChatPanel({
         case "step.done":
           break;
         case "done":
+          // 0.39.61：本轮改动汇总在 done 事件里带出，flushNow 一并写进 turn
+          if (event.changes && event.changes.length > 0) run.changes = event.changes;
           flushNow(run);
           break;
       }
@@ -1256,6 +1374,7 @@ export default function AiChatPanel({
       startedAt: Date.now(),
       flushTimer: null,
       abort: new AbortController(),
+      changes: [],
     };
     runsRef.current.set(sessionId, run);
     setRunningIds((prev) => {
@@ -1311,6 +1430,18 @@ export default function AiChatPanel({
         editorInsert,
         editorReplaceSelection,
         editorAppend,
+        // 0.39.61 变更汇总：run_command 执行前后各取一次文件快照（只读元数据，
+        // 不备份内容）——shell 改了哪些文件靠这个 diff 出来。
+        listVaultFiles: vault
+          ? async () => {
+              // includeQuicknote=true：agent 也可能用 run_command 改 .quicknote/
+              // 里的功能文件（DDL 库/实体库），它们要出现在变更清单里
+              const entries = await listEntries(vault, true);
+              return entries
+                .filter((entry) => !entry.isDir)
+                .map((entry) => ({ path: entry.path, size: entry.size, mtimeMs: entry.modified }));
+            }
+          : undefined,
         confirm: requestConfirm(sessionId),
         isAllowedForSession: (tool) =>
           autoApproveNow || (sessionAllowedRef.current.get(sessionId)?.has(tool) ?? false),
@@ -2019,6 +2150,23 @@ export default function AiChatPanel({
                     </button>
                   )}
                 </>
+              )}
+              {/* 0.39.61 用户需求「agent 修改文件不要备份…参考 zcode，列出哪部分
+                  修改了」：本轮改动汇总卡片（文件数 + 行数，行尾可打开） */}
+              {turn.role === "assistant" && (turn.changes?.length ?? 0) > 0 && (
+                <FileChangesCard
+                  changes={turn.changes!}
+                  collapsed={collapsedChanges.has(index)}
+                  onToggle={() =>
+                    setCollapsedChanges((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(index)) next.delete(index);
+                      else next.add(index);
+                      return next;
+                    })
+                  }
+                  onOpen={(path) => openNote(path)}
+                />
               )}
               {/* 0.39.44 用户需求「生成完回复后，才有复制选项和生成时间，而不是
                   运行过程中就有复制选项」：正在跑的最后一条不显示操作条 */}

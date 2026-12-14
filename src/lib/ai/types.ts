@@ -48,6 +48,32 @@ export interface AgentContext {
   memory?: string | null;
 }
 
+/**
+ * 一次文件变更（0.39.61，12-14 用户需求「agent 修改文件不要备份，太占空间了。
+ * 参考 zcode，列出哪部分修改了」）：本轮 agent 改了哪些文件、各多少行。
+ *
+ * 刻意**不做文件备份**（ZCode 那种为撤销存副本的做法占磁盘）：编辑器工具
+ * （insert_at_cursor / replace_selection / append_to_note / create_note）在
+ * 执行时直接给出精确行数；run_command 用「执行前后文件列表快照（大小+mtime）」
+ * 对比找出被改的文件，行数不可得（approximate），UI 显示「已修改」。
+ */
+export interface FileChange {
+  /** 仓库相对路径。 */
+  path: string;
+  kind: "create" | "modify" | "delete";
+  /** 新增/删除行数（仅编辑器工具可精确统计）。 */
+  added?: number;
+  removed?: number;
+  /** 行数不可得（快照对比出来的变更）：UI 显示「已修改 / 新建 / 删除」。 */
+  approximate?: boolean;
+}
+
+/** 文件快照条目（run_command 变更检测用；只记元数据，不读内容、不备份）。 */
+export interface FileStamp {
+  size: number;
+  mtimeMs: number;
+}
+
 export interface ToolResult {
   ok: boolean;
   /** 一行摘要：UI 卡片标题下显示，也写进工具结果给模型看。 */
@@ -56,6 +82,8 @@ export interface ToolResult {
   data?: string;
   path?: string;
   error?: string;
+  /** 本次工具调用造成的文件变更（0.39.61）：engine 汇总成一轮的 changes。 */
+  fileChanges?: FileChange[];
 }
 
 /** 编辑器操作的返回值（App 侧实现）。 */
@@ -63,6 +91,9 @@ export interface EditorEditResult {
   ok: boolean;
   message: string;
   path: string | null;
+  /** 本次插入/替换的行数（0.39.61 变更汇总：精确值，无需读盘对比）。 */
+  added?: number;
+  removed?: number;
 }
 
 export interface ConfirmRequest {
@@ -97,6 +128,11 @@ export interface ToolRuntime {
   editorInsert: (text: string) => EditorEditResult;
   editorReplaceSelection: (text: string) => EditorEditResult;
   editorAppend: (path: string, text: string) => EditorEditResult;
+  /**
+   * 仓库文件快照（0.39.61 变更汇总用）：run_command 执行前后各取一次，
+   * 只含路径/大小/mtime（**不读内容、不做备份**——用户明确不要占空间）。
+   */
+  listVaultFiles?: () => Promise<Array<{ path: string; size: number; mtimeMs: number }>>;
   confirm: (request: ConfirmRequest) => Promise<ConfirmDecision>;
   isAllowedForSession: (tool: string) => boolean;
   allowForSession: (tool: string) => void;
@@ -115,4 +151,5 @@ export type AgentEvent =
   | { type: "tool.result"; id: string; name: string; ok: boolean; result: string }
   | { type: "step.done"; usage?: { inputTokens: number; outputTokens: number; totalTokens: number } }
   | { type: "error"; message: string }
-  | { type: "done"; text: string };
+  /** changes：本轮改动的文件汇总（0.39.61；UI 渲染「N 个文件已更改」卡片）。 */
+  | { type: "done"; text: string; changes?: FileChange[] };

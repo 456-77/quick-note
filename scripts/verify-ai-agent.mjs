@@ -374,6 +374,83 @@ try {
 }
 assert(oversizeThrew, "超过记忆上限时拒绝追加");
 
+// ---------------------------------------------------------------- 变更汇总
+// 0.39.61（12-14 用户需求「agent 修改文件不要备份…列出哪部分修改了」）：
+// 编辑器工具给精确行数、run_command 用文件快照（大小+mtime）对比找文件，
+// 全程不写任何备份。
+const {
+  countTextLines,
+  mergeFileChanges,
+  summarizeChanges,
+  diffFileSnapshots,
+} = await import("../src/lib/ai/changes.ts");
+
+assert(countTextLines("") === 0, "空文本 0 行");
+assert(countTextLines("a") === 1, "单行无换行");
+assert(countTextLines("a\n") === 1, "末尾换行不多算一行");
+assert(countTextLines("a\nb\n") === 2, "两行带尾换行");
+assert(countTextLines("a\n\n") === 2, "末尾空行保留（a + 空行）");
+
+{
+  const merged = mergeFileChanges(
+    [{ path: "笔记.md", kind: "modify", added: 3, removed: 1 }],
+    [{ path: "笔记.md", kind: "modify", added: 2, removed: 4 }],
+  );
+  assert(merged.length === 1, "同路径合并为一条");
+  assert(merged[0].added === 5 && merged[0].removed === 5, "同路径多次修改行数累加");
+}
+{
+  // 近似值遇到精确值：精确优先（run_command 快照把编辑器改的文件也算出来时）
+  const merged = mergeFileChanges(
+    [{ path: "a.md", kind: "modify", approximate: true }],
+    [{ path: "a.md", kind: "modify", added: 2, removed: 0 }],
+  );
+  assert(!merged[0].approximate && merged[0].added === 2, "精确记录覆盖近似记录");
+  const kept = mergeFileChanges(
+    [{ path: "b.md", kind: "modify", added: 5, removed: 1 }],
+    [{ path: "b.md", kind: "modify", approximate: true }],
+  );
+  assert(!kept[0].approximate && kept[0].added === 5, "近似记录不覆盖精确记录");
+}
+{
+  const created = mergeFileChanges(undefined, [{ path: "新.md", kind: "create", added: 8 }]);
+  const merged = mergeFileChanges(created, [{ path: "新.md", kind: "modify", added: 2 }]);
+  assert(merged[0].kind === "create", "新建后继续修改仍显示为新建");
+  const deleted = mergeFileChanges(
+    [{ path: "x.md", kind: "create", added: 1 }],
+    [{ path: "x.md", kind: "delete" }],
+  );
+  assert(deleted[0].kind === "delete", "删除覆盖其它状态");
+}
+{
+  const stats = summarizeChanges([
+    { path: "a.md", kind: "modify", added: 3, removed: 1 },
+    { path: "b.md", kind: "create", added: 5, removed: 0 },
+    { path: "c.md", kind: "modify", approximate: true },
+  ]);
+  assert(stats.files === 3 && stats.added === 8 && stats.removed === 1, "汇总统计精确行数");
+  assert(stats.approximate === 1, "近似文件单独计数（不计入行数）");
+}
+{
+  const prev = new Map([
+    ["same.md", { size: 10, mtimeMs: 1 }],
+    ["changed.md", { size: 10, mtimeMs: 1 }],
+    ["gone.md", { size: 5, mtimeMs: 1 }],
+  ]);
+  const next = new Map([
+    ["same.md", { size: 10, mtimeMs: 1 }],
+    ["changed.md", { size: 12, mtimeMs: 2 }],
+    ["added.md", { size: 3, mtimeMs: 2 }],
+  ]);
+  const diff = diffFileSnapshots(prev, next);
+  const byPath = new Map(diff.map((item) => [item.path, item]));
+  assert(byPath.get("added.md")?.kind === "create", "快照：新增文件");
+  assert(byPath.get("changed.md")?.kind === "modify", "快照：大小/mtime 变化=修改");
+  assert(byPath.get("gone.md")?.kind === "delete", "快照：消失=删除");
+  assert(!byPath.has("same.md"), "快照：未变化文件不列出");
+  assert(diff.every((item) => item.approximate === true), "快照出来的变更标记 approximate");
+}
+
 if (failed > 0) {
   console.error(`\n验证失败：${failed} 条`);
   process.exit(1);

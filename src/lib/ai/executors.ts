@@ -28,6 +28,7 @@ import {
   resolveMemoryPath,
 } from "./memory";
 import { readMemoryNote, writeMemoryNote } from "./memoryStore";
+import { countTextLines } from "./changes";
 import {
   localAbsolutePath,
   resolveResourceRelative,
@@ -273,18 +274,41 @@ function insertAtCursor(args: Record<string, unknown>, runtime: ToolRuntime): To
   const text = asString(args.text);
   if (text === null || text === "") return errorResult("插入失败", "text 不能为空");
   const result = runtime.editorInsert(text);
-  return result.ok
-    ? okResult(result.message, result.message, result.path ?? undefined)
-    : errorResult(result.message, result.message);
+  if (!result.ok) return errorResult(result.message, result.message);
+  // 0.39.61 变更汇总：插入行数在调用点就能精确统计（不做文件备份）
+  return {
+    ...okResult(result.message, result.message, result.path ?? undefined),
+    fileChanges: result.path
+      ? [
+          {
+            path: result.path,
+            kind: "modify",
+            added: result.added ?? countTextLines(text),
+            removed: result.removed ?? 0,
+          },
+        ]
+      : undefined,
+  };
 }
 
 function replaceSelection(args: Record<string, unknown>, runtime: ToolRuntime): ToolResult {
   const text = asString(args.text);
   if (text === null) return errorResult("替换失败", "text 必须是字符串");
   const result = runtime.editorReplaceSelection(text);
-  return result.ok
-    ? okResult(result.message, result.message, result.path ?? undefined)
-    : errorResult(result.message, result.message);
+  if (!result.ok) return errorResult(result.message, result.message);
+  return {
+    ...okResult(result.message, result.message, result.path ?? undefined),
+    fileChanges: result.path
+      ? [
+          {
+            path: result.path,
+            kind: "modify",
+            added: result.added ?? countTextLines(text),
+            removed: result.removed ?? 0,
+          },
+        ]
+      : undefined,
+  };
 }
 
 async function appendToNote(args: Record<string, unknown>, runtime: ToolRuntime): Promise<ToolResult> {
@@ -298,7 +322,19 @@ async function appendToNote(args: Record<string, unknown>, runtime: ToolRuntime)
   // 在标签栏但不在当前窗格时让模型/用户先切过去，不要偷偷写盘。
   if (runtime.isOpenPath(path)) {
     const result = runtime.editorAppend(path, text);
-    if (result.ok) return okResult(result.message, result.message, path);
+    if (result.ok) {
+      return {
+        ...okResult(result.message, result.message, path),
+        fileChanges: [
+          {
+            path,
+            kind: "modify",
+            added: result.added ?? countTextLines(text),
+            removed: result.removed ?? 0,
+          },
+        ],
+      };
+    }
     return errorResult(result.message, `${result.message}；请先切换到该笔记再试`);
   }
 
@@ -323,7 +359,10 @@ async function appendToNote(args: Record<string, unknown>, runtime: ToolRuntime)
               : eol;
       const next = note.content + separator + body + (body.endsWith(eol) ? "" : eol);
       await writeNote(vault, path, next, note.hasBom);
-      return okResult(`已追加到 ${path}`, `已追加 ${text.length} 字符到 ${path}。`, path);
+      return {
+        ...okResult(`已追加到 ${path}`, `已追加 ${text.length} 字符到 ${path}。`, path),
+        fileChanges: [{ path, kind: "modify", added: countTextLines(text), removed: 0 }],
+      };
     });
   } finally {
     releasePath(path, OWNER);
@@ -345,11 +384,14 @@ async function createNoteTool(args: Record<string, unknown>, runtime: ToolRuntim
     }
     return actual;
   });
-  return okResult(
-    `已新建 ${created}${created !== path ? `（原名 ${path} 重名，已自动改名）` : ""}`,
-    `已新建 ${created}。`,
-    created,
-  );
+  return {
+    ...okResult(
+      `已新建 ${created}${created !== path ? `（原名 ${path} 重名，已自动改名）` : ""}`,
+      `已新建 ${created}。`,
+      created,
+    ),
+    fileChanges: [{ path: created, kind: "create", added: countTextLines(content), removed: 0 }],
+  };
 }
 
 function imageBaseName(path: string): string {
