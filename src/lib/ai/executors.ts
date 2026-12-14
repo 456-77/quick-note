@@ -27,6 +27,7 @@ import {
   removeMemoryEntry,
   resolveMemoryPath,
 } from "./memory";
+import { readMemoryNote, writeMemoryNote } from "./memoryStore";
 import {
   localAbsolutePath,
   resolveResourceRelative,
@@ -604,7 +605,7 @@ async function remember(args: Record<string, unknown>, runtime: ToolRuntime): Pr
   }
   try {
     return await enqueueVaultWrite(async () => {
-      const existing = await readNoteOptional(vault, memoryPath).catch(() => null);
+      const existing = await readMemoryNote(vault, memoryPath).catch(() => null);
       let result: ReturnType<typeof appendMemoryEntry>;
       try {
         result = appendMemoryEntry(existing?.content ?? "", asString(args.text) ?? "", asString(args.section));
@@ -616,7 +617,7 @@ async function remember(args: Record<string, unknown>, runtime: ToolRuntime): Pr
       }
       const eol = existing?.lineEnding === "crlf" ? "\r\n" : "\n";
       const body = eol === "\n" ? result.text : result.text.replace(/\n/g, eol);
-      await writeNote(vault, memoryPath, body, existing?.hasBom ?? false);
+      await writeMemoryNote(vault, memoryPath, body, existing?.hasBom ?? false);
       return okResult(
         `已记住（${result.section}）`,
         `已写入 ${memoryPath} 的「${result.section}」：${cleanEntry(args.text)}`,
@@ -645,7 +646,7 @@ async function forget(args: Record<string, unknown>, runtime: ToolRuntime): Prom
   }
   try {
     return await enqueueVaultWrite(async () => {
-      const existing = await readNoteOptional(vault, memoryPath).catch(() => null);
+      const existing = await readMemoryNote(vault, memoryPath).catch(() => null);
       if (!existing) return errorResult("忘记失败", `${memoryPath} 不存在，没有可删除的记忆`);
       const result = removeMemoryEntry(existing.content, text);
       if (!result.removed) {
@@ -653,7 +654,7 @@ async function forget(args: Record<string, unknown>, runtime: ToolRuntime): Prom
       }
       const eol = existing.lineEnding === "crlf" ? "\r\n" : "\n";
       const body = eol === "\n" ? result.text : result.text.replace(/\n/g, eol);
-      await writeNote(vault, memoryPath, body, existing.hasBom);
+      await writeMemoryNote(vault, memoryPath, body, existing.hasBom);
       return okResult("已忘记", `已从 ${memoryPath} 删除：${cleanEntry(text)}`, memoryPath);
     });
   } finally {

@@ -95,7 +95,7 @@ import {
   normalizeAttachmentFolder,
   type NoteAttachmentRef,
 } from "./lib/noteBundle.ts";
-import { DEFAULT_DDL_PATH } from "./lib/functionalFiles.ts";
+import { DEFAULT_DDL_PATH, functionalDirOf, legacyFunctionalPath } from "./lib/functionalFiles.ts";
 import { menuRefClampedToViewport } from "./lib/menuClamp";
 import { bgSettingsFor, getSettings, onSettingsChange, updateBgSettings, updateSettings, takeLegacyAttachmentFolder, type Settings } from "./lib/settings";
 import { allBindings, COMMAND_KEYS, formatKey, matchCommand, onHotkeysChange } from "./lib/hotkeys";
@@ -255,6 +255,49 @@ const AUTOSAVE_DELAY = 1200;
 
 /** 嵌套编辑宿主（表格单元格等）的选择器：值与 livePreview 写入的一致。 */
 const NESTED_EDITABLE = '[contenteditable="true"], [contenteditable="plaintext-only"]';
+
+/**
+ * 读功能笔记（DDL/实体库等）：配置路径读不到时回退 `.quicknote/` 的旧位置
+ * （仓库根同名文件），并顺手把它搬到配置路径完成迁移。
+ *
+ * 0.39.60（12-14 用户反馈「更新后自动迁移出现问题了，我的数据全被丢了」）：
+ * 0.39.53 起设置迁移会把路径改成 `.quicknote/…`，文件搬迁是启动时另一条 Rust
+ * 通道；只要那条没生效（文件被占用、升级时先跑了设置迁移），库就读空——
+ * 60C 实测：设置指向 `.quicknote/数据库表DDL.md`，而 276KB 的库还在仓库根，
+ * `.quicknote/` 目录根本不存在。以**文件真实位置**兜底，用户数据不丢；
+ * 搬不动（目标已存在/被锁）也先把内容给用户，下次启动再试。
+ */
+async function readFunctionalNote(vault: string, path: string): Promise<NoteContent | null> {
+  const note = await readNoteOptional(vault, path);
+  if (note) return note;
+  const legacy = legacyFunctionalPath(path);
+  if (!legacy) return null;
+  const old = await readNoteOptional(vault, legacy);
+  if (!old) return null;
+  try {
+    const dir = functionalDirOf(path);
+    if (dir) await ensureVaultDir(vault, dir);
+    await moveEntry(vault, legacy, dir);
+  } catch {
+    // 迁移失败不拦读取：本次会话照常用旧位置的内容
+  }
+  return old;
+}
+
+/**
+ * 写功能笔记：父目录不在就先幂等建（`.quicknote/` 的 write_note 不会自动建
+ * 目录，12-14 实锤：配置指向 `.quicknote/…` 但目录没被创建时收录会整条失败）。
+ */
+async function writeFunctionalNote(
+  vault: string,
+  path: string,
+  content: string,
+  hasBom: boolean,
+): Promise<void> {
+  const dir = functionalDirOf(path);
+  if (dir) await ensureVaultDir(vault, dir).catch(() => {});
+  await writeNote(vault, path, content, hasBom);
+}
 
 /** DOM 选区/焦点是否落在嵌套编辑宿主（渲染表格的单元格）里。 */
 function selectionInNestedHost(): boolean {
@@ -3901,8 +3944,8 @@ export default function App() {
       const ddlPath = cfg.ddlFilePath.trim() || DEFAULT_DDL_PATH;
       const javaPath = cfg.javaEntityFilePath.trim();
       const [ddlNote, javaNote] = await Promise.all([
-        readNoteOptional(dir, ddlPath),
-        javaPath ? readNoteOptional(dir, javaPath) : Promise.resolve(null),
+        readFunctionalNote(dir, ddlPath),
+        javaPath ? readFunctionalNote(dir, javaPath) : Promise.resolve(null),
       ]);
       // 0.39.29 用户反馈「我看了ddl，大部分都是用二级标题区分项目，改成块内
       // 代码添加注释的方式」：`## 项目` 段落 → 块内 `@tags` 行的一次性迁移，
@@ -3915,7 +3958,7 @@ export default function App() {
         try {
           const migrated = migrateDdlSectionsToTags(ddlContent);
           if (migrated !== null) {
-            await writeNote(dir, ddlPath, migrated, ddlNote?.hasBom ?? false);
+            await writeFunctionalNote(dir, ddlPath, migrated, ddlNote?.hasBom ?? false);
             syncLibraryNoteBuffers(ddlPath, ddlContent, migrated);
             ddlContent = migrated;
           }
@@ -3928,7 +3971,7 @@ export default function App() {
         try {
           const migrated = migrateClassSectionsToTags(javaContent);
           if (migrated !== null) {
-            await writeNote(dir, javaPath, migrated, javaNote?.hasBom ?? false);
+            await writeFunctionalNote(dir, javaPath, migrated, javaNote?.hasBom ?? false);
             syncLibraryNoteBuffers(javaPath, javaContent, migrated);
             javaContent = migrated;
           }
@@ -4042,13 +4085,13 @@ export default function App() {
       const dir = vaultRef.current;
       if (!dir) throw new Error("打开仓库后才能保存建表语句");
       const path = getSettings().ddlFilePath.trim() || DEFAULT_DDL_PATH;
-      const existing = await readNoteOptional(dir, path);
+      const existing = await readFunctionalNote(dir, path);
       const base = existing?.content ?? ddlNoteIntro();
       // 0.39：新语句带 @time 收录时间行（速记有记录时间，语句库同样要有）；
       // 0.39.8 收录弹窗多标签（首个词=项目段落，全部词=@tags 行）；
       // 0.39.21 收录弹窗可选同名新增/替换（悬浮卡编辑固定走替换）
       const merged = mergeDdlIntoNote(base, ddlText, project, { time: nowStamp(), tags, mode });
-      await writeNote(dir, path, merged, existing?.hasBom ?? false);
+      await writeFunctionalNote(dir, path, merged, existing?.hasBom ?? false);
       // 0.38 用户实锤「明明设置了所属项目，为什么还是显示未分组」：库笔记开着
       // 标签时，落盘后的新文本不回写缓冲，随后的自动保存把旧缓冲整篇写回——
       // 刚落的 ## 项目段落被冲掉。收录通道与删除/移动通道同一条防冲纪律
@@ -4069,10 +4112,10 @@ export default function App() {
       if (!dir) throw new Error("打开仓库后才能保存实体类");
       const path = getSettings().javaEntityFilePath.trim();
       if (!path) throw new Error("实体库路径为空（设置 → 编辑 可配置）");
-      const existing = await readNoteOptional(dir, path);
+      const existing = await readFunctionalNote(dir, path);
       const base = existing?.content ?? javaNoteIntro();
       const merged = mergeClassesIntoNote(base, ddlText, project, { time: nowStamp(), tags, mode });
-      await writeNote(dir, path, merged, existing?.hasBom ?? false);
+      await writeFunctionalNote(dir, path, merged, existing?.hasBom ?? false);
       // 同 saveDdlStatements：防自动保存把旧缓冲写回冲掉刚落的段落
       if (existing) syncLibraryNoteBuffers(path, existing.content, merged);
       await loadDdlLibrary(dir);
@@ -4128,7 +4171,7 @@ export default function App() {
           ? getSettings().javaEntityFilePath.trim()
           : getSettings().ddlFilePath.trim() || DEFAULT_DDL_PATH;
       if (!path) throw new Error("实体库路径为空（设置 → 编辑 可配置）");
-      const existing = await readNoteOptional(dir, path);
+      const existing = await readFunctionalNote(dir, path);
       if (!existing) throw new Error(`库笔记不存在：${path}`);
       const hit =
         lang === "java"
@@ -4142,7 +4185,7 @@ export default function App() {
       let next = existing.content.slice(0, hit.from) + ddl + existing.content.slice(hit.to);
       if (tags) next = applyStatementTags(next, hit.from, project, tags, lang, "set");
       if (next === existing.content) return `没有变化：${name}`;
-      await writeNote(dir, path, next, existing.hasBom);
+      await writeFunctionalNote(dir, path, next, existing.hasBom);
       // 同 saveDdlStatements：防库笔记的自动保存把旧缓冲写回冲掉刚落的内容
       syncLibraryNoteBuffers(path, existing.content, next);
       await loadDdlLibrary(dir);
@@ -4183,14 +4226,14 @@ export default function App() {
       const dir = vaultRef.current;
       if (!dir) throw new Error("打开仓库后才能删除语句");
       const path = libraryPathOf(kind);
-      const note = await readNoteOptional(dir, path);
+      const note = await readFunctionalNote(dir, path);
       if (!note) throw new Error(`库笔记「${path}」不存在`);
       const removed =
         kind === "ddl"
           ? removeDdlEntry(note.content, name, project, occurrence)
           : removeClassEntry(note.content, name, project, occurrence);
       if (!removed) throw new Error("没在库笔记里找到这条语句（可能已被手动改动）");
-      await writeNote(dir, path, removed.text, note.hasBom);
+      await writeFunctionalNote(dir, path, removed.text, note.hasBom);
       syncLibraryNoteBuffers(path, note.content, removed.text);
       await loadDdlLibrary(dir);
       void refresh(dir);
@@ -4212,7 +4255,7 @@ export default function App() {
       const dir = vaultRef.current;
       if (!dir) throw new Error("打开仓库后才能编辑语句");
       const path = libraryPathOf(kind);
-      const note = await readNoteOptional(dir, path);
+      const note = await readFunctionalNote(dir, path);
       if (!note) throw new Error(`库笔记「${path}」不存在`);
       // 编辑框里可能带围栏（用户整段粘贴回来）：剥掉首尾围栏行，只取语句本体
       const body = stripFenceLines(draft);
@@ -4227,7 +4270,7 @@ export default function App() {
       const nextBody = body.replace(/\r\n?/g, "\n").replace(/\n/g, eol);
       const next = note.content.slice(0, hit.from) + nextBody + note.content.slice(hit.to);
       if (next === note.content) return "语句没有变化";
-      await writeNote(dir, path, next, note.hasBom);
+      await writeFunctionalNote(dir, path, next, note.hasBom);
       syncLibraryNoteBuffers(path, note.content, next);
       await loadDdlLibrary(dir);
       void refresh(dir);
@@ -4260,7 +4303,7 @@ export default function App() {
       if (!dir) throw new Error("打开仓库后才能修改标签");
       if (items.length === 0) throw new Error("先勾选要修改的语句");
       const path = libraryPathOf(kind);
-      const note = await readNoteOptional(dir, path);
+      const note = await readFunctionalNote(dir, path);
       if (!note) throw new Error(`库笔记「${path}」不存在`);
       let text = note.content;
       let changed = 0;
@@ -4296,7 +4339,7 @@ export default function App() {
             : "标签没有变化",
         );
       }
-      await writeNote(dir, path, text, note.hasBom);
+      await writeFunctionalNote(dir, path, text, note.hasBom);
       syncLibraryNoteBuffers(path, note.content, text);
       await loadDdlLibrary(dir);
       void refresh(dir);
@@ -4317,7 +4360,7 @@ export default function App() {
       if (!dir) throw new Error("打开仓库后才能删除语句");
       if (items.length === 0) throw new Error("先勾选要删除的语句");
       const path = libraryPathOf(kind);
-      const note = await readNoteOptional(dir, path);
+      const note = await readFunctionalNote(dir, path);
       if (!note) throw new Error(`库笔记「${path}」不存在`);
       let text = note.content;
       let deleted = 0;
@@ -4331,7 +4374,7 @@ export default function App() {
         deleted += 1;
       }
       if (deleted === 0) throw new Error("没在库笔记里找到这些语句（可能已被手动改动）");
-      await writeNote(dir, path, text, note.hasBom);
+      await writeFunctionalNote(dir, path, text, note.hasBom);
       syncLibraryNoteBuffers(path, note.content, text);
       await loadDdlLibrary(dir);
       void refresh(dir);
@@ -4360,7 +4403,7 @@ export default function App() {
       const javaPath = cfg.javaEntityFilePath.trim();
       let total = 0;
       const touched: string[] = [];
-      const ddlNote = await readNoteOptional(dir, ddlPath);
+      const ddlNote = await readFunctionalNote(dir, ddlPath);
       if (ddlNote?.content.trim()) {
         const anchors = untaggedDdlAnchors(ddlNote.content);
         if (anchors.length > 0) {
@@ -4368,14 +4411,14 @@ export default function App() {
           for (let i = anchors.length - 1; i >= 0; i -= 1) {
             text = mergeProjectTagAt(text, anchors[i], name, "sql");
           }
-          await writeNote(dir, ddlPath, text, ddlNote.hasBom);
+          await writeFunctionalNote(dir, ddlPath, text, ddlNote.hasBom);
           syncLibraryNoteBuffers(ddlPath, ddlNote.content, text);
           total += anchors.length;
           touched.push(ddlPath);
         }
       }
       if (javaPath) {
-        const javaNote = await readNoteOptional(dir, javaPath);
+        const javaNote = await readFunctionalNote(dir, javaPath);
         if (javaNote?.content.trim()) {
           const anchors = untaggedClassAnchors(javaNote.content);
           if (anchors.length > 0) {
@@ -4383,7 +4426,7 @@ export default function App() {
             for (let i = anchors.length - 1; i >= 0; i -= 1) {
               text = mergeProjectTagAt(text, anchors[i], name, "java");
             }
-            await writeNote(dir, javaPath, text, javaNote.hasBom);
+            await writeFunctionalNote(dir, javaPath, text, javaNote.hasBom);
             syncLibraryNoteBuffers(javaPath, javaNote.content, text);
             total += anchors.length;
             touched.push(javaPath);
@@ -7162,7 +7205,7 @@ export default function App() {
         const dir = vaultRef.current;
         if (!dir) throw new Error("打开仓库后才能定位语句");
         const path = libraryPathOf(kind);
-        const note = await readNoteOptional(dir, path);
+        const note = await readFunctionalNote(dir, path);
         if (!note) throw new Error(`库笔记「${path}」不存在`);
         const hit =
           kind === "ddl"
@@ -9093,6 +9136,10 @@ export default function App() {
           notice("打开仓库后才能管理语句库", "error");
           return;
         }
+        // 0.39.60（12-14 17:52 用户反馈「数据全被丢了」）：打开面板时重载一次
+        // 库——启动时读空（设置指向 .quicknote 而文件还在根的旧状态）会有
+        // readFunctionalNote 兜底，但外部把文件挪回来后也需要一次重载才看得见。
+        void loadDdlLibrary(vault);
         // 0.35.3 四轮反馈：语句库管理改成速记管理（Inbox）同款整页——不占用
         // 标签页外壳。再按一次（或 Esc）=回编辑器
         setLibraryPageOpen((value) => !value);

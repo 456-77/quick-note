@@ -567,6 +567,10 @@ export default function CaptureManager({
         await writeNote(vault, file, lines.join(eol), note.hasBom);
         changed += 1;
       }
+      // 0.39.60（12-14 用户反馈「在 inbox 面板中修改了行内容，为什么不自动
+      // 触发 inbox 同步」）：标签/批量标记/自动归档等所有按行重写的操作都走
+      // 这里——落盘后立即请求同步，别等下一轮定时。
+      if (changed > 0) onArchiveSyncRef.current?.([vault]);
       return changed;
     },
     [],
@@ -593,6 +597,7 @@ export default function CaptureManager({
         await writeNote(vault, file, lines.join(eol), note.hasBom);
         changed += 1;
       }
+      if (changed > 0) onArchiveSyncRef.current?.([vault]);
       return changed;
     },
     [],
@@ -932,6 +937,10 @@ export default function CaptureManager({
         if (!replacement) return false;
         lines.splice(entry.line, entry.span, ...replacement);
         await writeNote(inboxVault, entry.file, lines.join(eol), note.hasBom);
+        // 0.39.60（12-14 用户反馈「在 inbox 面板中修改了行内容，为什么不自动
+        // 触发 inbox 同步」）：改完行内容立即请求一次同步（未开同步的仓库
+        // 由 handleArchiveSync 静默跳过）。
+        onArchiveSyncRef.current?.([inboxVault]);
         setScanToken((value) => value + 1);
         return true;
       } catch (e) {

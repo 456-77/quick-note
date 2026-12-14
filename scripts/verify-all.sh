@@ -123,39 +123,43 @@ echo "=== 18/19 DDL 收录 / 阅读位置 / 高亮切分（0.31 新增纯逻辑�
 node --experimental-strip-types --no-warnings scripts/verify-ddl-progress.mjs
 
 echo
-echo "=== 18b/20 语句库多项目（0.34.13 DDL 分组 + Java 实体库） ==="
+echo "=== 18b/21 语句库多项目（0.34.13 DDL 分组 + Java 实体库） ==="
 node --experimental-strip-types --no-warnings scripts/verify-ddl-projects.mjs
 
 echo
-echo "=== 18c/20 JSON 格式化与转换纯函数（0.34.6/0.34.13） ==="
+echo "=== 18c/21 JSON 格式化与转换纯函数（0.34.6/0.34.13） ==="
 node --experimental-strip-types --no-warnings scripts/verify-format-json.mjs
 
 echo
-echo "=== 18d/20 天气占位行协议（0.39.9 新建日记先落盘后回填） ==="
+echo "=== 18d/21 天气占位行协议（0.39.9 新建日记先落盘后回填） ==="
 node --experimental-strip-types --no-warnings scripts/verify-weather-placeholder.mjs
 
 echo
-echo "=== 18e/20 AI agent 工具契约/路径/事件映射（0.39.38） ==="
+echo "=== 18e/21 AI agent 工具契约/路径/事件映射（0.39.38） ==="
 node --experimental-strip-types --no-warnings scripts/verify-ai-agent.mjs
 
 echo
-echo "=== 18f/20 终端面板路径逻辑（0.39.47） ==="
+echo "=== 18f/21 终端面板路径逻辑（0.39.47） ==="
 node --experimental-strip-types --no-warnings scripts/verify-terminal.mjs
 
 echo
-echo "=== 18g/20 附件整理与压缩包导出（0.39.50） ==="
+echo "=== 18g/21 附件整理与压缩包导出（0.39.50） ==="
 node --experimental-strip-types --no-warnings scripts/verify-note-bundle.mjs
 
 echo
-echo "=== 18h/20 slash 命令菜单（0.39.56） ==="
+echo "=== 18h/21 slash 命令菜单（0.39.56） ==="
 node --experimental-strip-types --no-warnings scripts/verify-slash-menu.mjs
 
 echo
-echo "=== 18i/20 阅读位置滚动锚点（0.39.59） ==="
+echo "=== 18i/21 阅读位置滚动锚点（0.39.59） ==="
 node --experimental-strip-types --no-warnings scripts/verify-scroll-anchor.mjs
 
 echo
-echo "=== 20/20 比对基线：确认文件未被改动 ==="
+echo "=== 18j/21 功能文件路径兜底 + 代码块搜索上一个（0.39.60） ==="
+node --experimental-strip-types --no-warnings scripts/verify-functional-files.mjs
+
+echo
+echo "=== 21/21 比对基线：确认文件未被改动 ==="
 bash scripts/verify-roundtrip.sh check "$VAULT"
 
 echo

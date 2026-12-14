@@ -1198,7 +1198,14 @@ export class SyncEngine {
       response = await this.send(url, method, await this.ensureAccessToken(true), payload);
       if (response.status === 401) throw new SyncAuthError();
     }
-    if (response.status !== 200) throw new Error(`服务器返回 HTTP ${response.status}`);
+    if (response.status !== 200) {
+      // 0.39.60（12-14 用户反馈「同步报错」截图只有 HTTP 400）：把服务端
+      // ApiResponse 的 message 一并带出——400 的常见原因是路径不合法、单条
+      // 正文超过上限、同一批出现重复路径，只显示状态码没法排查。
+      const failure = this.parseJson<{ message?: string }>(response);
+      const detail = failure?.message ? `：${failure.message}` : "";
+      throw new Error(`服务器返回 HTTP ${response.status}${detail}`);
+    }
 
     const json = this.parseJson<{ code?: number; message?: string; data?: T }>(response);
     if (!json || json.code !== 0 || json.data === undefined) {

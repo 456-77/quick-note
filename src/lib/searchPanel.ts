@@ -199,6 +199,30 @@ function activeCodeRange(view: EditorView): { from: number; to: number } | null 
   return codeBlockRangeAt(view.state, view.state.selection.main.head);
 }
 
+/**
+ * 代码块内命中的导航选点（纯函数，便于断言）：与 CM findNext/findPrevious
+ * 同口径——下一个从选区末尾之后找、上一个在选区起点之前找。
+ *
+ * 0.39.60（12-14 用户反馈「代码块内搜索点击上一个选项没有反应」）：旧实现用
+ * `from < head` 判「上一个」，而命中跳转后的选区是 {anchor: from, head: to}，
+ * 当前命中自己（from < 自己的 head）就会被当成上一个 → 光标原地不动。
+ */
+export function pickCodeBlockTarget(
+  matches: ReadonlyArray<{ from: number; to: number }>,
+  selFrom: number,
+  selTo: number,
+  backward: boolean,
+): { from: number; to: number } | undefined {
+  if (matches.length === 0) return undefined;
+  if (backward) {
+    for (let i = matches.length - 1; i >= 0; i -= 1) {
+      if (matches[i].to <= selFrom) return matches[i];
+    }
+    return matches[matches.length - 1];
+  }
+  return matches.find((match) => match.from >= selTo) ?? matches[0];
+}
+
 /** 代码块内导航（与 CM findNext/findPrevious 同语义：到头环绕）。 */
 function findInCodeBlock(view: EditorView, backward: boolean): boolean {
   const range = activeCodeRange(view);
@@ -214,20 +238,8 @@ function findInCodeBlock(view: EditorView, backward: boolean): boolean {
   } catch {
     return false;
   }
-  if (matches.length === 0) return false;
-  const head = view.state.selection.main.head;
-  let target: { from: number; to: number } | undefined;
-  if (backward) {
-    for (let i = matches.length - 1; i >= 0; i -= 1) {
-      if (matches[i].from < head) {
-        target = matches[i];
-        break;
-      }
-    }
-    target ??= matches[matches.length - 1];
-  } else {
-    target = matches.find((match) => match.from > head) ?? matches[0];
-  }
+  const sel = view.state.selection.main;
+  const target = pickCodeBlockTarget(matches, sel.from, sel.to, backward);
   if (!target) return false;
   view.dispatch({
     selection: { anchor: target.from, head: target.to },

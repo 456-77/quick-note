@@ -39,3 +39,26 @@ export function upgradedFunctionalPath(path: string): string {
   }
   return path;
 }
+
+/**
+ * `.quicknote/x.md` → 旧位置（仓库根同名文件）；其它路径返回 null。
+ *
+ * 0.39.60（12-14 用户反馈「数据全被丢了」）：设置迁移会先把路径改成
+ * `.quicknote/…`，文件搬迁是另一条通道（启动时 Rust `migrate_quicknote_files`）。
+ * 两条通道只要一条没生效，配置就指向不存在的文件、库读空——读取层用本函数
+ * 回退旧位置并顺手补迁移。
+ */
+export function legacyFunctionalPath(path: string): string | null {
+  const clean = path.replace(/\\/g, "/").trim().replace(/^\.\//, "");
+  const prefix = `${QUICKNOTE_DIR}/`;
+  if (!clean.startsWith(prefix)) return null;
+  const rest = clean.slice(prefix.length);
+  return rest !== "" && !rest.includes("/") ? rest : null;
+}
+
+/** 仓库内相对路径的父目录（无目录时返回空串）。 */
+export function functionalDirOf(path: string): string {
+  const clean = path.replace(/\\/g, "/").trim();
+  const index = clean.lastIndexOf("/");
+  return index > 0 ? clean.slice(0, index) : "";
+}

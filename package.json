@@ -1,7 +1,7 @@
 {
   "name": "quick-note",
   "private": true,
-  "version": "0.39.59",
+  "version": "0.39.60",
   "license": "MIT",
   "type": "module",
   "scripts": {

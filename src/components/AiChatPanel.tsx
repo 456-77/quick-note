@@ -665,6 +665,14 @@ export default function AiChatPanel({
   /** 历史对话重命名（0.39.55，12-10 用户反馈「对话添加重命名功能」）。 */
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  /**
+   * 面板顶部标题就地重命名（0.39.60，12-14 用户反馈「agent 页面，这里显示
+   * 会话名字。点击可以修改」）：标题区显示当前会话名（无会话时仍是「AI 对话」），
+   * 点一下变输入框，Enter/失焦保存、Esc 取消——与历史列表的行内重命名同一
+   * 落盘口径（titleLocked，之后不再被首条消息自动改标题）。
+   */
+  const [headRenaming, setHeadRenaming] = useState(false);
+  const [headDraft, setHeadDraft] = useState("");
   /** 当前光标所在 @ 词 + 候选下拉状态。 */
   const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -1461,6 +1469,32 @@ export default function AiChatPanel({
     }));
   };
 
+  /** 顶部标题的改名（0.39.60）：与 commitRename 同一套 title/titleLocked 语义。 */
+  const headInputRef = useRef<HTMLInputElement | null>(null);
+  const beginHeadRename = () => {
+    if (!session) return;
+    setHeadDraft(session.title);
+    setHeadRenaming(true);
+  };
+  const commitHeadRename = () => {
+    const id = session?.id;
+    if (!id) {
+      setHeadRenaming(false);
+      return;
+    }
+    // Enter 与失焦共用：优先读输入框的 DOM 值（同一帧内连续 setter+Enter 时
+    // React 的受控 state 还没 flush，读 headDraft 会拿到旧标题）。
+    const title = (headInputRef.current?.value ?? headDraft).trim().slice(0, 60);
+    setHeadRenaming(false);
+    if (title === "" || title === session?.title) return;
+    setStore((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((item) =>
+        item.id === id ? { ...item, title, titleLocked: true } : item,
+      ),
+    }));
+  };
+
   /** 历史列表的搜索匹配：标题 + 用户消息正文（含首条提问）。 */
   const historyHit = (item: Session) => {
     const query = historyQuery.trim().toLowerCase();
@@ -1682,10 +1716,39 @@ export default function AiChatPanel({
       aria-hidden={!active}
     >
       <div className="ai-panel-head">
-        <span className="ai-panel-title">
-          <IconSparkles size={13} />
-          AI 对话
-        </span>
+        {headRenaming && session ? (
+          <input
+            className="ai-head-title-input"
+            autoFocus
+            ref={headInputRef}
+            value={headDraft}
+            maxLength={60}
+            spellCheck={false}
+            title="Enter 保存 · Esc 取消"
+            onChange={(event) => setHeadDraft(event.target.value)}
+            onBlur={commitHeadRename}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                commitHeadRename();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setHeadRenaming(false);
+              }
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            className="ai-panel-title ai-panel-title-btn"
+            title={session ? "点击修改对话名称" : "AI 对话"}
+            onClick={beginHeadRename}
+          >
+            <IconSparkles size={13} />
+            <span className="ai-head-title-text">{session ? session.title : "AI 对话"}</span>
+          </button>
+        )}
         <span className="spacer" />
         <button
           type="button"

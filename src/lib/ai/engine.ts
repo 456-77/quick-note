@@ -16,11 +16,11 @@ import { stepCountAtLeast, type Message } from "@xsai/shared-chat";
 import { streamText } from "@xsai/stream-text";
 import { rawTool } from "@xsai/tool";
 import { aiConfig, parseExtraHeaders, type AiVisionConfig } from "../aiVision";
-import { readNoteOptional } from "../api";
 import { getSettings } from "../settings";
 import { mapXsaiEvent, type EventMapperState } from "./events";
 import { describeToolCall, executeTool } from "./executors";
 import { memoryForPrompt, resolveMemoryPath } from "./memory";
+import { readMemoryNote } from "./memoryStore";
 import { clipText } from "./paths";
 import { buildSystemPrompt } from "./prompt";
 import { contentText, emptyUsage, estimateTokens, type TokenUsage } from "./tokens";
@@ -173,7 +173,7 @@ async function loadAgentMemory(vault: string | null): Promise<string | null> {
   const settings = getSettings();
   if (!(settings.aiMemoryEnabled ?? true) || !vault) return null;
   try {
-    const note = await readNoteOptional(vault, resolveMemoryPath(settings.aiMemoryPath));
+    const note = await readMemoryNote(vault, resolveMemoryPath(settings.aiMemoryPath));
     return note ? memoryForPrompt(note.content) : null;
   } catch {
     // 记忆文件读不出来不应该拦住对话（静默不注入）

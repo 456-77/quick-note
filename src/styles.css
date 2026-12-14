@@ -8139,6 +8139,42 @@ html:not(.qn-mobile) .jsonfmt-head:active {
 .ai-panel-title svg {
   color: var(--accent);
 }
+/* 0.39.60：标题显示当前会话名、点击就地改名（12-14 用户反馈「这里显示会话
+   名字。点击可以修改」）。按钮还原成文字外观，长标题省略、不挤右侧图标按钮。 */
+.ai-panel-title-btn {
+  min-width: 0;
+  max-width: 62%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: text;
+}
+.ai-head-title-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ai-panel-title-btn:hover .ai-head-title-text {
+  color: var(--accent);
+}
+.ai-head-title-input {
+  flex: 0 1 auto;
+  width: 62%;
+  min-width: 0;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+}
+.ai-head-title-input:focus {
+  border-color: var(--accent);
+}
 .ai-panel-head .icon-btn {
   flex: none;
 }
