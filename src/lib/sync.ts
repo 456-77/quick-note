@@ -209,8 +209,22 @@ export const SYNC_INTERVAL_MS = 5 * 60 * 1000;
 export const STARTUP_DELAY_MS = 5000;
 /** 服务端限制：单批 ≤200 条。 */
 export const MAX_BATCH = 200;
-/** 服务端限制：单条内容 ≤1MB（按 Java String 长度，即 UTF-16 代码单元数）。 */
-export const MAX_CONTENT_CHARS = 1_048_576;
+/**
+ * 服务端限制：单条内容 ≤4MB（按 Java String 长度，即 UTF-16 代码单元数）。
+ *
+ * 2026-12-14 用户反馈「工作文件/国寿/access_log.md 超过 1MB 上限，本条已跳过」——
+ * 真实日志笔记 1.5MB，1MB 的门槛直接把它挡在云同步之外。DB 列是 MEDIUMTEXT
+ * （16MB 字节），4MB 字符按 UTF-8 最坏 12MB 字节仍在列上限内，留出余量；
+ * 再大就该拆笔记而不是硬塞。daily-sync 的 SyncPushRequest @Size 同口径。
+ */
+export const MAX_CONTENT_CHARS = 4_194_304;
+/**
+ * 单批推送的正文总字符预算（≈8MB）：服务端 ApiBodyLimitFilter 对非附件请求体
+ * 限 64MB，而 JSON 里中文按 UTF-8 3 字节展开。单条 4MB 字符的笔记最坏占 12MB
+ * 字节，批内预算按 8MB 字符算，最坏约 24MB 字节 + 转义，离 64MB 有一倍余量。
+ * 超过预算就切下一批，避免 200 条大笔记一批发出被服务端 413 整批拒掉。
+ */
+export const MAX_BATCH_CHARS = 8_388_608;
 /** 拉取分页大小（服务端上限 500，取满即 hasMore=true）。 */
 export const PULL_LIMIT = 500;
 /** 服务端限制：path ≤255 字符。 */

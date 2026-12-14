@@ -112,6 +112,7 @@ import { applyTheme, resolveTheme, watchSystemTheme } from "./lib/theme";
 import { applyBackground } from "./lib/background";
 import { clampRotateMinutes, nextRandom, nextSequential } from "./lib/bgRotate";
 import { deleteProgress, loadProgress, saveProgress } from "./lib/readProgress";
+import { anchorAt, targetTop, type ScrollAnchor } from "./lib/scrollAnchor";
 import { applyStatementTags, collectLibraryTags, ddlNoteIntro, extractTableNames, locateDdlEntry, mergeDdlIntoNote, mergeProjectTagAt, migrateDdlSectionsToTags, nowStamp, parseDdlTables, removeDdlEntry, setDdlEntryTags, stripFenceLines, untaggedDdlAnchors } from "./lib/ddl";
 import {
   extractClassNames,
@@ -2598,6 +2599,51 @@ export default function App() {
    */
   const stateStore = useRef(new Map<string, EditorState>());
   const scrollStore = useRef(new Map<string, number>());
+  /**
+   * 滚动锚点（0.39.59）：scrollStore 只存像素值，切回时高度图未测量完会被
+   * CM 的滚动锚定修正到错误位置（12-14 反馈：切回偏 7 行、每切一次再偏 4 行）。
+   * 这里另存「视口顶部行的文档位置 + 行内偏移」，恢复时按文档位置校准。
+   */
+  const scrollAnchorStore = useRef(new Map<string, ScrollAnchor>());
+
+  /** 记一个标签的滚动位置：像素值 + 文档锚点一起落。返回本次 scrollTop。 */
+  const captureScroll = useCallback((view: EditorView, path: string): number => {
+    const top = view.scrollDOM.scrollTop;
+    scrollStore.current.set(path, top);
+    scrollAnchorStore.current.set(path, anchorAt(top, view.lineBlockAtHeight(top)));
+    return top;
+  }, []);
+
+  /**
+   * 恢复一个标签的滚动位置：先按像素值摆位，有锚点时在测量稳定的几个时间点
+   * （rAF×2 / 200ms / 700ms）按「顶部行 + 行内偏移」重新对齐。isCurrent 由
+   * 调用方给出（主/分屏两套视图的归属判定不同），切走后旧定时器不再动手。
+   */
+  const restoreScroll = useCallback(
+    (view: EditorView, path: string, isCurrent: () => boolean) => {
+      const top =
+        scrollStore.current.get(path) ??
+        (vaultRef.current ? loadProgress(window.localStorage, vaultRef.current, path) ?? 0 : 0);
+      view.scrollDOM.scrollTop = top;
+      const anchor = scrollAnchorStore.current.get(path);
+      if (!anchor) return;
+      const align = () => {
+        if (!isCurrent()) return;
+        const pos = Math.min(anchor.pos, view.state.doc.length);
+        const block = view.lineBlockAt(pos);
+        const target = targetTop(anchor, block);
+        if (Math.abs(view.scrollDOM.scrollTop - target) > 1) view.scrollDOM.scrollTop = target;
+      };
+      requestAnimationFrame(() => {
+        align();
+        requestAnimationFrame(align);
+      });
+      window.setTimeout(align, 200);
+      window.setTimeout(align, 700);
+    },
+    [],
+  );
+
   /** 后台标签的文件在外部被改过：等它再次激活时与磁盘对账（见 openNote 的 stale 分支）。 */
   const staleTabs = useRef(new Set<string>());
   /** 有未保存内容的标签。激活中的那份记在 dirty state；后台的记在这里。 */
@@ -2738,8 +2784,7 @@ export default function App() {
         const dir = vaultRef.current;
         const path = viewOwnerRef.current;
         if (!dir || !path) return;
-        const top = handle.view.scrollDOM.scrollTop;
-        scrollStore.current.set(path, top);
+        const top = captureScroll(handle.view, path);
         saveProgress(window.localStorage, dir, path, top);
       }, 800);
     };
@@ -2750,7 +2795,7 @@ export default function App() {
       handle.destroy();
       viewRef.current = null;
     };
-  }, []);
+  }, [captureScroll]);
 
 
   // ---------------------------------------------------------------- 标签
@@ -4488,11 +4533,11 @@ export default function App() {
       const prev = viewOwnerRef.current;
       if (prev && prev !== path) {
         stateStore.current.set(prev, view.state);
-        scrollStore.current.set(prev, view.scrollDOM.scrollTop);
+        const prevTop = captureScroll(view, prev);
         if (dirtyRef.current) dirtyTabs.current.add(prev);
         // 阅读位置落库（0.31）：切走标签时把它最后的位置持久化
         const dir = vaultRef.current;
-        if (dir) saveProgress(window.localStorage, dir, prev, view.scrollDOM.scrollTop);
+        if (dir) saveProgress(window.localStorage, dir, prev, prevTop);
       }
       view.setState(stored);
       // 存量状态可能带着分屏的上下文（分屏里编辑过的实时状态）：装进主编辑器
@@ -4500,25 +4545,9 @@ export default function App() {
       applyLivePreviewContext(view, resourcesRef.current);
       viewOwnerRef.current = path;
       tabActivatedAt.current.set(path, Date.now());
-      // 会话内存量优先（刚才还在读的位置），没有再回持久化的阅读位置（0.31）
-      const dirNow = vaultRef.current;
-      const resumeTop =
-        scrollStore.current.get(path) ??
-        (dirNow ? loadProgress(window.localStorage, dirNow, path) ?? 0 : 0);
-      view.scrollDOM.scrollTop = resumeTop;
-      // 0.38 用户反馈「离开标签页切回来，内容还是会往上移动些」：setState 后
-      // 高度图还是上一篇的实测值，scrollTop 可能被当时的最大滚动范围钳掉、或
-      // 装饰重建后高度变化把位置带走——与 openNote 的读盘分支同口径，等两帧
-      // 真实测量落地后再校一次（切页瞬间用户还滚不了，二次校准是安全的）
-      if (resumeTop > 0) {
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() => {
-            if (viewRef.current === view && viewOwnerRef.current === path) {
-              viewRef.current.scrollDOM.scrollTop = resumeTop;
-            }
-          }),
-        );
-      }
+      // 0.39.59：按文档锚点恢复——只设像素 scrollTop 会被 CM 的滚动锚定
+      // 在测量落地时修正开（12-14 反馈切回偏 7 行、每切一次再偏 4 行）
+      restoreScroll(view, path, () => viewRef.current === view && viewOwnerRef.current === path);
       resourcesRef.current.notePath = path;
       // 存量状态的 Compartment 是它创建那一刻的模式/主题，切回来要对齐当前选择
       applyMode(view, effectiveViewMode(modeRef.current, path));
@@ -4598,6 +4627,7 @@ export default function App() {
       staleTabs.current.delete(path);
       stateStore.current.delete(path);
       scrollStore.current.delete(path);
+      scrollAnchorStore.current.delete(path);
       tabActivatedAt.current.delete(path);
       const previous = openTabsRef.current;
       const index = previous.findIndex((tab) => tab.path === path);
@@ -4686,6 +4716,7 @@ export default function App() {
         staleTabs.current.delete(path);
         stateStore.current.delete(path);
         scrollStore.current.delete(path);
+        scrollAnchorStore.current.delete(path);
         tabActivatedAt.current.delete(path);
       }
       const previous = openTabsRef.current;
@@ -5129,6 +5160,7 @@ export default function App() {
       setActiveTab(null);
       stateStore.current.clear();
       scrollStore.current.clear();
+      scrollAnchorStore.current.clear();
       staleTabs.current.clear();
       dirtyTabs.current.clear();
       viewOwnerRef.current = null;
@@ -5791,8 +5823,7 @@ export default function App() {
       if (targetSide === "main") {
         const leaving = viewOwnerRef.current;
         if (leaving && leaving !== path && viewRef.current) {
-          const leavingTop = viewRef.current.scrollDOM.scrollTop;
-          scrollStore.current.set(leaving, leavingTop);
+          const leavingTop = captureScroll(viewRef.current, leaving);
           saveProgress(window.localStorage, vault, leaving, leavingTop);
         }
       }
@@ -5891,6 +5922,7 @@ export default function App() {
         if (replaceCurrent && previousPath) {
           stateStore.current.delete(previousPath);
           scrollStore.current.delete(previousPath);
+          scrollAnchorStore.current.delete(previousPath);
           dirtyTabs.current.delete(previousPath);
           staleTabs.current.delete(previousPath);
         }
@@ -5987,25 +6019,10 @@ export default function App() {
           else paneOrderTouch("main", note.path);
         } else paneOrderTouch("main", note.path);
         tabActivatedAt.current.set(note.path, Date.now());
-        // 恢复上次的阅读位置（0.31）：会话内存量优先，没有再回持久化值。
-        // 新文档 setState 后高度图还是上一篇的实测值，scrollTop 可能被
-        // 当时的最大滚动范围钳掉——等两帧真实测量落地后再校一次（同 openNoteAt）。
-        const resumeTop =
-          scrollStore.current.get(note.path) ??
-          loadProgress(window.localStorage, vault, note.path) ??
-          0;
+        // 0.39.59：与 activateTab 同口径，按文档锚点恢复阅读位置
         const viewNow = viewRef.current;
         if (viewNow) {
-          viewNow.scrollDOM.scrollTop = resumeTop;
-          if (resumeTop > 0) {
-            requestAnimationFrame(() =>
-              requestAnimationFrame(() => {
-                if (viewRef.current === viewNow && viewOwnerRef.current === note.path) {
-                  viewRef.current.scrollDOM.scrollTop = resumeTop;
-                }
-              }),
-            );
-          }
+          restoreScroll(viewNow, note.path, () => viewRef.current === viewNow && viewOwnerRef.current === note.path);
         }
         setDirty(false);
         setRoundTrip(null);
@@ -6488,6 +6505,11 @@ export default function App() {
           scrollStore.current.delete(tab.path);
           if (value !== undefined) scrollStore.current.set(nextPath, value);
         }
+        if (scrollAnchorStore.current.has(tab.path)) {
+          const anchor = scrollAnchorStore.current.get(tab.path);
+          scrollAnchorStore.current.delete(tab.path);
+          if (anchor) scrollAnchorStore.current.set(nextPath, anchor);
+        }
         if (dirtyTabs.current.has(tab.path)) {
           dirtyTabs.current.delete(tab.path);
           dirtyTabs.current.add(nextPath);
@@ -6749,6 +6771,7 @@ export default function App() {
         staleTabs.current.delete(tab.path);
         stateStore.current.delete(tab.path);
         scrollStore.current.delete(tab.path);
+        scrollAnchorStore.current.delete(tab.path);
         tabActivatedAt.current.delete(tab.path);
         // 文件已删，阅读位置一并清掉（关标签不清——重开还要恢复，0.31）
         deleteProgress(window.localStorage, vault, tab.path);
@@ -7207,7 +7230,7 @@ export default function App() {
             // 右栏收起：被移走的正是激活标签——与 closeRightPane 同一套收尾，
             // 滚动位置留存、脏内容先落盘、挂在右栏视图上的搜索面板正常关
             const view = splitViewRef.current;
-            if (view) scrollStore.current.set(path, view.scrollDOM.scrollTop);
+            if (view) captureScroll(view, path);
             if (splitDirtyRef.current) void splitSaveRef.current();
             closeSearchPanelIfOpen();
             setSplitActiveTab(null);
@@ -7620,7 +7643,7 @@ export default function App() {
     const view = splitViewRef.current;
     const path = splitActiveRef.current;
     if (view && path) {
-      scrollStore.current.set(path, view.scrollDOM.scrollTop);
+      captureScroll(view, path);
       if (splitDirtyRef.current) void splitSaveRef.current();
     }
     // 搜索面板可能挂在右栏视图上：视图即将销毁，先正常关面板（清高亮、清
@@ -7661,7 +7684,7 @@ export default function App() {
     // 换右栏激活标签前，把上一个标签的滚动位置留下（此刻视图还是旧内容）
     const prevActive = splitPrevActiveRef.current;
     if (prevActive && prevActive !== splitActiveTab) {
-      scrollStore.current.set(prevActive, view.scrollDOM.scrollTop);
+      captureScroll(view, prevActive);
     }
     splitPrevActiveRef.current = splitActiveTab;
     splitCtxRef.current = { ...resourcesRef.current, notePath: splitActiveTab };
@@ -7670,14 +7693,12 @@ export default function App() {
     const align = () => {
       applyMode(view, effectiveViewMode(modeRef.current, splitActiveTab));
       applyDarkTheme(view, resolveTheme(getSettings().theme) === "dark");
-      view.scrollDOM.scrollTop =
-        scrollStore.current.get(splitActiveTab) ??
-        (vault ? loadProgress(window.localStorage, vault, splitActiveTab) ?? 0 : 0);
-      // 新文档 setState 后高度图还是旧的，两帧真实测量落地后再校一次（同 openNote）
-      const top = view.scrollDOM.scrollTop;
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (splitViewRef.current === view) view.scrollDOM.scrollTop = top;
-      }));
+      // 0.39.59：按文档锚点恢复（与主编辑器 activateTab 同口径）
+      restoreScroll(
+        view,
+        splitActiveTab,
+        () => splitViewRef.current === view && splitActiveRef.current === splitActiveTab,
+      );
       setSplitDirty(dirtyTabs.current.has(splitActiveTab));
       setSplitCursorLine(view.state.doc.lineAt(view.state.selection.main.head).number - 1);
     };

@@ -60,6 +60,7 @@ import { sha256Hex } from "./hash.ts";
 import {
   MAX_BATCH,
   MAX_ATTACHMENT_BYTES,
+  MAX_BATCH_CHARS,
   MAX_CONTENT_CHARS,
   MAX_PATH_CHARS,
   PULL_LIMIT,
@@ -581,6 +582,9 @@ export class SyncEngine {
       const items: { path: string; content: string | null; deleted: boolean; hash: string | null }[] =
         [];
       const batchPaths: string[] = [];
+      // 本批已累计的正文长度：服务端对整包请求体有 64MB 上限，按字符预算切批
+      // 比按条数更可靠（200 条 4MB 笔记能到 800MB）。墓碑不占预算。
+      let batchChars = 0;
       for (const [path, op] of this.dirty) {
         if (items.length >= MAX_BATCH) break;
         if (this.conflictHold.has(path)) continue; // 冲突待裁决，不自动推
@@ -602,6 +606,9 @@ export class SyncEngine {
             this.dirty.delete(path);
             continue;
           }
+          // 预算已满且本批已有内容：留给下一批（dirty 不清，下一轮继续）
+          if (items.length > 0 && batchChars + virtualContent.length > MAX_BATCH_CHARS) break;
+          batchChars += virtualContent.length;
           // 拉取阶段的 mergeVirtualFile 已经把云端内容并进本地，
           // 所以这里推的就是合并结果（同时含两侧改动），不再需要「云端更新就跳过」
           items.push({ path, content: virtualContent, deleted: false, hash: virtualHash });
@@ -616,7 +623,10 @@ export class SyncEngine {
           continue;
         }
         if (note.content.length > MAX_CONTENT_CHARS) {
-          this.host.onNotice(`云同步：${path} 超过 1MB 上限，本条已跳过`, "error");
+          this.host.onNotice(
+            `云同步：${path} 超过 ${MAX_CONTENT_CHARS / 1024 / 1024}MB 上限，本条已跳过`,
+            "error",
+          );
           this.dirty.delete(path);
           continue;
         }
@@ -624,6 +634,8 @@ export class SyncEngine {
           this.dirty.delete(path); // 与上次同步一致，无需上传
           continue;
         }
+        if (items.length > 0 && batchChars + note.content.length > MAX_BATCH_CHARS) break;
+        batchChars += note.content.length;
         items.push({ path, content: note.content, deleted: false, hash: note.syncSha256 });
         batchPaths.push(path);
       }

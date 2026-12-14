@@ -19,6 +19,7 @@ import {
   DEFAULT_SYNC_STATE,
   MAX_ATTACHMENT_BYTES,
   MAX_BATCH,
+  MAX_BATCH_CHARS,
   MAX_CONTENT_CHARS,
   PULL_LIMIT,
   DownloadBudget,
@@ -595,7 +596,8 @@ console.log("\n协议常量（与插件、服务端一致）\n");
 
 {
   check(MAX_BATCH === 200, "单批 ≤200 条（服务端限制）");
-  check(MAX_CONTENT_CHARS === 1_048_576, "单条 ≤1MB");
+  check(MAX_CONTENT_CHARS === 4_194_304, "单条 ≤4MB（2026-12-14 从 1MB 放宽）");
+  check(MAX_BATCH_CHARS === 8_388_608, "单批正文预算 8MB 字符（服务端请求体 64MB）");
   check(PULL_LIMIT === 500, "拉取分页 500（服务端上限）");
   check(TODO_SYNC_PATH.endsWith(".json"), "待办记录以 .json 结尾（服务端扩展名白名单）");
 }

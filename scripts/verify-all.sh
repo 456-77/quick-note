@@ -151,7 +151,11 @@ echo "=== 18h/20 slash 命令菜单（0.39.56） ==="
 node --experimental-strip-types --no-warnings scripts/verify-slash-menu.mjs
 
 echo
-echo "=== 19/19 比对基线：确认文件未被改动 ==="
+echo "=== 18i/20 阅读位置滚动锚点（0.39.59） ==="
+node --experimental-strip-types --no-warnings scripts/verify-scroll-anchor.mjs
+
+echo
+echo "=== 20/20 比对基线：确认文件未被改动 ==="
 bash scripts/verify-roundtrip.sh check "$VAULT"
 
 echo
