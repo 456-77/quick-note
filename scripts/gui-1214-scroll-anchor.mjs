@@ -189,6 +189,13 @@ try {
   const vaultKey = await waitFor(ws, `localStorage.getItem("quicknote.vault") || false`, 20000);
   if (!vaultKey) throw new Error("仓库键未写盘");
 
+  // 启动较慢（全量/后台环境 + Vite 冷启动）时文件树可能还没渲染——点击前
+  // 等树项出现，否则 spot=null 直接失败、后续 scrollToLine 在空文档上抛错。
+  await waitFor(
+    ws,
+    `[...document.querySelectorAll('.tree-item.tree-file .tree-label')].some((n) => n.textContent.includes('长文档阅读位置'))`,
+    20000,
+  );
   check(await clickTreeFile("长文档阅读位置"), "点开长文档");
   check(await waitFor(ws, `window.__qnView && window.__qnView.state.doc.lines > 600`, 10000), "长文档装载（>600 行）");
   // 阅读态（实时预览）渲染：与用户场景一致

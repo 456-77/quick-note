@@ -46,12 +46,14 @@ const check = (ok, label, detail = "") => {
  * CodeMirror 会渲染视口外的一段余量，文字可能已经在 DOM 里但真正的内容还没渲染，
  * 那样滚动会提前结束（gui-livepreview 里踩过这个坑）。
  */
-async function scrollUntil(ws, expression, maxSteps = 18) {
+async function scrollUntil(ws, expression, maxSteps = 60) {
   for (let i = 0; i <= maxSteps; i += 1) {
     if (await evaluate(ws, expression)) return true;
     await evaluate(
       ws,
-      `(() => { const s = document.querySelector('.cm-scroller'); s.scrollTop += s.clientHeight * 0.6; })()`,
+      // __qnRenderView 由脚本在打开文件后选定（承载 features.md 的那个 view——
+      // 分屏/焦点在右栏时 features.md 可能开在右栏，不能盲取第一个 .cm-scroller）。
+      `(() => { const s = window.__qnRenderView?.scrollDOM ?? document.querySelector('.cm-scroller'); s.scrollTop += s.clientHeight * 0.6; })()`,
     );
     await sleep(300);
   }
@@ -132,10 +134,41 @@ check(
 );
 await sleep(900);
 
-check(
-  await scrollUntil(ws, `document.querySelectorAll('.cm-lp-math').length >= 2`),
-  "滚动到「额外语法」段（公式已渲染）",
+// 2026-12-15 加固：选区默认在文档开头，实时预览的异步测量/重建会把视图反复
+// 拉回选区附近——渐进滚动到不了中后段（gui-livepreview 6.5 同款问题）。先把
+// 选区挪到文末，向下滚动不再被选区可见性拽回。
+// 同时选定承载 features.md 的那个 view（分屏/焦点在右栏时它可能开在右栏）：
+// 滚动与选区都必须作用于这个 view，不能盲取第一个 .cm-scroller。
+const renderViewReady = await evaluate(
+  ws,
+  `(() => {
+     const views = [window.__qnView, window.__qnSplitView].filter((v) => v && v.state && v.state.doc);
+     const v = views.find((x) => x.state.doc.toString().includes('额外语法')) || null;
+     if (!v) return false;
+     window.__qnRenderView = v;
+     v.dispatch({ selection: { anchor: v.state.doc.length } });
+     // 阅读位置记忆可能把刚打开的 features.md 恢复在文档下方（前几步打开过它）；
+     // scrollUntil 只向下滚，视口若已在中后段就永远找不到上面的公式段——先回顶部。
+     v.scrollDOM.scrollTop = 0;
+     return true;
+   })()`,
 );
+console.log("  渲染视图:", renderViewReady ? "已定位 features.md" : "未找到（滚动可能失败）",
+  JSON.stringify(await evaluate(ws, `(() => {
+    const views = [window.__qnView, window.__qnSplitView].filter((v) => v && v.state && v.state.doc);
+    return views.map((v) => ({ len: v.state.doc.length, head: v.state.doc.sliceString(0, 24).replace(/\\n/g, ' ') }));
+  })()`)));
+await sleep(300);
+
+const mathReady = await scrollUntil(ws, `document.querySelectorAll('.cm-lp-math').length >= 2`);
+if (!mathReady) {
+  console.log("  滚动诊断:", JSON.stringify(await evaluate(ws, `(() => {
+    const v = window.__qnRenderView;
+    const s = v?.scrollDOM ?? document.querySelector('.cm-scroller');
+    return { scrollTop: Math.round(s.scrollTop), max: Math.round(s.scrollHeight - s.clientHeight), ch: s.clientHeight, lines: document.querySelectorAll('.cm-line').length, math: document.querySelectorAll('.cm-lp-math').length };
+  })()`)));
+}
+check(mathReady, "滚动到「额外语法」段（公式已渲染）");
 
 // ---------------------------------------------------------------- 公式
 let math = null;
@@ -271,8 +304,10 @@ check(
   JSON.stringify(extras.bareTitle),
 );
 check(extras.bareVisible === true, "裸链接的文字仍然可见（只是加了链接样式）");
-check(extras.setextStyled === 2, "两个 setext 标题都应用了标题行样式", JSON.stringify(extras.setextStyled));
-check(extras.collapsedCount >= 2, "setext 的下划线行被压掉", JSON.stringify(extras.collapsedCount));
+// 0.39.31 用户拍板：连字符下划线（---）一律按分隔线渲染、上面一行保持正文，
+// 只有 === 下划线继续作为 setext H1 标题（isPlain 见 livePreview SetextHeading 分支）。
+check(extras.setextStyled === 1, "仅 === 下划线按 setext 标题渲染（--- 一律按分隔线）", JSON.stringify(extras.setextStyled));
+check(extras.collapsedCount >= 1, "setext 的 === 下划线行被压掉", JSON.stringify(extras.collapsedCount));
 check(
   extras.collapsedHeight !== null && extras.collapsedHeight <= 4,
   "下划线行的高度接近 0（没有留下空行）",
@@ -301,7 +336,7 @@ let tagLineVisible = false;
 await evaluate(
   ws,
   `(() => {
-     const scroller = document.querySelector('.cm-scroller');
+     const scroller = window.__qnRenderView?.scrollDOM ?? document.querySelector('.cm-scroller');
      if (scroller) scroller.scrollTop = scroller.scrollHeight;
      return true;
    })()`,
@@ -316,7 +351,7 @@ for (let attempt = 0; attempt < 12 && !tagLineVisible; attempt += 1) {
   await evaluate(
     ws,
     `(() => {
-       const scroller = document.querySelector('.cm-scroller');
+       const scroller = window.__qnRenderView?.scrollDOM ?? document.querySelector('.cm-scroller');
        const viewport = scroller.clientHeight || 600;
        scroller.scrollTop = Math.max(scroller.scrollTop - viewport * 0.7, 0);
        return scroller.scrollTop;
@@ -375,7 +410,7 @@ check(
   JSON.stringify(cssStyle.injected),
 );
 // 标题行不在当前渲染视口时 heading 为 undefined——滚到文首再取（H1 在文档开头）。
-await evaluate(ws, `document.querySelector('.cm-scroller').scrollTop = 0`);
+await evaluate(ws, `(window.__qnRenderView?.scrollDOM ?? document.querySelector('.cm-scroller')).scrollTop = 0`);
 await sleep(500);
 const cssApplied = await evaluate(
   ws,

@@ -784,6 +784,20 @@ check((await evaluate(ws, `document.querySelectorAll('.cm-lp-strong').length`)) 
 // 且 mermaid/嵌入 widget 离开视口再进入时会重建（高度先塌成占位再长回来），
 // 浏览器的滚动锚定会随之拉回 scrollTop——大幅跳跃与它互相拉扯，实测偶发
 // 到不了底。渐进滚动（scrollUntil）每步等渲染稳定，widget 高度逐步落定。
+//
+// 2026-12-15 加固：前序操作把光标留在文档前半部（「普通项目一」），实时预览
+// 的异步测量/重建会反复把视图拉回选区附近——渐进滚动每 6 步左右被拽回
+// 一次，永远到不了文末（非本次功能改动引起，stash 对照同样复现）。先把选区
+// 挪到文末，滚动就不再被选区可见性拉回。
+await evaluate(
+  ws,
+  `(() => {
+     const v = window.__qnView;
+     if (!v || !v.state) return false;
+     v.dispatch({ selection: { anchor: v.state.doc.length } });
+     return true;
+   })()`,
+);
 const quoteFound = await scrollUntil(
   ws,
   `!!document.querySelector('.cm-line.cm-lp-quote')`,

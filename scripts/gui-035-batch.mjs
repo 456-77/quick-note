@@ -874,8 +874,10 @@ try {
   })()`);
   check(rightDrawer.open, "0.34.0：菜单「右侧面板」打开右抽屉");
   check(
-    rightDrawer.tabs.length === 2 && rightDrawer.tabs.includes("目录") && rightDrawer.tabs.includes("统计"),
-    `0.34.0：右抽屉只剩 目录/统计（${rightDrawer.tabs.join("/")}）`,
+    // 0.39.37 起移动端右抽屉含 AI 页签，0.39.47 起含终端（桌面右栏页签全阵容）
+    rightDrawer.tabs.length === 4 &&
+      ["目录", "统计", "AI", "终端"].every((t) => rightDrawer.tabs.includes(t)),
+    `0.34.0：右抽屉含 目录/统计/AI/终端（${rightDrawer.tabs.join("/")}）`,
   );
   // 0.34.1：右抽屉右滑关闭（用户反馈：右滑关右抽屉）
   await evaluate(ws, `(() => {

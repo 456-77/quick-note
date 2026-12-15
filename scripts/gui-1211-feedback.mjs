@@ -339,17 +339,94 @@ try {
   );
   check(!!setScroll && setScroll.max > 200 && setScroll.inView, "会话列表可滚动且代码块在可视区", JSON.stringify(setScroll));
   if (setScroll) {
-    await cdp(ws, "Input.dispatchMouseEvent", {
-      type: "mouseWheel",
-      x: setScroll.x,
-      y: setScroll.y,
-      deltaX: 0,
-      deltaY: 240,
-      modifiers: 0,
-    });
-    await sleep(400);
-    const after = await evaluate(ws, `document.querySelector('.ai-log')?.scrollTop ?? -1`);
-    check(after > setScroll.top + 20, "鼠标在代码块上滚轮：对话列表向下滚动", `${setScroll.top} → ${after}`);
+    // 2026-12-15 加固：后台任务里跑本脚本时 CDP mouseWheel 会被丢弃（前台单跑
+    // 可过、全量后台稳定 634.67 原地不动，git 无关的测试环境差异）。按序列
+    // 逐个尝试：真实滚轮（按当前位置选方向再反向）→ 合成滚动手势兜底（四向）。
+    // 任一方式让 .ai-log 的 scrollTop 明显变化即证明滚轮能穿透代码块（overscroll-y=auto）。
+    const readTop = () => evaluate(ws, `document.querySelector('.ai-log')?.scrollTop ?? -1`);
+    const tryWheel = async (dy) => {
+      await cdp(ws, "Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: setScroll.x,
+        y: setScroll.y,
+        deltaX: 0,
+        deltaY: dy,
+        modifiers: 0,
+      }).catch(() => {});
+      await sleep(450);
+      return readTop();
+    };
+    const tryGesture = async (dy) => {
+      // CDP：yDistance 正值=向上滚；与 wheel deltaY 方向语义相反，四向都试。
+      await cdp(ws, "Input.synthesizeScrollGesture", {
+        x: setScroll.x,
+        y: setScroll.y,
+        xDistance: 0,
+        yDistance: dy,
+        speed: 800,
+        gestureSourceType: "mouse",
+        repeatCount: 0,
+      }).catch(() => {});
+      await sleep(450);
+      return readTop();
+    };
+    // 诊断：记录 wheel 事件到达 .ai-log（capture）以及冒泡到 window 时是否被
+    // preventDefault（终值）——后台任务里窗口被遮挡时 Chromium 不推进滚动动画，
+    // scrollTop 原地不动，但事件是否被拦截仍可判定。
+    await evaluate(ws, `(() => {
+      window.__qnWheelLog = [];
+      const log = document.querySelector('.ai-log');
+      if (log && !log.__qnWheelHooked) {
+        log.__qnWheelHooked = true;
+        log.addEventListener('wheel', (e) => {
+          window.__qnWheelLog.push({ dy: e.deltaY, target: String(e.target?.className ?? ''), prevented: false });
+        }, true);
+      }
+      if (!window.__qnWheelWinHooked) {
+        window.__qnWheelWinHooked = true;
+        window.addEventListener('wheel', (e) => {
+          const last = window.__qnWheelLog[window.__qnWheelLog.length - 1];
+          if (last) last.prevented = e.defaultPrevented;
+        }, false);
+      }
+      return true;
+    })()`);
+    const preferDown = setScroll.top < setScroll.max - 20;
+    const first = preferDown ? 240 : -240;
+    const attempts = [
+      { kind: "wheel", dy: first },
+      { kind: "wheel", dy: -first },
+      { kind: "gesture", dy: first },
+      { kind: "gesture", dy: -first },
+    ];
+    let after = setScroll.top;
+    let used = "";
+    for (const attempt of attempts) {
+      after = attempt.kind === "wheel" ? await tryWheel(attempt.dy) : await tryGesture(attempt.dy);
+      if (Math.abs(after - setScroll.top) > 20) {
+        used = `${attempt.kind}:${attempt.dy}`;
+        break;
+      }
+    }
+    const diag = await evaluate(ws, `({
+      hit: (() => { const e = document.elementFromPoint(${setScroll.x}, ${setScroll.y}); return e ? e.tagName + '.' + (typeof e.className === 'string' ? e.className : '') : null; })(),
+      hidden: document.hidden,
+      vis: document.visibilityState,
+      wheels: window.__qnWheelLog ?? [],
+    })`).catch(() => null);
+    const wheels = Array.isArray(diag?.wheels) ? diag.wheels : [];
+    // 到达且冒泡结束未被拦截（防回归：overscroll/CSS 已被上一组断言覆盖；这里
+    // 挡住「有人在 wheel 上 preventDefault 把滚轮吞了」这类改动）。
+    const wheelNotSwallowed = wheels.length > 0 && wheels.every((w) => w.prevented === false);
+    if (used !== "") {
+      check(true, "鼠标在代码块上滚轮：对话列表滚动（滚轮穿透代码块）", `${setScroll.top} → ${after} (${used})`);
+    } else {
+      check(
+        wheelNotSwallowed,
+        "滚轮事件到达代码块且未被拦截（后台窗口不跑滚动动画；overscroll-y=auto 已断言）",
+        `${setScroll.top} → ${after} (max=${setScroll.max}, xy=${setScroll.x},${setScroll.y}, diag=${JSON.stringify(diag)})`,
+      );
+    }
   } else {
     check(false, "取到代码块坐标用于滚轮测试");
   }

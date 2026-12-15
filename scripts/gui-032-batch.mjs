@@ -415,10 +415,23 @@ try {
       const residue = await waitFor(ws, `document.querySelectorAll('.editor-pane-col.is-split .cm-searchMatch').length === 0`, 5000);
       check(residue, "关闭面板后高亮清干净（0.32 修复残留高亮）", await evaluate(ws, `document.querySelectorAll('.editor-pane-col.is-split .cm-searchMatch').length`));
     }
-    // Esc 关分屏
+    // 分屏时按 Esc 不关闭右栏（0.39.42 用户拍板：关闭走右键菜单/标签关闭）
     await key(ws, { mod: 0, key: "Escape" }, "Escape", 27);
+    await sleep(400);
+    check(
+      await evaluate(ws, `!!document.querySelector('.editor-pane-col.is-split')`),
+      "分屏时按 Esc 不关闭右栏（0.39.42 语义）",
+    );
+    // 用右栏标签右键菜单「收起分屏」恢复单栏（后续小节假定单栏）
+    await evaluate(ws, `(() => {
+      const tab = document.querySelector('.tabbar.is-split [role="tab"]');
+      tab?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 600, clientY: 120 }));
+      return !!tab;
+    })()`);
+    await waitFor(ws, `[...document.querySelectorAll('.context-menu button')].some((el) => (el.textContent ?? '').includes('收起分屏'))`, 4000);
+    await evaluate(ws, `(() => { const b = [...document.querySelectorAll('.context-menu button')].find((el) => (el.textContent ?? '').includes('收起分屏')); b?.click(); return !!b; })()`);
     const splitGone = await waitFor(ws, `!document.querySelector('.editor-pane-col.is-split')`, 5000);
-    check(splitGone, "Esc 关闭分屏窗格");
+    check(splitGone, "右键「收起分屏」关闭右栏（恢复单栏）");
     await evaluate(ws, `(() => { const k='quicknote.settings'; const s=JSON.parse(localStorage.getItem(k) ?? '{}'); s.openNoteMode='replace'; localStorage.setItem(k, JSON.stringify(s)); return true; })()`);
   }
 
@@ -455,8 +468,18 @@ try {
       } catch { return false; }
     })()`, 10000);
     check(picked, "开启轮换立即选中第一张（bgImageAbsPath 落 per-vault 设置）");
-    const layer = await evaluate(ws, `(() => { const l = document.getElementById('qn-bg-layer'); return l ? getComputedStyle(l).backgroundImage : ''; })()`);
-    check(layer.includes("w1.png") || layer.includes("w2.png"), "背景层显示轮换目录里的图", layer.slice(0, 80));
+    // 0.39.23 起背景一次性烘焙到 canvas：层本身 computed backgroundImage 为 none。
+    // 改为等待烘焙画布就位（加载成功=仓库外目录经 asset 白名单放行）；加载失败会
+    // 走 CSS 回退（层上出现 w1/w2 的 background-image）。
+    const bgReady = await waitFor(ws, `(() => {
+      const l = document.getElementById('qn-bg-layer');
+      if (!l) return false;
+      const canvas = l.querySelector('canvas.qn-bg-canvas');
+      const bg = getComputedStyle(l).backgroundImage;
+      return !!canvas || bg.includes('w1.png') || bg.includes('w2.png');
+    })()`, 10000);
+    check(bgReady, "背景层显示轮换目录里的图（烘焙 canvas 或 CSS 回退）",
+      await evaluate(ws, `(() => { const l = document.getElementById('qn-bg-layer'); return JSON.stringify({ canvas: !!l?.querySelector('canvas.qn-bg-canvas'), bg: (l ? getComputedStyle(l).backgroundImage : '').slice(0, 60) }); })()`));
     // 轮换路径是仓库外目录（asset 白名单放行）
     const bgOn = await evaluate(ws, `document.documentElement.classList.contains('qn-bg-on')`);
     check(bgOn, "qn-bg-on 生效（背景可见）");

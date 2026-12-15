@@ -460,15 +460,39 @@ try {
     await setRange("模糊", 8);
     await setRange("缩放", 150);
     await sleep(600);
-    const layer = await evaluate(ws, `(() => { const el = document.getElementById('qn-bg-layer'); if (!el) return 'no-layer'; return JSON.stringify({ filter: el.style.filter, transform: el.style.transform, margin: el.style.margin }); })()`);
+    // 0.39.23 用户反馈「设置页面响应很慢」：背景改为一次性烘焙到 canvas
+    // （#qn-bg-layer 本身清空 filter/transform/负 margin，交互不再重跑全屏滤镜）。
+    // 旧断言直接读层的内联 filter/transform/margin，烘焙后必然为空（预存过期断言）。
+    await waitFor(ws, `!!document.querySelector('#qn-bg-layer canvas.qn-bg-canvas')`, 10000);
+    await sleep(400);
+    const layer = await evaluate(ws, `(() => {
+      const el = document.getElementById('qn-bg-layer');
+      if (!el) return 'no-layer';
+      const canvas = el.querySelector('canvas.qn-bg-canvas');
+      const scaleRow = [...document.querySelectorAll('[data-sec="appearance"] .settings-row')].find((r) => r.textContent.includes('缩放'));
+      return JSON.stringify({
+        filter: el.style.filter,
+        transform: el.style.transform,
+        margin: el.style.margin,
+        canvas: !!canvas,
+        left: canvas?.style.left ?? '',
+        widthPx: parseFloat(canvas?.style.width ?? '0') || 0,
+        innerW: window.innerWidth,
+        scaleSetting: scaleRow?.querySelector('input[type=range]')?.value ?? null,
+      });
+    })()`);
     const ly = JSON.parse(layer);
     check(
-      ly.filter.includes("blur(8px)") && !ly.filter.includes("scale"),
-      "背景 filter：模糊生效且不含非法的 scale()",
+      ly.filter === "" && ly.transform === "" && ly.margin === "",
+      "背景层不挂 CSS 滤镜/变换（一次性烘焙到 canvas，交互不重跑全屏滤镜）",
       layer,
     );
-    check(ly.transform.includes("scale(1.5)"), "背景缩放走 transform（150%）", layer);
-    check(ly.margin.includes("-"), "模糊时图层向外扩边（糊边不出现在视口内）", layer);
+    check(
+      ly.canvas === true && ly.left === "-16px" && ly.widthPx >= ly.innerW + 30,
+      "模糊扩边烘焙进画布（canvas 比视口大 2×blur，不再用负 margin）",
+      layer,
+    );
+    check(ly.scaleSetting === "150", "背景缩放设置已保存为 150%（烘焙参数）", layer);
   }
 
   // ============================================== 7. 日历日格等高
@@ -535,7 +559,9 @@ try {
     const src = await measureViewBox();
     check(await exportPng() === "ok", "触发 mermaid PNG 导出（小图）");
     let png = null;
-    for (let i = 0; i < 30 && !png; i += 1) {
+    // 首次导出要现加载 mermaid 导出运行时（htmlLabels:false 重渲染），慢机可能
+    // 超过 15s 才落盘——大图（后续第二次导出）此前一直能成功。轮询放宽到 30s。
+    for (let i = 0; i < 60 && !png; i += 1) {
       await sleep(500);
       png = readPngByPrefix("qn27笔记");
     }
@@ -549,6 +575,13 @@ try {
         `natural=${Math.max(src.w, src.h)} long=${long} expect≈${expect}`,
       );
     } else {
+      const diag = await evaluate(ws, `(() => ({
+        banner: (document.querySelector('.banner-error')?.textContent ?? '').slice(0, 200),
+        status: (document.querySelector('.statusbar')?.textContent ?? '').slice(-200),
+        mermaidCount: document.querySelectorAll('.cm-lp-mermaid').length,
+        menuOpen: !!document.querySelector('.qn-mermaid-menu.me-open'),
+      }))()`).catch(() => null);
+      console.log("  导出诊断:", JSON.stringify(diag), "exportDir 存在:", existsSync(exportDir), "内容:", existsSync(exportDir) ? readdirSync(exportDir).join("|") : "(无)");
       check(false, "mermaid PNG 导出产物与尺寸可读", `png=${JSON.stringify(png)} src=${JSON.stringify(src)}`);
     }
 

@@ -327,7 +327,9 @@ try {
     await evaluate(ws, `(() => { const b = [...document.querySelectorAll('.context-menu button')].find((el) => (el.textContent ?? '').includes('分屏到右侧')); b?.click(); return !!b; })()`);
     const splitUp = await waitFor(ws, `!!document.querySelector('.pane-divider') && !!document.querySelector('.editor-pane-col.is-split')`, 8000);
     check(splitUp, "分栏出现（分界线就位）");
-    const before = await evaluate(ws, `(() => { const el = document.querySelector('.editor-pane-col.is-split'); const d = document.querySelector('.pane-divider'); return { basis: el.style.flexBasis, dx: Math.round(d.getBoundingClientRect().left + d.getBoundingClientRect().width / 2), dy: Math.round(d.getBoundingClientRect().top + d.getBoundingClientRect().height / 2) }; })()`);
+    // 0.39.12 在分界线中点加了「同步滚动」开关按钮（pointerdown 不外传）——
+    // 取几何中心当拖动起点会点到按钮上、拖动被吞。改取分界线顶部附近。
+    const before = await evaluate(ws, `(() => { const el = document.querySelector('.editor-pane-col.is-split'); const d = document.querySelector('.pane-divider'); const r = d.getBoundingClientRect(); return { basis: el.style.flexBasis, dx: Math.round(r.left + r.width / 2), dy: Math.round(r.top + 24) }; })()`);
     // CDP 拖动：mousePressed → 数次 mouseMoved（Chromium 会合成 pointer 事件）→ mouseReleased
     await mouse(ws, "mousePressed", before.dx, before.dy, { clickCount: 1 });
     for (let i = 1; i <= 12; i += 1) {

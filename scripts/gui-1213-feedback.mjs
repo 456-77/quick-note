@@ -124,6 +124,12 @@ try {
   const vaultKey = await waitFor(ws, `localStorage.getItem("quicknote.vault") || false`, 20000);
   if (!vaultKey) throw new Error("仓库键未写盘");
 
+  // 后台全量/Vite 冷启动时树渲染较慢——先等树项出现再取坐标
+  await waitFor(
+    ws,
+    `[...document.querySelectorAll('.tree-item.tree-file .tree-label')].some((n) => n.textContent.includes('大文档搜索'))`,
+    20000,
+  );
   const noteSpot = await evaluate(ws, `(() => {
     const el = [...document.querySelectorAll('.tree-item.tree-file .tree-label')].find((n) => n.textContent.includes('大文档搜索'));
     if (!el) return null;

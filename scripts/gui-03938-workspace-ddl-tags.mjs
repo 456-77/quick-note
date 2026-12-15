@@ -398,7 +398,8 @@ try {
   check(!!tabMenuText, "标签头右键出菜单");
   check(
     !!tabMenuText &&
-      ["复制文件名", "复制绝对路径", "复制相对路径", "在资源管理器中显示"].every((t) => String(tabMenuText).includes(t)),
+      // 0.39.54 起菜单文案统一为「复制仓库相对路径」（原「复制相对路径」）
+      ["复制文件名", "复制绝对路径", "复制仓库相对路径", "在资源管理器中显示"].every((t) => String(tabMenuText).includes(t)),
     "菜单含复制文件名/绝对/相对/资源管理器四项",
     `实际="${tabMenuText}"`,
   );
@@ -472,7 +473,9 @@ try {
   const addedToWorking = await evaluate(
     ws,
     `(() => {
-      const btn = [...document.querySelectorAll('.context-menu button')].find(b => b.textContent.trim() === '添加到工作文件');
+      // 0.39.44 起菜单项带省略号（「添加到工作文件…」——点击可能打开分类选择器），
+      // 精确等值匹配已失效；按前缀匹配。
+      const btn = [...document.querySelectorAll('.context-menu button')].find(b => (b.textContent ?? '').trim().startsWith('添加到工作文件'));
       btn?.click();
       return !!btn;
     })()`,

@@ -107,6 +107,7 @@ execFileSync("python", [
     "z.writestr('word/document.xml', '''<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
     "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>",
     "<w:p><w:r><w:t>Hello DOCX 测试</w:t></w:r></w:p>",
+    "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>",
     "</w:body></w:document>''')",
     "z.close()",
   ].join("\n"),

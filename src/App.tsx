@@ -4583,6 +4583,12 @@ export default function App() {
         const dir = vaultRef.current;
         if (dir) saveProgress(window.localStorage, dir, prev, prevTop);
       }
+      // 上下文 notePath 必须在 setState 之前写入：setState 会同步构建装饰
+      // （MermaidWidget.toDOM 当场读取 context.notePath 并把字符串闭包进导出
+      // 回调）；晚于它赋值时，带相同 code/from/to 的旧 widget 又被 eq 复用，
+      // 旧路径会一直留在闭包里——mermaid 导出名/嵌入相对路径会沿用上一个
+      // 标签的路径（gui-026 实锤：切标签后导出成上一个文件的名字）。
+      resourcesRef.current.notePath = path;
       view.setState(stored);
       // 存量状态可能带着分屏的上下文（分屏里编辑过的实时状态）：装进主编辑器
       // 时换回主上下文（0.32 分屏，notePath 归属随视图走）
@@ -4592,7 +4598,6 @@ export default function App() {
       // 0.39.59：按文档锚点恢复——只设像素 scrollTop 会被 CM 的滚动锚定
       // 在测量落地时修正开（12-14 反馈切回偏 7 行、每切一次再偏 4 行）
       restoreScroll(view, path, () => viewRef.current === view && viewOwnerRef.current === path);
-      resourcesRef.current.notePath = path;
       // 存量状态的 Compartment 是它创建那一刻的模式/主题，切回来要对齐当前选择
       applyMode(view, effectiveViewMode(modeRef.current, path));
       applyDarkTheme(view, resolveTheme(getSettings().theme) === "dark");

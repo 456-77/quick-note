@@ -196,11 +196,26 @@ try {
     await sleep(600);
     const rightAfter = await evaluate(ws, `[...document.querySelectorAll('.tabbar.is-split [role="tab"]')].map((el) => el.textContent).join('|')`);
     check(rightAfter.includes("qn33甲") && !rightAfter.includes("qn33乙"), "右栏单独关掉乙（甲保留，右栏不收起）", rightAfter);
-    // 左栏只剩丙：右键「分屏到右侧」置灰（左栏守卫）
+    // 0.39.13 用户否决了「左栏至少留一签」守卫：左栏只剩丙时「分屏到右侧」仍可点，
+    // 唯一 md 标签也可移到右栏（左栏搬空=欢迎层）。
     await evaluate(ws, `(() => { const t = [...document.querySelectorAll('.tabbar:not(.is-split) [role="tab"]')].find((el) => el.textContent.includes('qn33丙')); t?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 400, clientY: 120 })); return !!t; })()`);
     const guard = await waitFor(ws, `(() => { const b = [...document.querySelectorAll('.context-menu button')].find((el) => (el.textContent ?? '').includes('分屏到右侧')); return b ? { disabled: b.disabled } : null; })()`, 5000);
-    check(!!guard && guard.disabled, "左栏只剩丙时「分屏到右侧」置灰（左栏至少留一个）", JSON.stringify(guard));
+    check(!!guard && guard.disabled === false, "左栏只剩一个 md 标签时「分屏到右侧」仍可点（0.39.13 守卫已撤）", JSON.stringify(guard));
+    await evaluate(ws, `(() => { const b = [...document.querySelectorAll('.context-menu button')].find((el) => (el.textContent ?? '').includes('分屏到右侧')); b?.click(); return !!b; })()`);
+    const moved = await waitFor(ws, `(window.__qnSplitView?.state.doc.toString() ?? '').includes('qn33丙')`, 8000);
+    check(moved, "唯一标签也移到右栏（左栏标签搬空）");
+    const leftTabs = await evaluate(ws, `[...document.querySelectorAll('.tabbar:not(.is-split) [role="tab"]')].map((el) => el.textContent).join('|')`);
+    check(leftTabs === "", "左栏 md 标签栏搬空", leftTabs);
     await key(ws, { mod: 0, key: "Escape" }, "Escape", 27);
+    // 用右键菜单「收起分屏」恢复单栏（后续小节假定单栏）
+    await evaluate(ws, `(() => {
+      const tab = document.querySelector('.tabbar.is-split [role="tab"]');
+      tab?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 600, clientY: 120 }));
+      return !!tab;
+    })()`);
+    await waitFor(ws, `[...document.querySelectorAll('.context-menu button')].some((el) => (el.textContent ?? '').includes('收起分屏'))`, 4000);
+    await evaluate(ws, `(() => { const b = [...document.querySelectorAll('.context-menu button')].find((el) => (el.textContent ?? '').includes('收起分屏')); b?.click(); return !!b; })()`);
+    await waitFor(ws, `!document.querySelector('.editor-pane-col.is-split')`, 5000);
     // 还原设置
     await evaluate(ws, `(() => { const k='quicknote.settings'; const s=JSON.parse(localStorage.getItem(k) ?? '{}'); s.openNoteMode='replace'; localStorage.setItem(k, JSON.stringify(s)); return true; })()`);
   }

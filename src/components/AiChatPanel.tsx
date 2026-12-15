@@ -37,7 +37,7 @@ import type {
   ToolRuntime,
 } from "../lib/ai/types";
 import { aiConfig, aiTestConnection, fetchAiModels } from "../lib/aiVision";
-import { mergeModelInfos, newProviderId, providerGroups, providerNameFromBaseUrl, type ProviderGroup } from "../lib/ai/providers";
+import { filterModelGroups, mergeModelInfos, newProviderId, providerGroups, providerNameFromBaseUrl, type ProviderGroup } from "../lib/ai/providers";
 import { AI_PROVIDER_PRESETS, type AiProviderPreset } from "../lib/ai/providerPresets";
 import { formatTokens, type TokenUsage } from "../lib/ai/tokens";
 import { isMobile } from "../lib/platform";
@@ -54,11 +54,13 @@ import {
   IconPaperclip,
   IconPenLine,
   IconPlus,
+  IconSearch,
   IconSettings,
   IconShield,
   IconSparkles,
   IconStop,
   IconWrench,
+  IconX,
 } from "./icons";
 
 export interface AiChatPanelProps {
@@ -727,6 +729,8 @@ export default function AiChatPanel({
    * 每个会话记自己的选择，切换会话时底部显示的是那个对话的模型。
    */
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  /** 模型下拉搜索词（12-15 需求「切换模型添加搜索选项」；打开菜单时清空）。 */
+  const [modelQuery, setModelQuery] = useState("");
   /** 按供应商分组的模型列表（0.39.47 多厂商；空 id = 迁移前的旧单供应商）。 */
   const [modelGroups, setModelGroups] = useState<ProviderGroup[]>(() => providerGroups(getSettings()));
   const [modelBusy, setModelBusy] = useState(false);
@@ -1712,6 +1716,7 @@ export default function AiChatPanel({
       return;
     }
     setModelMenuOpen(true);
+    setModelQuery("");
     setModelError("");
     const groups = providerGroups(getSettings());
     setModelGroups(groups);
@@ -1831,6 +1836,9 @@ export default function AiChatPanel({
   const modelLabel = sessionCfg.model || "未配置模型";
   /** 当前会话的模型所属供应商（模型下拉分组高亮用；空 = 旧单供应商）。 */
   const activeProviderId = sessionCfg.providerId ?? "";
+  /** 模型下拉搜索（12-15 需求「切换模型添加搜索选项」）：按 id 过滤并隐藏空组。 */
+  const visibleModelGroups = filterModelGroups(modelGroups, modelQuery);
+  const modelNoMatch = modelQuery.trim() !== "" && visibleModelGroups.length === 0;
   /** 当前模型上下文窗口（0 = 未知，不显示分母）。 */
   const contextWindow = Math.max(0, sessionCfg.contextWindow ?? 0);
 
@@ -2656,6 +2664,40 @@ export default function AiChatPanel({
                         {modelBusy ? "获取中…" : "刷新列表"}
                       </button>
                     </div>
+                    <div className="ai-model-search">
+                      <IconSearch size={12} className="ai-model-search-icon" />
+                      <input
+                        type="text"
+                        className="ai-model-search-input"
+                        placeholder="搜索模型…"
+                        aria-label="搜索模型"
+                        spellCheck={false}
+                        autoFocus
+                        value={modelQuery}
+                        onChange={(event) => setModelQuery(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            if (modelQuery) setModelQuery("");
+                            else setModelMenuOpen(false);
+                          }
+                        }}
+                      />
+                      {modelQuery !== "" && (
+                        <button
+                          type="button"
+                          className="ai-model-search-clear"
+                          title="清空搜索"
+                          aria-label="清空搜索"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => setModelQuery("")}
+                        >
+                          <IconX size={11} />
+                        </button>
+                      )}
+                    </div>
                     {modelError && <div className="ai-model-error">{modelError}</div>}
                     <div className="ai-model-list">
                       {modelGroups.length === 0 && !modelBusy && !modelError && (
@@ -2663,7 +2705,10 @@ export default function AiChatPanel({
                           还没有模型列表：在设置里配置供应商后点「刷新列表」。
                         </div>
                       )}
-                      {modelGroups.map((group) => {
+                      {modelNoMatch && !modelBusy && (
+                        <div className="ai-model-hint">没有匹配的模型</div>
+                      )}
+                      {visibleModelGroups.map((group) => {
                         const activeHere = activeProviderId === group.id;
                         return (
                           <div key={group.id || "legacy"} className="ai-model-group">

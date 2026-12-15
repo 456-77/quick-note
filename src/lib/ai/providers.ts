@@ -156,3 +156,19 @@ export function providerGroups(settings: Pick<Settings, "aiProviders" | "aiModel
     ? [{ id: "", name: "默认供应商", models: [...new Set(legacy)] }]
     : [];
 }
+
+/**
+ * 模型下拉的搜索过滤（0.39.62/0.40.0 需求「切换模型添加搜索选项」）：
+ * 按模型 id 子串匹配（忽略大小写与首尾空白）；空查询原样返回所有分组。
+ * 有查询时过滤掉没有命中的分组（避免空组头占位）。
+ */
+export function filterModelGroups(groups: ProviderGroup[], query: string): ProviderGroup[] {
+  const needle = (query ?? "").trim().toLowerCase();
+  if (needle === "") return groups;
+  return groups
+    .map((group) => ({
+      ...group,
+      models: group.models.filter((id) => id.toLowerCase().includes(needle)),
+    }))
+    .filter((group) => group.models.length > 0);
+}

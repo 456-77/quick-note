@@ -15,6 +15,7 @@ import { buildBingQueries, parseBingRss } from "../src/lib/ai/webSearch.ts";
 import {
   activeModelContextWindow,
   activeModelVision,
+  filterModelGroups,
   mergeModelInfos,
   providerGroups,
   providerNameFromBaseUrl,
@@ -309,6 +310,25 @@ assert(merged[0].vision === false && merged[0].contextWindow === 32000, "已有�
 assert(merged[1].vision === true && merged[1].contextWindow === 0, "新模型默认配置");
 const keptOld = mergeModelInfos([{ id: "old", vision: true, contextWindow: 8000 }], ["new"]);
 assert(keptOld.map((model) => model.id).join(",") === "new,old", "网关列表未返回的旧模型保留");
+
+// ---- 模型下拉搜索（12-15 需求「切换模型添加搜索选项」） ----
+const searchGroups = [
+  { id: "a", name: "DeepSeek", models: ["deepseek-v4.1-flash", "deepseek-v4-pro"] },
+  { id: "b", name: "GLM", models: ["glm-5.3", "grok-4.7"] },
+];
+assert(filterModelGroups(searchGroups, "").length === 2, "空查询返回所有分组");
+assert(filterModelGroups(searchGroups, "   ").length === 2, "纯空白等同于空查询");
+{
+  const hit = filterModelGroups(searchGroups, "DEEPSEEK");
+  assert(hit.length === 1 && hit[0].id === "a" && hit[0].models.length === 2, "模型搜索忽略大小写");
+  const one = filterModelGroups(searchGroups, " v4-pro ");
+  assert(one.length === 1 && one[0].models.join(",") === "deepseek-v4-pro", "模型搜索按子串匹配并保留首尾空白无关");
+  const none = filterModelGroups(searchGroups, "not-exist");
+  assert(none.length === 0, "无命中返回空数组");
+  const cross = filterModelGroups(searchGroups, "gl");
+  assert(cross.length === 1 && cross[0].models.join(",") === "glm-5.3", "命中过滤后不残留空分组");
+  assert(searchGroups[0].models.length === 2, "过滤不修改原分组数组");
+}
 
 // ---- token 用量（0.39.47） ----
 assert(estimateTokens("") === 0, "空文本 0 token");

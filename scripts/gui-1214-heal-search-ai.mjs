@@ -94,8 +94,13 @@ const cleanup = () => {
 };
 process.on("exit", cleanup);
 
-/** 打开文件树里的文件（真实点击）。 */
+/** 打开文件树里的文件（真实点击）。先等树项出现（后台全量/Vite 冷启动较慢）。 */
 const clickTreeFile = async (name) => {
+  await waitFor(
+    ws,
+    `[...document.querySelectorAll('.tree-item.tree-file .tree-label')].some((n) => n.textContent.includes(${JSON.stringify(name)}))`,
+    20000,
+  );
   const spot = await evaluate(ws, `(() => {
     const el = [...document.querySelectorAll('.tree-item.tree-file .tree-label')].find((n) => n.textContent.includes(${JSON.stringify(name)}));
     if (!el) return null;

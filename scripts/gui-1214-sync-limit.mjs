@@ -230,9 +230,15 @@ try {
   const accessPush = pushes.flatMap((p) => p.items).find((i) => i.path === "access_log.md");
   check(!!accessPush && accessPush.len === big1.length, "1.5MB 笔记完整入批（长度一致）", JSON.stringify(accessPush ?? null));
   // 云端内容首尾完整
-  const cloud = vaults.get([...vaults.keys()][0]);
-  const cloudText = cloud?.records?.get("access_log.md") ?? "";
-  check(cloudText.length === big1.length, "云端记录的 1.5MB 正文长度一致", `cloud=${cloudText.length} local=${big1.length}`);
+  // 全量/续跑时 vaults 里可能先落进别的 vault 键（首个 push 的仓库名与带
+  // access_log 记录的仓库不同），此前硬取 keys()[0] 会读到空记录——遍历所有
+  // vault 找最长的那份 access_log.md。
+  let cloudText = "";
+  for (const state of vaults.values()) {
+    const text = state.records?.get("access_log.md");
+    if (typeof text === "string" && text.length > cloudText.length) cloudText = text;
+  }
+  check(cloudText.length === big1.length, "云端记录的 1.5MB 正文长度一致", `cloud=${cloudText.length} local=${big1.length} vaults=${[...vaults.keys()].join(",")}`);
   check(cloudText.startsWith("# access_log_qn1214"), "正文头部完整");
   check(cloudText.endsWith("access_log_qn1214\n"), "正文尾部完整");
 

@@ -372,12 +372,31 @@ try {
     const outlineMain = await evaluate(ws, `[...document.querySelectorAll('.outline-item')].map((el) => el.textContent).join('|')`);
     check(outlineMain.includes("甲节") && outlineMain.includes("乙节"), "点左栏后目录跟随回来（列左栏文件大纲）", outlineMain);
 
-    // 4e. Esc 收起右栏：标签整体移回左栏（不丢标签）
+    // 4e. 分屏时按 Esc 不关闭右栏（0.39.42 用户拍板：Esc 不再触发分屏关闭，
+    //     关闭分屏走右键菜单）。Esc 后分屏与左右标签归属应原样保留。
     await key(ws, { mod: 0, key: "Escape" }, "Escape", 27);
+    await sleep(400);
+    const splitStill = await evaluate(ws, `!!document.querySelector('.editor-pane-col.is-split') && !!window.__qnSplitView`);
+    check(splitStill, "分屏时按 Esc 不关闭右栏（0.39.42 语义）");
+    const leftAfterEsc = await evaluate(ws, `[...document.querySelectorAll('.tabbar:not(.is-split) [role="tab"]')].map((el) => el.textContent).join('|')`);
+    check(
+      leftAfterEsc.includes("qn31对照") && !leftAfterEsc.includes("qn31表格"),
+      "Esc 后左右栏标签归属不变（右栏标签不搬回左栏）",
+      leftAfterEsc,
+    );
+    // 用右键菜单「收起分屏」关闭右栏：标签整体移回左栏（不丢标签）
+    await evaluate(ws, `(() => {
+      const tab = [...document.querySelectorAll('.tabbar.is-split [role="tab"]')].find((el) => (el.textContent ?? '').includes('qn31表格'));
+      tab?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 600, clientY: 120 }));
+      return !!tab;
+    })()`);
+    const collapseReady = await waitFor(ws, `[...document.querySelectorAll('.context-menu button')].some((el) => (el.textContent ?? '').includes('收起分屏'))`, 4000);
+    check(collapseReady, "右栏标签右键菜单出现「收起分屏」");
+    await evaluate(ws, `(() => { const b = [...document.querySelectorAll('.context-menu button')].find((el) => (el.textContent ?? '').includes('收起分屏')); b?.click(); return !!b; })()`);
     const splitGone = await waitFor(ws, `!document.querySelector('.editor-pane-col.is-split') && !window.__qnSplitView`, 5000);
-    check(splitGone, "Esc 收起右栏（调试句柄一并清理）");
+    check(splitGone, "收起分屏后右栏关闭（调试句柄一并清理）");
     const leftAfter = await evaluate(ws, `[...document.querySelectorAll('.tabbar:not(.is-split) [role="tab"]')].map((el) => el.textContent).join('|')`);
-    check(leftAfter.includes("qn31表格") && leftAfter.includes("qn31对照"), "右栏标签移回左栏（收起不丢标签）", leftAfter);
+    check(leftAfter.includes("qn31表格") && leftAfter.includes("qn31对照"), "收起分屏后右栏标签移回左栏（不丢标签）", leftAfter);
     // 还原打开方式设置，避免影响后续小节
     await evaluate(ws, `(() => { const k='quicknote.settings'; const s=JSON.parse(localStorage.getItem(k) ?? '{}'); s.openNoteMode='replace'; localStorage.setItem(k, JSON.stringify(s)); return true; })()`);
   }

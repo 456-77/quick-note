@@ -8691,6 +8691,57 @@ html.qn-mobile .ai-msg-tools {
   font-weight: 600;
   color: var(--text-dim);
 }
+/* 模型下拉搜索（12-15 需求「切换模型添加搜索选项」）：按 id 过滤模型 */
+.ai-model-search {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.ai-model-search-icon {
+  position: absolute;
+  left: 17px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+.ai-model-search-input {
+  width: 100%;
+  padding: 5px 24px 5px 27px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  outline: none;
+}
+.ai-model-search-input::placeholder {
+  color: var(--text-faint);
+}
+.ai-model-search-input:focus {
+  border-color: var(--accent);
+}
+.ai-model-search-clear {
+  position: absolute;
+  right: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.ai-model-search-clear:hover {
+  background: var(--hover);
+  color: var(--text);
+}
 .ai-model-refresh {
   margin-left: auto;
   padding: 2px 6px;

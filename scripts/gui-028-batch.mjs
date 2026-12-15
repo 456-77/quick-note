@@ -312,8 +312,18 @@ try {
     })()`);
     check(sharpRow, "设置里出现「清晰度」滑杆");
     await sleep(600);
-    const layer = await evaluate(ws, `(() => { const el = document.getElementById('qn-bg-layer'); return el ? el.style.filter : null; })()`);
-    check(layer && layer.includes("#qn-bg-sharpen"), "背景图层 filter 含锐化（低分辨率放大后不发虚）", String(layer));
+    // 0.39.23 背景烘焙进 canvas 后，图层本身不再挂 CSS 滤镜（含锐化——卷积进像素）。
+    // 旧断言读图层内联 filter 已过期；改验证烘焙画布存在且图层无 CSS filter。
+    await waitFor(ws, `!!document.querySelector('#qn-bg-layer canvas.qn-bg-canvas')`, 10000);
+    await sleep(300);
+    const layer = await evaluate(ws, `(() => {
+      const el = document.getElementById('qn-bg-layer');
+      if (!el) return null;
+      const canvas = el.querySelector('canvas.qn-bg-canvas');
+      return JSON.stringify({ filter: el.style.filter, canvas: !!canvas, canvasW: canvas?.width ?? 0 });
+    })()`);
+    const ly = layer ? JSON.parse(layer) : null;
+    check(ly && ly.filter === "" && ly.canvas === true && ly.canvasW > 100, "背景已烘焙到 canvas（图层不挂 CSS 锐化滤镜）", String(layer));
   }
 
   // ============================================== 3. 设置下拉（自绘菜单）
@@ -464,14 +474,21 @@ try {
     await evaluate(ws, `(() => { const t = [...document.querySelectorAll('.tree-item')].find((el) => el.textContent.includes('sample.pdf')); t?.click(); return !!t; })()`);
     const preview = await waitFor(ws, `!!document.querySelector('.file-preview-pdf-page canvas')`, 20000);
     check(!!preview, "PDF 预览渲染出画布");
+    // 0.39.17 竖排浮动缩放菜单：PDF/HTML/DOCX 嵌入态用 .pdf-float-tools 里的
+    // .pdf-float-zoom-value 与 aria-label 按钮（旧 .file-preview-zoom-* 已不在嵌入态渲染）。
     const readZoom = () => evaluate(ws, `(() => {
-      const v = document.querySelector('.file-preview-zoom-value')?.textContent ?? '';
+      const v = document.querySelector('.pdf-float-zoom-value')?.textContent ?? '';
       const wide = document.querySelector('.file-preview-pdf-page')?.getBoundingClientRect().width ?? 0;
-      const plus = document.querySelector('.file-preview-zoom-in');
+      const plus = [...document.querySelectorAll('.pdf-float-tools button')].find((b) => b.getAttribute('aria-label') === '放大');
       return { pct: parseInt(v, 10) || 0, width: Math.round(wide), plusDisabled: plus ? plus.disabled : null };
     })()`);
+    const clickPlus = () => evaluate(ws, `(() => {
+      const b = [...document.querySelectorAll('.pdf-float-tools button')].find((x) => x.getAttribute('aria-label') === '放大');
+      b?.click();
+      return !!b;
+    })()`);
     const before = await readZoom();
-    await evaluate(ws, `(() => { document.querySelector('.file-preview-zoom-in')?.click(); return true; })()`);
+    await clickPlus();
     await sleep(500);
     const afterClick = await readZoom();
     check(afterClick.pct > before.pct && afterClick.width > before.width, "点击放大：比例和页面宽度同时变大", `${JSON.stringify(before)} → ${JSON.stringify(afterClick)}`);
@@ -479,7 +496,14 @@ try {
     // 中心可能落在视口外的不可见区——打点取 host 顶部必可见处）
     const rectReady = await waitFor(ws, `(() => { const r = document.querySelector('.file-preview-pdf')?.getBoundingClientRect(); return !!r && r.width > 100 && r.height > 100; })()`, 8000);
     check(rectReady, "PDF 预览容器有有效尺寸（可接收滚轮）");
-    const rect = await evaluate(ws, `(() => { const el = document.querySelector('.file-preview-pdf'); const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(Math.max(r.top, 0) + 60) }; })()`);
+    // 0.39.17 嵌入态：pdfHost 的几何会大于/偏移 .file-preview 根（缩放/滚动内容），
+    // host.top+60 可能打到标签栏（命中 .tab 而非预览根）。取 .file-preview 根
+    // 的可见中心点——必在 root 内、冒泡可达 root 上的 wheel 监听。
+    const rect = await evaluate(ws, `(() => {
+      const el = document.querySelector('.file-preview') ?? document.querySelector('.file-preview-pdf');
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    })()`);
     // 慢机下合成滚轮事件可能整体丢（2026-11-05 门禁抖动 100%→100%）：多试几轮、
     // 每轮间隔拉长，给缩放状态与渲染留出时间
     let afterWheel = await readZoom();
@@ -493,12 +517,12 @@ try {
     for (let i = 0; i < 45; i += 1) {
       const state = await readZoom();
       if (state.plusDisabled) break;
-      await evaluate(ws, `(() => { document.querySelector('.file-preview-zoom-in')?.click(); return true; })()`);
+      await clickPlus();
       await sleep(80);
     }
     const maxed = await readZoom();
     check(maxed.pct === 300 && maxed.plusDisabled === true, "放大到上限 300% 后按钮禁用、比例不再涨", JSON.stringify(maxed));
-    await evaluate(ws, `(() => { document.querySelector('.file-preview-zoom-in')?.click(); return true; })()`);
+    await clickPlus();
     await sleep(300);
     const stillMax = await readZoom();
     check(stillMax.pct === 300, "上限后再点不变（不会出现比例虚涨）", JSON.stringify(stillMax));
@@ -522,9 +546,12 @@ try {
     await evaluate(ws, `document.querySelector('.vocab-refresh')?.click()`);
     const betaSeen = await waitFor(ws, `[...document.querySelectorAll('.vocab-panel *')].some((el) => el.textContent === 'beta')`, 8000);
     check(!!betaSeen, "改全局文件后刷新可见（所有仓库共用同一份）");
+    // 0.39.53：单词本已迁入 .quicknote/，旧仓库根的 单词本.md 在迁移后被移走
+    // （脚本旧版 readFileSync 旧路径直接 ENOENT）。直接在旧位置新建一份，
+    // 验证它不再参与读写即可。
     writeFileSync(
       join(vault, "单词本.md"),
-      `${readFileSync(join(vault, "单词本.md"), "utf8").trimEnd()}\n- gamma | 伽马 | | — 2026-10-21 · 仓库旧文件\n`,
+      "# 单词本\n\n## 待学习\n\n- gamma | 伽马 | | — 2026-10-21 · 仓库旧文件\n\n## 已掌握\n",
       "utf8",
     );
     await evaluate(ws, `document.querySelector('.vocab-refresh')?.click()`);
