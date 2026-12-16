@@ -246,8 +246,10 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
     ...options.messages,
   ] as Message[];
 
-  /** 重试次数上限：网络抖动自动重试（0.39.54，12-10 用户反馈「参考 zcode 自动重试」）。 */
-  const MAX_RETRIES = 3;
+  /** 重试次数上限：网络抖动自动重试（0.39.54，12-10 用户反馈「参考 zcode 自动重试」；
+   *  12-16 用户反馈「agent 对话报错 error sending request for url」：冷启动/代理首轮
+   *  抖动常持续数秒，提高到 4 次、总退避 ~8s，重试期间 UI 仍显示「工作中」。 */
+  const MAX_RETRIES = 4;
   /** 本轮是否已经输出过正文：重试会导致重复文本，输出过就不再整轮重来。 */
   let sawText = false;
   const runOnce = async (): Promise<{ text: string; usage: TokenUsage }> => {
@@ -390,9 +392,15 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
         !sawText &&
         isTransportError(error);
       if (retriable) {
-        // 退避 0.6s / 1.2s / 1.8s
-        await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+        // 退避 0.8s / 1.6s / 2.4s / 3.2s
+        await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
         continue;
+      }
+      if (isTransportError(error) && !options.signal.aborted) {
+        // 12-16：原始文案只有 reqwest 的 "error sending request for url (...)"，
+        // 看不出是网络/代理问题——保留原文并补一句人话。
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`${message}\n网络请求失败（可能是网络或代理波动），请检查网络后重试。`);
       }
       throw error;
     }

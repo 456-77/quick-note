@@ -253,6 +253,14 @@ function expandHighlights(runs: TextRun[]): TextRun[] {
 /** 把文本段渲染进一个元素。 */
 function appendRuns(target: HTMLElement, runs: TextRun[]): void {
   for (const run of runs) {
+    // 12-16 需求：表格单元格内换行（Shift+Enter）在源码里存 `<br>`，渲染态断行
+    if (!run.code && !run.link && /<br\s*\/?>/i.test(run.text)) {
+      run.text.split(/<br\s*\/?>/i).forEach((part, index) => {
+        if (index > 0) target.appendChild(document.createElement("br"));
+        if (part) appendRuns(target, [{ ...run, text: part }]);
+      });
+      continue;
+    }
     let node: Node;
     if (run.code) {
       const code = document.createElement("code");
@@ -1643,9 +1651,10 @@ class TableWidget extends WidgetType {
         if (runs && this.hl) applySearchHighlight(el, this.hl);
         const align = this.align[index];
         if (align) el.style.textAlign = align;
-        // 就地编辑：WebView2 基于 Chromium，支持 plaintext-only（粘贴自动去格式）；
+        // 就地编辑：contenteditable="true"（12-16 起不挂 plaintext-only——它禁掉
+        // 子元素，Shift+Enter 无法插入 `<br>` 换行；粘贴在 paste 监听里手工转纯文本）。
         // 阅读态关掉编辑宿主（纯展示）
-        el.contentEditable = editable ? "plaintext-only" : "false";
+        el.contentEditable = editable ? "true" : "false";
         el.spellcheck = false;
         // 右键结构菜单的委托靠这个类识别单元格
         el.classList.add(TABLE_CELL_CLASS);
@@ -2058,6 +2067,20 @@ const cellRuns = new WeakMap<HTMLElement, TextRun[]>();
  * altClickHandler，单元格里的行内代码靠它做「快捷复制」。
  */
 function attachCellEvents(view: EditorView, wrap: HTMLElement, cell: HTMLElement): void {
+  cell.addEventListener("paste", (event) => {
+    // contenteditable="true" 会带格式粘贴（此前 plaintext-only 自动去格式）：
+    // 统一改成纯文本插入；多行按 <br> 断行（提交时 normalize 回 `<br>`）。
+    event.preventDefault();
+    event.stopPropagation();
+    const text = (event.clipboardData?.getData("text/plain") ?? "").replace(/\|/g, "");
+    if (!text) return;
+    const lines = text.replace(/\r\n?/g, "\n").split("\n");
+    lines.forEach((line, index) => {
+      if (index > 0) document.execCommand("insertLineBreak");
+      if (line) document.execCommand("insertText", false, line);
+    });
+  });
+
   cell.addEventListener("mousedown", (event) => {
     if (event.altKey) {
       // 单元格内行内代码的「快捷复制」就地完成（0.31）：此前靠放行冒泡到
@@ -2108,23 +2131,15 @@ function attachCellEvents(view: EditorView, wrap: HTMLElement, cell: HTMLElement
         probe.setEnd(sel.getRangeAt(0).endContainer, sel.getRangeAt(0).endOffset);
         offset = probe.toString().length;
       }
-      cell.textContent = cell.dataset.raw;
-      const placed = document.createRange();
-      placed.selectNodeContents(cell);
-      placed.collapse(true);
-      // 只有一个文本节点，直接按偏移折叠光标（钳到原文长度内）
-      const node = cell.firstChild;
-      if (node) {
-        try {
-          placed.setStart(node, Math.min(offset, (node.textContent ?? "").length));
-          placed.collapse(true);
-        } catch {
-          // 偏移越界等异常：保持光标在行首
-        }
-      }
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(placed);
+      // 12-16：切原文并把源码里的 `<br>`（单元格内换行）还原成真实 `<br>` 元素，
+      // 编辑态即断行显示（同时避开 plaintext-only 的换行文本光标错位）
+      cell.textContent = "";
+      cell.dataset.rawMode = "1";
+      cell.dataset.raw.split(/<br\s*\/?>/i).forEach((part, index) => {
+        if (index > 0) cell.appendChild(document.createElement("br"));
+        if (part) cell.appendChild(document.createTextNode(part));
+      });
+      reselectCellRange(cell, offset, offset);
     }
     cell.dataset.orig = cell.innerText;
   });
@@ -2133,8 +2148,8 @@ function attachCellEvents(view: EditorView, wrap: HTMLElement, cell: HTMLElement
     // 输入法组词期间按键的 key 是 "Process"、Enter 是"确认候选"——都不是编辑指令，
     // 必须放行给 IME，否则中文输入打到一半回车会变成"提交并跳格"。
     if (event.isComposing || event.keyCode === 229) return;
-    // 竖线会破坏源码里的表格结构（本表格模型不支持转义），直接拦下；
-    // 换行同理——管道表格的单元格是单行的。
+    // 竖线会破坏源码里的表格结构（本表格模型不支持转义），直接拦下。
+    // 换行由 Shift+Enter 写入（源码存 `<br>`，见下方 Enter 分支）。
     if (event.key === "|") {
       event.preventDefault();
       return;
@@ -2175,6 +2190,15 @@ function attachCellEvents(view: EditorView, wrap: HTMLElement, cell: HTMLElement
       }
     }
     if (event.key === "Enter") {
+      // 12-16 需求：Shift+Enter 单元格内容换行；Enter 仍提交并进入下一行同列。
+      // contenteditable=true 下 InsertLineBreak 命令插入 `<br>` 元素（光标自然
+      // 落在其后，后续输入不会错位；plaintext-only 的 \n 文本节点会）。
+      if (event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        document.execCommand("insertLineBreak");
+        return;
+      }
       event.preventDefault();
       commitCellEdit(view, wrap, cell);
       const row = Number(cell.dataset.row ?? "0");
@@ -2370,21 +2394,33 @@ function toggleCellInlineCode(cell: HTMLElement): void {  const got = cellSelect
   reselectCellRange(cell, start + 1, start + 1);
 }
 
+/** 单元格文本归一化：编辑态的换行（\n）写回源码是 `<br>`（GFM 表格单元格是单行的），
+ *  去掉竖线；尾部连续 `<br>` 是 contenteditable 在行尾换行留下的占位（Chromium
+ *  会插两个 br 保持新行可见），没有任何内容意义，一并去掉。 */
+function normalizeCellRaw(text: string): string {
+  return text
+    .replace(/\r?\n|\u2028|\u2029/g, "<br>")
+    .replace(/\|/g, "")
+    .replace(/(<br>\s*)+$/i, "")
+    .trim();
+}
+
 /** 把编辑后的单元格写回源码（整块替换、管道重新对齐）。没改或已提交过就跳过。 */
 function commitCellEdit(view: EditorView, wrap: HTMLElement, cell: HTMLElement): void {
   if (committedCells.has(cell)) return;
   committedCells.add(cell);
 
-  const orig = (cell.dataset.orig ?? "").trim();
-  const raw = cell.innerText.replace(/\r?\n/g, " ").replace(/\|/g, "").trim();
+  const orig = normalizeCellRaw(cell.dataset.orig ?? "");
+  const raw = normalizeCellRaw(cell.innerText);
   if (raw === orig) {
     // 切到原文编辑后没改就失焦：把渲染态恢复回来，否则格子会一直停在
     // `**粗体**` 这样的源码显示（widget 不重建，没人替它换回去）。
     const runs = cellRuns.get(cell);
-    if (runs && cell.children.length === 0) {
+    if (runs && (cell.children.length === 0 || cell.dataset.rawMode === "1")) {
       cell.textContent = "";
       appendRuns(cell, runs);
     }
+    delete cell.dataset.rawMode;
     return; // 没改：不动文档，widget 也就不用重建
   }
 

@@ -2533,8 +2533,12 @@ html.qn-mobile .xlsx-toolbar {
   cursor: grabbing;
 }
 
+/* 12-16 图片预览清晰度（用户反馈「mermaid 导出图在笔记软件里看模糊」）：
+   缩放已改为改实际宽高（真实布局重排），不再提升合成层——合成层会让位图按
+   初始 fit 尺度光栅化，放大即糊（同 mermaid 灯箱 0.34.8 的坑）。
+   flex:none：放大后不让 flex-shrink 把元素压回容器宽。 */
 .file-preview-image-pannable img {
-  will-change: transform;
+  flex: none;
   user-select: none;
 }
 
@@ -3618,17 +3622,19 @@ html.qn-alt-held .cm-line {
 
 /* 单元格编辑态：显示原文（**粗体** 这类标记），聚焦格给 accent 描边。
    0.39.54：编辑态也不换行（nowrap）——宽表统一「列按内容宽、表格横向滑动」，
-   编辑完提交时行高不会因为 pre-wrap→nowrap 跳一下。 */
-.cm-lp-table td[contenteditable="plaintext-only"],
-.cm-lp-table th[contenteditable="plaintext-only"] {
+   编辑完提交时行高不会因为 pre-wrap→nowrap 跳一下。
+   12-16：编辑宿主从 plaintext-only 改为 true（Shift+Enter 要插 `<br>`），
+   nowrap 下 `<br>` 仍会断行。 */
+.cm-lp-table td[contenteditable="true"],
+.cm-lp-table th[contenteditable="true"] {
   cursor: text;
   white-space: nowrap;
   outline: none;
   transition: box-shadow 0.12s ease;
 }
 
-.cm-lp-table td[contenteditable="plaintext-only"]:focus,
-.cm-lp-table th[contenteditable="plaintext-only"]:focus {
+.cm-lp-table td[contenteditable="true"]:focus,
+.cm-lp-table th[contenteditable="true"]:focus {
   box-shadow: inset 0 0 0 2px var(--accent);
   border-radius: 4px;
   background: var(--surface-2);
@@ -16893,7 +16899,7 @@ html.qn-mobile .qn-lightbox-hint {
   max-width: 100%;
   max-height: 100%;
   height: auto;
-  will-change: transform;
+  flex: none;
   user-select: none;
 }
 

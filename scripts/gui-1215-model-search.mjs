@@ -255,9 +255,14 @@ try {
   await sleep(1000); // 会话 store 落盘 600ms 防抖
   const savedModel = await evaluate(ws, `(() => {
     try {
-      const raw = JSON.parse(localStorage.getItem("quicknote.aiChatSessions.v1") || "{}");
-      const active = (raw.sessions || []).find((s) => s.id === raw.activeId) || (raw.sessions || [])[0];
-      return active?.model ?? null;
+      const keys = Object.keys(localStorage).filter((k) => k.startsWith("quicknote.aiChatSessions.v1"));
+      for (const k of keys) {
+        const raw = JSON.parse(localStorage.getItem(k) || "{}");
+        if (!Array.isArray(raw.sessions)) continue;
+        const active = raw.sessions.find((s) => s.id === raw.activeId) || raw.sessions[0];
+        if (active?.model) return active.model;
+      }
+      return null;
     } catch { return null; }
   })()`);
   console.log("  落盘会话模型:", JSON.stringify(savedModel));

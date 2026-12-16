@@ -271,7 +271,8 @@ try {
       const now = Date.now();
       const filler = Array.from({ length: 30 }, (_, i) => "第 " + (i + 1) + " 行说明文字，用于让对话列表可滚动。").join("\\n\\n");
       const md = "「会话正文」\\n\\n" + filler + "\\n\\n\\u0060\\u0060\\u0060nginx\\nserver {\\n  listen 8081;\\n  location /gtw/ { proxy_pass http://x; }\\n}\\n\\u0060\\u0060\\u0060\\n\\n" + filler;
-      localStorage.setItem("quicknote.aiChatSessions.v1", JSON.stringify({
+      const vault = localStorage.getItem("quicknote.vault") || "";
+      localStorage.setItem("quicknote.aiChatSessions.v1:" + vault, JSON.stringify({
         sessions: [{
           id: "smoke-wheel",
           title: "滚轮会话",
@@ -286,7 +287,7 @@ try {
       }));
       const rawSet = Storage.prototype.setItem;
       Storage.prototype.setItem = function (key, value) {
-        if (key === "quicknote.aiChatSessions.v1") return;
+        if (key.startsWith("quicknote.aiChatSessions.v1")) return;
         return rawSet.call(this, key, value);
       };
       location.reload();

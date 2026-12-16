@@ -257,8 +257,12 @@ export function dailyDateOf(path: string, dateFormat: string): string | null {
  * 日记改名时计算新名字（重命名保护的纯逻辑）。
  *
  * 日记靠「文件名以日期开头」挂在日历上；用户改名时丢掉日期（`2026-09-18.md` →
- * `复盘.md`）会让日记从当天列表消失。这里把前缀自动补回去；日期后面缺空格的
- * （`2026-09-18复盘`）也顺手补齐。非日记命名原样返回（`kept: false`）。
+ * `复盘.md`）会让日记从当天列表消失。但**日期前缀保护只针对纯日期主日记**
+ * （`2026-09-18.md`）——12-16 用户反馈「重命名文件功能失效」：运维知识库根目录
+ * 全是 `2026-09-24 智能审核全流程.md` 这种日期+标题的普通笔记，用户把它们当
+ * 普通笔记改名（去掉日期前缀）会被强制补回原名，看起来重命名完全没生效。
+ * 带标题的日期命名文件按输入改名；日期后缺空格的（`2026-09-18复盘`）仍顺手补齐。
+ * 非日记命名原样返回（`kept: false`）。
  *
  * 用户输入**自带合法日期前缀**时（`2026-09-25 复盘`）尊重输入——这正是把日记
  * 挪到另一天的入口；新日期会随返回值给出，供调用方提示。周记格式（2026-W37）
@@ -285,6 +289,11 @@ export function dailyRenameName(
     return { name: newBase + (hadMd ? ".md" : ""), kept: true, date: userFirst };
   }
   if (!newBase.startsWith(diaryDate)) {
+    // 只有纯日期主日记才强留日期前缀；`日期 标题.md` 这类让用户自由改名
+    // （baseNameOf 已剥掉 .md）
+    const base = baseNameOf(originalPath);
+    const bareDiary = base.toLowerCase() === diaryDate.toLowerCase();
+    if (!bareDiary) return { name: newName, kept: false };
     return { name: `${diaryDate} ${newName}`, kept: true };
   }
   if (!newBase.startsWith(`${diaryDate} `)) {

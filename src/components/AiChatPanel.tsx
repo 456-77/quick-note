@@ -185,6 +185,13 @@ type PendingConfirm = {
 };
 
 const SESSION_KEY = "quicknote.aiChatSessions.v1";
+/**
+ * 每个仓库独立的会话存储键（12-16 用户反馈「为什么不同仓库共用一个 agent，
+ * 历史对话也被共用」）：此前的单一全局键让所有仓库共享同一份对话历史。
+ */
+function sessionKey(vault: string | null): string {
+  return `${SESSION_KEY}:${vault ?? ""}`;
+}
 const MAX_SESSIONS = 20;
 const MAX_TURNS_PER_SESSION = 80;
 const MAX_STORE_CHARS = 1_500_000;
@@ -410,7 +417,7 @@ function compactTurn(turn: Turn): Turn {
 }
 
 /** 历史持久化：清掉超长尾部的旧消息；总量超限时从最旧会话开始丢。 */
-function saveSessions(sessions: Session[], activeId: string): void {
+function saveSessions(vault: string | null, sessions: Session[], activeId: string): void {
   try {
     let list = sessions.slice(0, MAX_SESSIONS).map((session) => ({
       ...session,
@@ -421,26 +428,49 @@ function saveSessions(sessions: Session[], activeId: string): void {
       list = list.slice(0, list.length - 1);
       raw = JSON.stringify({ sessions: list, activeId });
     }
-    localStorage.setItem(SESSION_KEY, raw);
+    localStorage.setItem(sessionKey(vault), raw);
   } catch {
     // 存不进去只影响下次启动的历史，本轮会话照常
   }
 }
 
-function loadSessions(): { sessions: Session[]; activeId: string } {
+/** 解析一份存储的 JSON；无效或没有会话返回 null。 */
+function parseStore(raw: string | null): { sessions: Session[]; activeId: string } | null {
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as { sessions?: unknown; activeId?: unknown };
-      const sessions = Array.isArray(parsed.sessions)
-        ? parsed.sessions.map(normalizeSession).filter((session): session is Session => session !== null)
-        : [];
-      if (sessions.length > 0) {
-        const activeId =
-          typeof parsed.activeId === "string" && sessions.some((session) => session.id === parsed.activeId)
-            ? parsed.activeId
-            : sessions[0].id;
-        return { sessions, activeId };
+    const parsed = JSON.parse(raw) as { sessions?: unknown; activeId?: unknown };
+    const sessions = Array.isArray(parsed.sessions)
+      ? parsed.sessions.map(normalizeSession).filter((session): session is Session => session !== null)
+      : [];
+    if (sessions.length === 0) return null;
+    const activeId =
+      typeof parsed.activeId === "string" && sessions.some((session) => session.id === parsed.activeId)
+        ? parsed.activeId
+        : sessions[0].id;
+    return { sessions, activeId };
+  } catch {
+    return null;
+  }
+}
+
+function loadSessions(vault: string | null): { sessions: Session[]; activeId: string } {
+  try {
+    const key = sessionKey(vault);
+    const own = parseStore(localStorage.getItem(key));
+    if (own) return own;
+    // 旧版单一全局键（升级前所有仓库共用）：一次性迁移给最先打开 AI 面板的仓库，
+    // 其他仓库从此各用各的键。解析成功才迁移，避免把坏数据搬过去。
+    if (vault) {
+      const legacyRaw = localStorage.getItem(SESSION_KEY);
+      const legacy = parseStore(legacyRaw);
+      if (legacy && legacyRaw) {
+        try {
+          localStorage.setItem(key, legacyRaw);
+          localStorage.removeItem(SESSION_KEY);
+        } catch {
+          // 写不进去就本次先用着（下次再试）
+        }
+        return legacy;
       }
     }
   } catch {
@@ -684,13 +714,40 @@ export default function AiChatPanel({
   weekInfo,
   onBackgroundDone,
 }: AiChatPanelProps) {
-  const [store, setStore] = useState<{ sessions: Session[]; activeId: string }>(loadSessions);
+  const [store, setStore] = useState<{ vault: string | null; sessions: Session[]; activeId: string }>(
+    () => ({ vault, ...loadSessions(vault) }),
+  );
   const activeIdRef = useRef(store.activeId);
   const storeRef = useRef(store);
   useEffect(() => {
     activeIdRef.current = store.activeId;
     storeRef.current = store;
   }, [store]);
+  // 切换仓库（12-16 用户反馈「不同仓库共用历史对话」）：旧仓库的会话先落盘，
+  // 正在跑的 run 必须中止——它的工具绑定的是旧仓库路径，切走后不能继续动旧仓库；
+  // 再加载目标仓库自己的会话列表。面板是常驻挂载的，这一步不放的话 store 会跨仓库串。
+  useEffect(() => {
+    if (storeRef.current.vault === vault) return;
+    saveSessions(storeRef.current.vault, storeRef.current.sessions, storeRef.current.activeId);
+    for (const run of runsRef.current.values()) run.abort.abort();
+    for (const pending of confirmQueueRef.current.splice(0)) pending.resolve({ approved: false });
+    setConfirmState(null);
+    runsRef.current.clear();
+    setRunningIds(new Set());
+    setSessionErrors({});
+    setInput("");
+    setChips([]);
+    setAttachments([]);
+    setPickedRefs([]);
+    setEditingTurnIndex(null);
+    setOpenToolTurns(new Set());
+    setHistoryOpen(false);
+    setError(null);
+    const next = { vault, ...loadSessions(vault) };
+    activeIdRef.current = next.activeId;
+    storeRef.current = next;
+    setStore(next);
+  }, [vault]);
   // 切换会话：工作过程折叠态与「编辑上一轮」都只属于当前这段对话，清空——
   // 它们用 turn index 作键，留着会指到新会话的同序号轮次。
   useEffect(() => {
@@ -817,10 +874,14 @@ export default function AiChatPanel({
   }, [active]);
 
   const patchSession = useCallback((id: string, patch: (current: Session) => Session) => {
-    setStore((prev) => ({
-      ...prev,
-      sessions: prev.sessions.map((item) => (item.id === id ? patch(item) : item)),
-    }));
+    setStore((prev) => {
+      // 切仓库后旧仓库 run 的迟到事件：目标会话不在当前 store，原样返回（不重渲染）
+      if (!prev.sessions.some((item) => item.id === id)) return prev;
+      return {
+        ...prev,
+        sessions: prev.sessions.map((item) => (item.id === id ? patch(item) : item)),
+      };
+    });
   }, []);
 
   /** 把 run 的增量写进会话状态（40ms 合帧，避免每个 token 一次 setState）。 */
@@ -996,13 +1057,14 @@ export default function AiChatPanel({
   // 会话变化后防抖落盘：流式期间 store 每 40ms 变一次，逐次 JSON.stringify
   // 整份历史（上限 1.5MB）会把主线程拖住；停手 600ms 再写。
   useEffect(() => {
-    const timer = window.setTimeout(() => saveSessions(store.sessions, store.activeId), 600);
+    const timer = window.setTimeout(() => saveSessions(store.vault, store.sessions, store.activeId), 600);
     return () => window.clearTimeout(timer);
   }, [store]);
 
   // 关窗时绕过防抖再存一次（流式刚结束就关窗也不丢最后一轮）
   useEffect(() => {
-    const handler = () => saveSessions(storeRef.current.sessions, storeRef.current.activeId);
+    const handler = () =>
+      saveSessions(storeRef.current.vault, storeRef.current.sessions, storeRef.current.activeId);
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
   }, []);
@@ -1556,7 +1618,7 @@ export default function AiChatPanel({
     setStore((prev) => {
       const sessions = [fresh, ...prev.sessions].slice(0, MAX_SESSIONS);
       activeIdRef.current = fresh.id;
-      return { sessions, activeId: fresh.id };
+      return { ...prev, sessions, activeId: fresh.id };
     });
     requestAnimationFrame(() => inputRef.current?.focus());
   };

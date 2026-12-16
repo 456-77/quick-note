@@ -760,14 +760,55 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
     let scale = zoomMemo.imgScale ?? 1;
     let x = zoomMemo.imgX ?? 0;
     let y = zoomMemo.imgY ?? 0;
+    // 12-16 用户反馈「mermaid 导出的图片在笔记软件里看模糊，其他软件看清晰」：
+    // 与 mermaid 灯箱同一个坑——transform: scale 放大的是按初始 fit 尺度光栅化好的
+    // 位图纹理（合成层提升后永远按初始尺度光栅化，放大即糊）。缩放改为改**实际宽高**
+    // （真实布局重排，浏览器按目标尺寸重新采样原图像素），transform 只负责平移。
+    let baseW = 0;
+    let baseH = 0;
+    /** 记录 fit 态的布局尺寸作为缩放基准（无内联 width 时 rect 才是 fit 尺寸）。 */
+    const measureBase = () => {
+      if (img.style.width) return;
+      const rect = img.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        baseW = rect.width;
+        baseH = rect.height;
+      }
+    };
     const apply = () => {
-      img.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+      if (scale === 1) {
+        // 适应态（或仅平移）：清掉缩放宽高，交回 CSS max-width/max-height 自适应
+        img.style.width = "";
+        img.style.height = "";
+        img.style.maxWidth = "";
+        img.style.maxHeight = "";
+      } else {
+        if (baseW <= 0) measureBase();
+        if (baseW > 0) {
+          img.style.width = `${Math.max(1, baseW * scale)}px`;
+          img.style.height = `${Math.max(1, baseH * scale)}px`;
+          img.style.maxWidth = "none";
+          img.style.maxHeight = "none";
+        }
+      }
+      img.style.transform = x === 0 && y === 0 ? "" : `translate(${x}px, ${y}px)`;
       zoomMemo.imgScale = scale;
       zoomMemo.imgX = x;
       zoomMemo.imgY = y;
     };
+    /** 缩放前确保基准是最新的 fit 尺寸（窗口 resize / 图片刚加载完都要重新量）。 */
+    const ensureBase = () => {
+      if (baseW <= 0 || (scale === 1 && x === 0 && y === 0)) measureBase();
+    };
+    // 位图加载是异步的：加载完成前 rect 为 0，量不到基准——load 后补量并落地记忆的缩放
+    const onImgLoad = () => {
+      measureBase();
+      if (zoomMemo.imgScale !== undefined) apply();
+    };
+    img.addEventListener("load", onImgLoad);
+    if (img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0) onImgLoad();
     // 有历史状态挂载即落地（无记忆保持 CSS 适应尺寸的初始态）
-    if (zoomMemo.imgScale !== undefined) apply();
+    else if (zoomMemo.imgScale !== undefined) apply();
 
     const onWheel = (event: WheelEvent) => {
       if (frameModeRef.current) return; // 框选态不缩放（按下是框选起点）
@@ -775,6 +816,7 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
       const hostRect = host.getBoundingClientRect();
       const next = Math.min(8, Math.max(0.1, scale * (event.deltaY < 0 ? 1.15 : 1 / 1.15)));
       if (next === scale) return;
+      ensureBase();
       // 以指针为锚缩放（指针坐标转成 host 中心坐标系）
       const cx = event.clientX - hostRect.left - hostRect.width / 2;
       const cy = event.clientY - hostRect.top - hostRect.height / 2;
@@ -864,6 +906,7 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
         const cy = (a.clientY + b.clientY) / 2;
         if (touchDist > 0) {
           const hostRect = host.getBoundingClientRect();
+          ensureBase();
           const next = Math.min(8, Math.max(0.1, (scale * dist) / touchDist));
           const anchorX = cx - hostRect.left - hostRect.width / 2;
           const anchorY = cy - hostRect.top - hostRect.height / 2;
@@ -895,6 +938,7 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
     img.addEventListener("touchcancel", onTouchEnd);
 
     return () => {
+      img.removeEventListener("load", onImgLoad);
       img.removeEventListener("wheel", onWheel);
       img.removeEventListener("mousedown", onDown);
       window.removeEventListener("mousemove", onMove);

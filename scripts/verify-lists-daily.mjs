@@ -233,8 +233,13 @@ eq(
 );
 eq(
   dailyRenameName("日记/2026-09-18 复盘.md", "总结", "YYYY-MM-DD"),
-  { name: "2026-09-18 总结", kept: true, date: undefined },
-  "换名字保留原日期",
+  { name: "总结", kept: false, date: undefined },
+  "带标题的日期命名笔记：去掉日期前缀按输入改名（12-16 重命名失效修复）",
+);
+eq(
+  dailyRenameName("2026-09-24 智能审核全流程.md", "智能审核全流程", "YYYY-MM-DD"),
+  { name: "智能审核全流程", kept: false, date: undefined },
+  "知识库根目录的日期+标题笔记可自由改名（12-16 运维案例）",
 );
 eq(
   dailyRenameName("日记/2026-09-18 复盘.md", "2026-09-18总结", "YYYY-MM-DD"),
@@ -252,9 +257,9 @@ eq(
   "只给新日期 → 改到那天",
 );
 eq(
-  dailyRenameName("日记/2026-09-18 复盘.md", "2026-13-45 乱写.md", "YYYY-MM-DD"),
+  dailyRenameName("日记/2026-09-18.md", "2026-13-45 乱写.md", "YYYY-MM-DD"),
   { name: "2026-09-18 2026-13-45 乱写.md", kept: true, date: undefined },
-  "非法日期当普通文字，日期照旧保护",
+  "纯日期主日记：非法日期当普通文字，日期照旧保护",
 );
 eq(
   dailyRenameName("普通笔记.md", "新名字", "YYYY-MM-DD"),

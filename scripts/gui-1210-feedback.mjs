@@ -281,7 +281,8 @@ try {
       });
       localStorage.setItem("quicknote.settings", JSON.stringify(settings));
       const now = Date.now();
-      localStorage.setItem("quicknote.aiChatSessions.v1", JSON.stringify({
+      const vault = localStorage.getItem("quicknote.vault") || "";
+      localStorage.setItem("quicknote.aiChatSessions.v1:" + vault, JSON.stringify({
         sessions: [{
           id: "smoke-empty-block",
           title: "空块折叠会话",
@@ -308,7 +309,7 @@ try {
     `(() => {
       const rawSet = Storage.prototype.setItem;
       Storage.prototype.setItem = function (key, value) {
-        if (key === "quicknote.aiChatSessions.v1") return;
+        if (key.startsWith("quicknote.aiChatSessions.v1")) return;
         return rawSet.call(this, key, value);
       };
       location.reload();
@@ -524,8 +525,14 @@ try {
       const renamed = await evaluate(
         ws,
         `(() => {
-          const raw = JSON.parse(localStorage.getItem("quicknote.aiChatSessions.v1") || "{}");
-          const hit = (raw.sessions ?? []).find((s) => s.title === "重命名后的对话");
+          const keys = Object.keys(localStorage).filter((k) => k.startsWith("quicknote.aiChatSessions.v1"));
+          let hit = null;
+          for (const k of keys) {
+            try {
+              const raw = JSON.parse(localStorage.getItem(k) || "{}");
+              hit = hit ?? (raw.sessions ?? []).find((s) => s.title === "重命名后的对话");
+            } catch {}
+          }
           return {
             stored: !!hit,
             locked: hit?.titleLocked === true,

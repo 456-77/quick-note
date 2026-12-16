@@ -387,11 +387,16 @@ try {
   );
   check(renamed === "运维排查", "Enter 后标题改为「运维排查」", renamed);
   const persisted = await evaluate(ws, `(() => {
-    const raw = localStorage.getItem("quicknote.aiChatSessions.v1");
-    if (!raw) return null;
-    const store = JSON.parse(raw);
-    const active = store.sessions.find((s) => s.id === store.activeId) ?? store.sessions[0];
-    return active ? { title: active.title, locked: active.titleLocked === true } : null;
+    const keys = Object.keys(localStorage).filter((k) => k.startsWith("quicknote.aiChatSessions.v1"));
+    for (const k of keys) {
+      try {
+        const store = JSON.parse(localStorage.getItem(k) || "{}");
+        if (!Array.isArray(store.sessions) || store.sessions.length === 0) continue;
+        const active = store.sessions.find((s) => s.id === store.activeId) ?? store.sessions[0];
+        return active ? { title: active.title, locked: active.titleLocked === true } : null;
+      } catch {}
+    }
+    return null;
   })()`);
   console.log("  持久化:", JSON.stringify(persisted));
   check(persisted?.title === "运维排查", "标题已落盘", JSON.stringify(persisted));
