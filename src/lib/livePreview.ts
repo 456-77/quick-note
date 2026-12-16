@@ -37,6 +37,7 @@ import {
   insertRow,
   normalizeColumns,
   parseTableBlock,
+  tableBlockToCsv,
   type TableBlock,
 } from "./table.ts";
 import { renderEmbeddedNote } from "./embed.ts";
@@ -2011,6 +2012,16 @@ function openTableMenu(
     closeTableMenu();
     withFlushedCellEdit(view, wrap, (block) => deleteColumn(block, column));
   });
+  // 12-16 需求「右键表格添加导出功能」：导出 CSV 到导出目录（同图片导出规则）
+  const exportRow = menu.appendChild(document.createElement("button"));
+  exportRow.type = "button";
+  exportRow.textContent = "导出为 CSV";
+  exportRow.addEventListener("mousedown", (e) => e.preventDefault());
+  exportRow.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeTableMenu();
+    void exportTableCsv(view, wrap);
+  });
 
   backdrop.addEventListener("mousedown", closeTableMenu);
   backdrop.addEventListener("contextmenu", (e) => {
@@ -2048,6 +2059,80 @@ function closeTableMenu(): void {
   }
   tableMenuCleanup?.();
   tableMenuCleanup = null;
+}
+
+let tableExportSeq = 0;
+
+/**
+ * 导出当前表格为 CSV 文件（12-16 需求「右键表格添加导出功能」）：
+ * 落到导出目录（设置 exportFolder；没配置则当前笔记同目录），文件名
+ * `笔记名-表格-N.csv`（同 mermaid 导出命名规则），带 UTF-8 BOM 方便 Excel 直接
+ * 打开。正在编辑的单元格先提交，保证导出的是最新内容。
+ */
+async function exportTableCsv(view: EditorView, wrap: HTMLElement): Promise<void> {
+  try {
+    const ctx = view.state.facet(livePreviewContext);
+    const vaultPath = ctx.vaultPath;
+    if (!vaultPath) {
+      mermaidNotice("尚未打开仓库，无法导出表格", "error");
+      return;
+    }
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      (active.tagName === "TD" || active.tagName === "TH") &&
+      wrap.contains(active)
+    ) {
+      commitCellEdit(view, wrap, active);
+      // 提交会重建 widget：换上重建后的新 wrap 再读块（拿不到就退回旧节点）
+      const key = wrap.dataset.tblFrom;
+      const fresh = key
+        ? (view.dom.querySelector(`.cm-lp-tablewrap[data-tbl-from="${key}"]`) as HTMLElement | null)
+        : null;
+      if (fresh) wrap = fresh;
+    }
+    let pos: number;
+    try {
+      pos = view.posAtDOM(wrap);
+    } catch {
+      mermaidNotice("导出表格失败：表格已不在视图中", "error");
+      return;
+    }
+    const first = view.state.doc.lineAt(pos);
+    const lines: string[] = [first.text];
+    let lineNo = first.number;
+    while (lineNo < view.state.doc.lines) {
+      const next = view.state.doc.line(lineNo + 1);
+      if (!isTableLineText(next.text)) break;
+      lines.push(next.text);
+      lineNo += 1;
+    }
+    const block = parseTableBlock(lines);
+    if (!block) {
+      mermaidNotice("导出表格失败：无法解析表格", "error");
+      return;
+    }
+    const csv = tableBlockToCsv(block);
+    const notePath = ctx.notePath;
+    const base = (notePath ?? "table").replace(/\.md$/i, "").split("/").pop() || "table";
+    const seq = (tableExportSeq += 1);
+    const name = `${base}-表格-${seq}.csv`;
+    const exportFolder = getSettings().exportFolder.trim();
+    const dir =
+      exportFolder || (notePath && notePath.includes("/") ? notePath.slice(0, notePath.lastIndexOf("/")) : "");
+    const target = dir ? `${dir}/${name}` : name;
+    // write_binary 不建父目录（mermaid 导出依赖「导出」已存在；新仓库会失败）：
+    // 导出前幂等建目录
+    if (dir) {
+      const { ensureVaultDir } = await import("./api.ts");
+      await ensureVaultDir(vaultPath, dir).catch(() => undefined);
+    }
+    // UTF-8 BOM：Excel 直接双击打开中文 CSV 不乱码
+    await writeVaultBinary(vaultPath, target, new TextEncoder().encode(`\uFEFF${csv}`));
+    mermaidNotice(`已导出表格：${target}`);
+  } catch (error) {
+    mermaidNotice(`导出表格失败：${error instanceof Error ? error.message : String(error)}`, "error");
+  }
 }
 
 // ---------------------------------------------------------------- 单元格就地编辑

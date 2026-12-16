@@ -16,6 +16,7 @@ import {
   tableCommentOf,
   tableWordInText,
   javaEntriesFor,
+  javaClassNameFor,
   ddlEntryName,
   baseTableName,
   removeDdlEntry,
@@ -1080,6 +1081,30 @@ console.log("@ExtendPOJO 追加断言全部通过");
   assert((javaEntriesFor(classes, "DataCompareResultVO.") ?? []).length === 1, "尾点：去掉空段后命中");
   assert((javaEntriesFor(classes, "Unknown.field") ?? []).length === 0, "不存在的类名与字段不误命中");
   assert(javaEntriesFor(classes, "compareResult") === undefined, "裸字段名不命中（不是类名）");
+  // 12-16 用户反馈「报错」：悬浮命中词回退（类名.xxx / 小写 / .class / 全限定名）
+  // 时弹窗的 table 必须用库里的真实类名——保存校验 parseClassLibrary(edited).get(word)
+  // 才查得到（用原始词会查不到、报「没有识别到这个类的定义」）。
+  assert(
+    javaClassNameFor(classes, "DataCompareResultVO.compareResult") === "DataCompareResultVO",
+    "javaClassNameFor：类名.字段名 → 真实类名",
+  );
+  assert(
+    javaClassNameFor(classes, "datacompareresultvo") === "DataCompareResultVO",
+    "javaClassNameFor：小写词 → 库里的原大小写类名",
+  );
+  assert(
+    javaClassNameFor(classes, "DataCompareResultVO.class") === "DataCompareResultVO",
+    "javaClassNameFor：类名.class → 回退到真实类名",
+  );
+  assert(
+    javaClassNameFor(classes, "com.example.dto.DataCompareResultVO") === "DataCompareResultVO",
+    "javaClassNameFor：全限定名 → 最后一段真实类名",
+  );
+  assert(javaClassNameFor(classes, "Unknown") === undefined, "javaClassNameFor：未命中返回 undefined");
+  assert(
+    (javaEntriesFor(classes, "DataCompareResultVO.class") ?? []).length === 1,
+    "javaEntriesFor 与 javaClassNameFor 同口径（.class 词也能查到条目）",
+  );
 }
 
 console.log("occurrence 解析字段断言全部通过");

@@ -85,5 +85,56 @@ check(
 check(bracketRainbowMarks("").length === 0, "空文本无着色");
 check(bracketRainbowMarks("x".repeat(100_001)).length === 0, "超长文本放弃着色");
 
+// 8. 尖括号泛型（12-16 需求）：成对同档、嵌套递增、与 () {} 同一深度体系
+check(
+  JSON.stringify(levels("Map<String, Object>")) === JSON.stringify([1, 1]),
+  "单层泛型 Map<String, Object>：成对同档 1",
+  JSON.stringify(levels("Map<String, Object>")),
+);
+check(
+  JSON.stringify(levels("Map<String, Map<String, Object>>")) === JSON.stringify([1, 2, 2, 1]),
+  "嵌套泛型 Map<String, Map<String, Object>> → 1 2 2 1",
+  JSON.stringify(levels("Map<String, Map<String, Object>>")),
+);
+check(
+  JSON.stringify(levels("List<Map<String,List<Map<String, Object>>>>")) ===
+    JSON.stringify([1, 2, 3, 4, 4, 3, 2, 1]),
+  "四层嵌套泛型（无空格逗号 + 连续 >>>>）→ 1 2 3 4 4 3 2 1",
+  JSON.stringify(levels("List<Map<String,List<Map<String, Object>>>>")),
+);
+check(
+  JSON.stringify(levels("{ Map<String, Object> }")) === JSON.stringify([1, 2, 2, 1]),
+  "泛型与大括号混合嵌套按深度：{ Map<String, Object> } → 1 2 2 1",
+  JSON.stringify(levels("{ Map<String, Object> }")),
+);
+check(
+  JSON.stringify(levels("tabledata数据结构=busmodeldata=Map<String, Map<String,List<Map<String, Object>>>>")) ===
+    JSON.stringify([1, 2, 3, 4, 4, 3, 2, 1]),
+  "12-16 截图原句：tabledata 数据结构嵌套泛型全部着色",
+  JSON.stringify(levels("tabledata数据结构=busmodeldata=Map<String, Map<String,List<Map<String, Object>>>>")),
+);
+// 比较运算符/HTML 标签不误染色
+check(
+  JSON.stringify(levels("if (a < b && c > d)")) === JSON.stringify([1, 1]),
+  "比较运算符 a < b && c > d 不误当泛型（只有 () 着色）",
+  JSON.stringify(levels("if (a < b && c > d)")),
+);
+check(levels("a < b").length === 0, "裸比较 a < b 不着色", JSON.stringify(levels("a < b")));
+check(
+  levels("<div>hello</div>").length === 0,
+  "HTML 标签 <div>...</div> 不着色（前紧邻不是标识符）",
+  JSON.stringify(levels("<div>hello</div>")),
+);
+check(
+  levels('x = "Map<String, Object>"').length === 0,
+  "字符串里的泛型字面量不着色",
+  JSON.stringify(levels('x = "Map<String, Object>"')),
+);
+check(
+  JSON.stringify(levels("Map<String, Object> x = new HashMap<>();")) === JSON.stringify([1, 1, 1, 1, 1, 1]),
+  "菱形运算符 HashMap<>() 也成对着色",
+  JSON.stringify(levels("Map<String, Object> x = new HashMap<>();")),
+);
+
 console.log(failures === 0 ? "\n括号彩虹嵌套断言全部通过 ✓" : `\n${failures} 项失败 ✗`);
 process.exit(failures === 0 ? 0 : 1);

@@ -24,6 +24,7 @@ import {
   normalizeColumns,
   parseTableBlock,
   splitRow,
+  tableBlockToCsv,
   tableSpans,
 } from "../src/lib/table.ts";
 import { isNewer } from "../src/lib/updater.ts";
@@ -217,6 +218,48 @@ console.log("\n大纲提取\n");
   // 空文字标题（`##` 后无字）也进大纲，显示为占位
   const blank = outlineOf(lines("##"));
   check(blank.length === 1 && blank[0].text === "", "空标题占位");
+}
+
+console.log("\n表格导出 CSV（12-16 需求：右键表格添加导出功能）\n");
+
+{
+  const block = parseTableBlock([
+    "| 场景 | mealCities | 结果 |",
+    "| --- | --- | --- |",
+    "| 水单 eat_bill.value6 空 | 只放入发票城市 | 正常和差旅 |",
+    "| 两者都取不到 | 空集合 | 直接走 isEmpt |",
+  ]);
+  const csv = tableBlockToCsv(block);
+  const rows = csv.split("\r\n");
+  check(rows.length === 3, "CSV 行数 = 表头 + 数据行（不含分隔行）", JSON.stringify(rows));
+  check(
+    rows[0] === '"场景","mealCities","结果"',
+    "表头行导出且每格双引号包裹",
+    rows[0],
+  );
+  check(
+    rows[2] === '"两者都取不到","空集合","直接走 isEmpt"',
+    "数据行内容原样导出",
+    rows[2],
+  );
+  check(!csv.includes("---"), "分隔行不进入 CSV");
+  // 含换行（<br> 还原）、引号转义、缺列补齐
+  const weird = parseTableBlock([
+    "| A | B | C |",
+    "| --- | --- | --- |",
+    '| 甲<br>乙 | 含"引号" | |',
+    "| 只有一格 |",
+  ]);
+  const csv2 = tableBlockToCsv(weird);
+  check(csv2.includes('"甲\n乙"'), "<br> 还原成 CSV 单元格内真实换行", JSON.stringify(csv2));
+  check(csv2.includes('"含""引号"""'), "单元格里的双引号双写转义", JSON.stringify(csv2));
+  check(
+    csv2.split("\r\n")[1] === '"甲\n乙","含""引号""",""',
+    "缺列按表头列数补齐为空单元格",
+    JSON.stringify(csv2.split("\r\n")[1]),
+  );
+  // 空单元格/空表
+  check(tableBlockToCsv(parseTableBlock(["| | |", "| --- | --- |"])).includes('"",""'), "两个空表头格导出为 \"\",\"\"");
 }
 
 console.log("\n版本比较（检查更新用）\n");

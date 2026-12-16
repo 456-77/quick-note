@@ -1097,18 +1097,22 @@ export function tokenizeSql(sql: string): SqlToken[] {
  * HocrTaskItf 大小写不同」——着色层 ddlMark 不区分大小写，悬浮查库必须同口径）；
  * 都失败时按点拆段**从右往左逐段试**：`pkg.Foo`（前缀限定）、`Foo.`（句尾点）、
  * `Foo.field`（类名.字段名，12-03 17:19 用户实锤）三种形态都能命中。
+ *
+ * 12-16 用户反馈「报错」：命中回退词（`Foo.class` / 小写词）后弹窗的 title/保存
+ * 校验仍用原始词 → 保存时 `parseClassLibrary(edited).get(raw)` 查不到类名、
+ * 报「没有识别到这个类的定义」。查词彻底拆出 {@link javaClassNameFor} 返回
+ * **库里的真实类名**，悬浮弹窗的 word 用它（不是 raw）。
  */
-export function javaEntriesFor(
+export function javaClassNameFor(
   classes: Map<string, DdlEntry[]> | undefined,
   raw: string,
-): DdlEntry[] | undefined {
+): string | undefined {
   if (!classes) return undefined;
-  const lookup = (name: string): DdlEntry[] | undefined => {
-    const exact = classes.get(name);
-    if (exact) return exact;
+  const lookup = (name: string): string | undefined => {
+    if (classes.has(name)) return name;
     const lower = name.toLowerCase();
-    for (const [key, value] of classes) {
-      if (key.toLowerCase() === lower) return value;
+    for (const key of classes.keys()) {
+      if (key.toLowerCase() === lower) return key;
     }
     return undefined;
   };
@@ -1123,4 +1127,12 @@ export function javaEntriesFor(
     if (hit) return hit;
   }
   return undefined;
+}
+
+export function javaEntriesFor(
+  classes: Map<string, DdlEntry[]> | undefined,
+  raw: string,
+): DdlEntry[] | undefined {
+  const name = javaClassNameFor(classes, raw);
+  return name ? classes?.get(name) : undefined;
 }

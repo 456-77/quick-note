@@ -303,3 +303,18 @@ export function tableSpans(lines: string[]): TableSpans {
     }),
   };
 }
+
+/**
+ * 表格块 → CSV 文本（12-16 需求「右键表格添加导出功能」）：
+ * - 表头 + 数据行（不含分隔行），按列补齐（normalizeColumns 口径与渲染一致）；
+ * - 单元格里的 `<br>`（Shift+Enter 换行）还原成真实换行；一律双引号包裹、内部引号双写；
+ * - 行尾 `\r\n`（Excel/CSV 标准），末尾不带换行。
+ */
+export function tableBlockToCsv(block: TableBlock): string {
+  const normalized = normalizeColumns(block);
+  const quote = (cell: string) =>
+    `"${cell.replace(/<br\s*\/?>/gi, "\n").replace(/"/g, '""')}"`;
+  return [normalized.header, ...normalized.rows]
+    .map((row) => row.map(quote).join(","))
+    .join("\r\n");
+}

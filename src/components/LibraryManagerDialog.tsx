@@ -312,6 +312,21 @@ export default function LibraryManagerDialog({
     return { tags, untagged };
   }, [scoped]);
 
+  // 12-16 用户反馈「语句库中搜索是只搜索标题不搜索内容的吗」：此前只在名称/标签/
+  // 段落/comment/ddl 第一行里搜（firstLine(row.ddl)），字段名/类型/源码正文都搜不到
+  //（搜「映射类型」/「mappingTypeEnum」0 命中）。改为搜**整段语句内容**；大文本
+  // 小写化一次缓存，按 query 只做 includes。
+  const haystacks = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const row of rows) {
+      map.set(
+        rowIdOf(row),
+        `${row.name}\n${row.tags.join(" ")}\n${row.project}\n${row.comment ?? ""}\n${row.ddl}`.toLowerCase(),
+      );
+    }
+    return map;
+  }, [rows]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const now = Date.now();
@@ -332,10 +347,9 @@ export default function LibraryManagerDialog({
         if (dateRange === "30d" && ts < now - 30 * 86400000) return false;
       }
       if (!q) return true;
-      const hay = `${row.name}\n${row.tags.join(" ")}\n${row.project}\n${row.comment ?? ""}\n${firstLine(row.ddl)}`;
-      return hay.toLowerCase().includes(q);
+      return (haystacks.get(rowIdOf(row)) ?? "").includes(q);
     });
-  }, [searchBase, query, tagSel, dateRange, today, yesterday]);
+  }, [searchBase, query, tagSel, dateRange, today, yesterday, haystacks]);
 
   const sorted = useMemo(() => {
     const list = [...filtered];

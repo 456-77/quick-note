@@ -16,7 +16,7 @@ import type { Extension } from "@codemirror/state";
 import { livePreviewContext } from "./paths.ts";
 import { getSettings } from "./settings.ts";
 import { buildDdlTipDom, revealDdlLine, type DdlTipOptions, type TipLang } from "./ddlTip.ts";
-import { baseTableName, javaEntriesFor, tableWordInText, type DdlEntry } from "./ddl.ts";
+import { baseTableName, javaClassNameFor, javaEntriesFor, tableWordInText, type DdlEntry } from "./ddl.ts";
 import { noteTags } from "./tags.ts";
 
 /** 表名词法字符：字母数字下划线 $ # 与库名前缀的点。 */
@@ -145,7 +145,11 @@ export function ddlHover(): Extension {
       const entries = sqlEntries ?? javaEntries;
       if (!entries || entries.length === 0) return null;
       const lang: TipLang = sqlEntries ? "sql" : "java";
-      const word = lang === "sql" ? raw.toLowerCase() : raw;
+      // 12-16：Java 弹窗的 table 用库里的真实类名——回退命中（`Foo.class`、小写词、
+      // `pkg.Foo`）时若把原始词当表名，保存校验 parseClassLibrary(edited).get(raw)
+      // 查不到类名会报「没有识别到这个类的定义」。
+      const word =
+        lang === "sql" ? raw.toLowerCase() : (javaClassNameFor(classes, raw) ?? raw);
       return {
         pos: line.from + from,
         end: line.from + to,
@@ -347,14 +351,15 @@ export function installDdlCellHover(): () => void {
         for (const token of zoneTokens) {
           const entries = token ? javaEntriesFor(classes, token) : undefined;
           if (entries) {
-            show(cell, token, entries, "java", defaultProjectFor(view, entries));
+            // 12-16：与正文悬浮同口径，弹窗表名/保存校验用库里的真实类名
+            show(cell, javaClassNameFor(classes, token) ?? token, entries, "java", defaultProjectFor(view, entries));
             return;
           }
         }
         for (const token of text.split(/[^A-Za-z0-9_$]+/)) {
           const entries = token ? javaEntriesFor(classes, token) : undefined;
           if (entries) {
-            show(cell, token, entries, "java", defaultProjectFor(view, entries));
+            show(cell, javaClassNameFor(classes, token) ?? token, entries, "java", defaultProjectFor(view, entries));
             return;
           }
         }

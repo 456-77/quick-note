@@ -22,7 +22,7 @@ EXE="$ROOT/src-tauri/target/release/quick-note.exe"
 PORT=9222
 FIXTURE="日记/2026-W37 周记.md"
 
-echo "=== 1/34 构建 GUI 测试专用二进制 ==="
+echo "=== 1/35 构建 GUI 测试专用二进制 ==="
 # 0.37.2 加固：套件期间保持显示器/系统唤醒 + 清理父进程已死的 WebView2 孤儿。
 #  - 凌晨跑套件时显示器休眠/会话锁定会让全屏切换（截图冻结浮层）死锁主线程
 #    （Responding=False、全部 invoke 悬挂），批测随机挂在任何一步
@@ -40,7 +40,7 @@ npm run tauri build -- --no-bundle --config '{"identifier":"com.quicknote.gui-te
 echo "已构建测试变体（identifier=com.quicknote.gui-test）"
 
 echo
-echo "=== 2/34 准备测试仓库 ==="
+echo "=== 2/35 准备测试仓库 ==="
 bash scripts/make-test-vault.sh "$VAULT" > /dev/null
 bash scripts/verify-roundtrip.sh snapshot "$VAULT" > /dev/null
 
@@ -96,7 +96,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo
-echo "=== 3/34 启动应用（注入调试端口） ==="
+echo "=== 3/35 启动应用（注入调试端口） ==="
 # 用干净的 WebView 配置：localStorage 里存着上次的设置与仓库，残留会让断言不稳定。
 rm -rf "$HOME/AppData/Local/com.quicknote.gui-test" 2>/dev/null || true
 # 同步状态也要清掉。它是每台设备一份的（游标 + 各文件哈希），上一轮跑完留下的哈希
@@ -134,201 +134,206 @@ fi
 echo "应用已就绪（端口 $PORT）"
 
 echo
-echo "=== 4/34 GUI 冒烟测试 ==="
+echo "=== 4/35 GUI 冒烟测试 ==="
 node scripts/gui-smoke.mjs "$PORT"
 
 echo
-echo "=== 5/34 编辑保存路径（真实输入） ==="
+echo "=== 5/35 编辑保存路径（真实输入） ==="
 node scripts/gui-edit-save.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 6/34 Live Preview / 表格 / Mermaid / 图片 ==="
+echo "=== 6/35 Live Preview / 表格 / Mermaid / 图片 ==="
 node scripts/gui-livepreview.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 7/34 文件监听与外部改动 ==="
+echo "=== 7/35 文件监听与外部改动 ==="
 node scripts/gui-external-change.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 8/34 粘贴附件 ==="
+echo "=== 8/35 粘贴附件 ==="
 bash scripts/make-test-vault.sh "$VAULT" > /dev/null
 node scripts/gui-paste.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 9/34 文件管理：新建 / 重命名 / 删除 ==="
+echo "=== 9/35 文件管理：新建 / 重命名 / 删除 ==="
 node scripts/gui-file-manage.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 10/34 额外语法渲染与主题 ==="
+echo "=== 10/35 额外语法渲染与主题 ==="
 bash scripts/make-test-vault.sh "$VAULT" > /dev/null
 node scripts/gui-rendering.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 11/34 日记与日历（含库内配置写回） ==="
+echo "=== 11/35 日记与日历（含库内配置写回） ==="
 # 不重建仓库：上一步刚重建过，配置是干净的。gui-daily 自己备份/还原 quick-daily-note.json
 # 并清掉它创建的两篇日记。
 node scripts/gui-daily.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 12/34 多标签页与目录 ==="
+echo "=== 12/35 多标签页与目录 ==="
 node scripts/gui-tabs.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 13/34 云同步（对着桩后端跑完整往返） ==="
+echo "=== 13/35 云同步（对着桩后端跑完整往返） ==="
 # 用桩后端而不是真后端：验收要在没有网络与 Docker 的机器上跑得完；而这里要验证的
 # 恰恰是"字节怎么进怎么出"与"状态码不被吞掉"，桩比真服务器更容易构造这些边界。
 # 脚本自己起后端、自己清理创建的文件（含被墓碑删进 .trash 的那些）。
 node --experimental-strip-types --no-warnings scripts/gui-sync.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 14/34 UI 修复与新功能：居中/表格右键删行删列/设置面板/快捷键 ==="
+echo "=== 14/35 UI 修复与新功能：居中/表格右键删行删列/设置面板/快捷键 ==="
 bash scripts/make-test-vault.sh "$VAULT" > /dev/null
 node scripts/gui-uifixes.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 15/34 仓库打开方式（点最近仓库弹窗） ==="
+echo "=== 15/35 仓库打开方式（点最近仓库弹窗） ==="
 # 自己种子第二仓库并断言弹窗与切换，结束前切回原仓库（临时目录自清理）。
 node scripts/gui-openmode.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 16/34 顺延提醒 / 代码块语义色 / 快速笔记 / 标签仪表盘 ==="
+echo "=== 16/35 顺延提醒 / 代码块语义色 / 快速笔记 / 标签仪表盘 ==="
 # 自种往日待办与收件仓库，结束自清理（配置、设置、临时文件全部还原）。
 node scripts/gui-capture-and-tags.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 17/34 速记管理：标签筛选 / 批量归档 / 快速笔记弹窗 ==="
+echo "=== 17/35 速记管理：标签筛选 / 批量归档 / 快速笔记弹窗 ==="
 # 自种临时收件仓库（新旧格式混合），结束自清理（设置、features.md、临时目录还原）。
 node scripts/gui-capture-manager.mjs "$VAULT" "$PORT"
 
 echo
-echo "=== 18/34 0.23 批测：粘贴多表格/字段联动/搜索跳转红高亮/悬停预览保持/md链接/单词本/mermaid3x/跨窗口热加载 ==="
+echo "=== 18/35 0.23 批测：粘贴多表格/字段联动/搜索跳转红高亮/悬停预览保持/md链接/单词本/mermaid3x/跨窗口热加载 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-023-batch.mjs 9333
 
 echo
-echo "=== 19/34 0.24 批测：搜索×表格保渲染/mermaid导出原生文本/单词面板v2/截图DPI全屏/热键仲裁加固/归档自动同步 ==="
+echo "=== 19/35 0.24 批测：搜索×表格保渲染/mermaid导出原生文本/单词面板v2/截图DPI全屏/热键仲裁加固/归档自动同步 ==="
 # 自起实例与桩后端（独立 UDF+端口+临时仓库），结束时自清理。
 node --experimental-strip-types --no-warnings scripts/gui-024-batch.mjs 9344 9355
 
 echo
-echo "=== 20/34 0.25 批测：单词面板0.25规范重排/释义自动获取(有道)/背景图遮罩/左栏页签/热键仲裁(登记表清空+进程枚举) ==="
+echo "=== 20/35 0.25 批测：单词面板0.25规范重排/释义自动获取(有道)/背景图遮罩/左栏页签/热键仲裁(登记表清空+进程枚举) ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-025-batch.mjs 9366
 
 echo
-echo "=== 21/34 0.27 批测：目录加粗/最近文件弹窗/快速待办/单词面板三行结构+复习/标签置顶重命名/开关样式/背景调节/日历等高/mermaid导出预降采样/多窗口同步状态拆分 ==="
+echo "=== 21/35 0.27 批测：目录加粗/最近文件弹窗/快速待办/单词面板三行结构+复习/标签置顶重命名/开关样式/背景调节/日历等高/mermaid导出预降采样/多窗口同步状态拆分 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-026-batch.mjs 9377
 
 echo
-echo "=== 22/34 0.28 批测：背景预览+锐化/同步状态与禁点/标签⋯菜单/最近文件已编辑/日历数字对齐/PDF缩放上限+Ctrl滚轮/单词本账户级/方案D图标 ==="
+echo "=== 22/35 0.28 批测：背景预览+锐化/同步状态与禁点/标签⋯菜单/最近文件已编辑/日历数字对齐/PDF缩放上限+Ctrl滚轮/单词本账户级/方案D图标 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node --experimental-strip-types --no-warnings scripts/gui-028-batch.mjs 9388
 
 echo
-echo "=== 23/34 0.29 批测：标签详情⋯菜单/背景界面浓度/背景下拉不截断/全局搜索跨仓库/单词本云同步 ==="
+echo "=== 23/35 0.29 批测：标签详情⋯菜单/背景界面浓度/背景下拉不截断/全局搜索跨仓库/单词本云同步 ==="
 # 自起实例（独立 UDF+端口+临时仓库+桩后端），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-029-batch.mjs 9399 9499
 
 echo
-echo "=== 24/34 0.30 批测：搜索标题命中进内容组/代码块上下对称/加词自动在线释义/新图标全链路 ==="
+echo "=== 24/35 0.30 批测：搜索标题命中进内容组/代码块上下对称/加词自动在线释义/新图标全链路 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；加词断言走真网络（有道免 key）。
 node scripts/gui-030-batch.mjs 9420
 
 echo
-echo "=== 25/34 0.31 批测：表格内高亮渲染+行内代码双通道复制/标签分屏查看+目录跟随/DDL收录弹窗+表名悬浮/空状态背景/阅读位置记忆/关闭回写仓库+重启恢复 ==="
+echo "=== 25/35 0.31 批测：表格内高亮渲染+行内代码双通道复制/标签分屏查看+目录跟随/DDL收录弹窗+表名悬浮/空状态背景/阅读位置记忆/关闭回写仓库+重启恢复 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；含一次应用重启（仓库恢复断言）。
 node scripts/gui-031-batch.mjs 9421
 
 echo
-echo "=== 25b/34 0.39.19 批测：Excel 预览单元格编辑（双击/右键/日期/数字/Esc/磁盘真值） ==="
+echo "=== 25b/35 0.39.19 批测：Excel 预览单元格编辑（双击/右键/日期/数字/Esc/磁盘真值） ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-03919-xlsx-edit.mjs 9422
 
 echo
-echo "=== 25c/34 0.39.19 批测：弹窗拖动+置顶/图片 OCR（预览+灯箱）/代码块括号彩虹 ==="
+echo "=== 25c/35 0.39.19 批测：弹窗拖动+置顶/图片 OCR（预览+灯箱）/代码块括号彩虹 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-03919-dialogs-ocr.mjs 9423
 
 echo
-echo "=== 25d/34 0.39.38 批测：右键工作区菜单（清空工作区/工作文件）/标签头复制项/DDL 弹窗编辑标签+默认条目+occurrence 精确保存 ==="
+echo "=== 25d/35 0.39.38 批测：右键工作区菜单（清空工作区/工作文件）/标签头复制项/DDL 弹窗编辑标签+默认条目+occurrence 精确保存 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-03938-workspace-ddl-tags.mjs 9498
 
 echo
-echo "=== 25e/34 0.39.48 批测（12-04 反馈）：设置面板层级/工作文件分类层级+折叠/不折行三击选区（原生高亮/归零）/分隔线行高/DDL 悬浮卡文案 ==="
+echo "=== 25e/35 0.39.48 批测（12-04 反馈）：设置面板层级/工作文件分类层级+折叠/不折行三击选区（原生高亮/归零）/分隔线行高/DDL 悬浮卡文案 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-1204-feedback.mjs 9497
 
 echo
-echo "=== 25f/34 0.39.50 批测（12-07 需求）：工作文件缩进+拖拽归类/整理附件到附件目录/导出 Markdown 压缩包 ==="
+echo "=== 25f/35 0.39.50 批测（12-07 需求）：工作文件缩进+拖拽归类/整理附件到附件目录/导出 Markdown 压缩包 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-1207-feedback.mjs 9493
 
 echo
-echo "=== 25g/34 0.39.53 批测：功能/设置文件收进 .quicknote/（迁移/隐藏/同步/搜索/DDL 悬浮） ==="
+echo "=== 25g/35 0.39.53 批测：功能/设置文件收进 .quicknote/（迁移/隐藏/同步/搜索/DDL 悬浮） ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-03953-quicknote-dir.mjs 9494
 
 echo
-echo "=== 25h/34 0.39.55 批测（12-10 反馈）：AI 多会话并行/重命名/工作时刻/空块折叠/选中文本进输入框/后台红点 + 草稿视图 + docx 铺满横滚 ==="
+echo "=== 25h/35 0.39.55 批测（12-10 反馈）：AI 多会话并行/重命名/工作时刻/空块折叠/选中文本进输入框/后台红点 + 草稿视图 + docx 铺满横滚 ==="
 # 自起实例（独立 UDF+端口+临时仓库+mock 网关），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-1210-feedback.mjs 9495
 
 echo
-echo "=== 25i/34 0.39.56 批测（12-11 反馈）：slash 命令菜单（/ 弹出/过滤/Esc 保留/未选中回车保留/键盘与点击应用/代码块内不弹）+ AI 代码块滚轮放行 ==="
+echo "=== 25i/35 0.39.56 批测（12-11 反馈）：slash 命令菜单（/ 弹出/过滤/Esc 保留/未选中回车保留/键盘与点击应用/代码块内不弹）+ AI 代码块滚轮放行 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-1211-feedback.mjs 9498
 
 echo
-echo "=== 25j/34 0.39.57 补测（12-11 17:10）：仅代码块搜索不再误报「不在代码块」（大文档/视口外代码块/块内外切换） ==="
+echo "=== 25j/35 0.39.57 补测（12-11 17:10）：仅代码块搜索不再误报「不在代码块」（大文档/视口外代码块/块内外切换） ==="
 node scripts/gui-1213-feedback.mjs 9499
 
 echo
-echo "=== 25k/34 0.39.58 需求（12-14）：Ctrl+N 粘贴并规范标题改弹窗选级（设置项移除/粘贴变体/原样粘贴/Esc 取消/选区标题归一不受影响） ==="
+echo "=== 25k/35 0.39.58 需求（12-14）：Ctrl+N 粘贴并规范标题改弹窗选级（设置项移除/粘贴变体/原样粘贴/Esc 取消/选区标题归一不受影响） ==="
 node scripts/gui-1214-paste-heading.mjs 9501
 
 echo
-echo "=== 25l/34 0.39.59 补修（12-14 11:13）：切换标签再切回阅读位置不移动（700 行文档/两次往返/顶部行与贴顶偏移不变） ==="
+echo "=== 25l/35 0.39.59 补修（12-14 11:13）：切换标签再切回阅读位置不移动（700 行文档/两次往返/顶部行与贴顶偏移不变） ==="
 node scripts/gui-1214-scroll-anchor.mjs 9502
 
 echo
-echo "=== 25m/34 0.39.59 补修（12-14 10:51）：同步正文上限 4MB + 8MB 批预算（1.5MB 与 3×3.5MB 笔记完整入云） ==="
+echo "=== 25m/35 0.39.59 补修（12-14 10:51）：同步正文上限 4MB + 8MB 批预算（1.5MB 与 3×3.5MB 笔记完整入云） ==="
 node scripts/gui-1214-sync-limit.mjs 9506
 
 echo
-echo "=== 25n/34 0.39.60 反馈批（12-14）：语句库路径兜底+自愈搬迁/代码块搜索「上一个」/AI 面板标题显示会话名并可改名 ==="
+echo "=== 25n/35 0.39.60 反馈批（12-14）：语句库路径兜底+自愈搬迁/代码块搜索「上一个」/AI 面板标题显示会话名并可改名 ==="
 node scripts/gui-1214-heal-search-ai.mjs 9512
 
 echo
-echo "=== 25o/34 0.39.61（12-14 21:33）：agent 改动汇总卡片（不备份文件/精确+2行数/shell 新建标新建/折叠展开/打开） ==="
+echo "=== 25o/35 0.39.61（12-14 21:33）：agent 改动汇总卡片（不备份文件/精确+2行数/shell 新建标新建/折叠展开/打开） ==="
 node scripts/gui-1214-agent-changes.mjs 9521
 
 echo
-echo "=== 25p/34 12-15 需求：模型切换菜单搜索（过滤模型/隐藏空组/无命中空态/清空按钮/Esc 逐级/选中仍生效/重开重置） ==="
+echo "=== 25p/35 12-15 需求：模型切换菜单搜索（过滤模型/隐藏空组/无命中空态/清空按钮/Esc 逐级/选中仍生效/重开重置） ==="
 node scripts/gui-1215-model-search.mjs 9522
 
 echo
-echo "=== 25q/34 12-16 反馈批：AI 会话按仓库隔离（含旧全局键迁移）/ 日期+标题笔记重命名生效（主日记仍保护）/ 表格 Shift+Enter 换行（源码 <br>+渲染断行）/ 图片预览缩放改宽高不糊 ==="
+echo "=== 25q/35 12-16 反馈批：AI 会话按仓库隔离（含旧全局键迁移）/ 日期+标题笔记重命名生效（主日记仍保护）/ 表格 Shift+Enter 换行（源码 <br>+渲染断行）/ 图片预览缩放改宽高不糊 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-1216-feedback.mjs 9533
 
 echo
-echo "=== 26/34 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
+echo "=== 25r/35 12-16 下午反馈批：尖括号泛型彩虹 / Java 实体悬浮弹窗保存不报错（真实类名）/ 语句库搜索整段内容 / 表格右键导出 CSV ==="
+# 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
+node scripts/gui-1216-pm-feedback.mjs 9536
+
+echo
+echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432
 
 echo
-echo "=== 27/34 0.32.2 批测：窗口关闭修复（✕destroy+capabilities）/DDL新默认键Ctrl+Alt+J/Obsidian分栏（右栏多标签/单标签关闭/左栏守卫） ==="
+echo "=== 27/35 0.32.2 批测：窗口关闭修复（✕destroy+capabilities）/DDL新默认键Ctrl+Alt+J/Obsidian分栏（右栏多标签/单标签关闭/左栏守卫） ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；含一次进程退出断言。
 node scripts/gui-033-batch.mjs 9443
 
 echo
-echo "=== 28/34 0.32.2 第二批：分栏分界线拖动+占比持久化/服务器仓库组（桩后端列仓+已落地识别+未配置引导） ==="
+echo "=== 28/35 0.32.2 第二批：分栏分界线拖动+占比持久化/服务器仓库组（桩后端列仓+已落地识别+未配置引导） ==="
 node scripts/gui-034-batch.mjs 9474 9484
 
 echo
-echo "=== 29/34 0.33.0 批测：移动端界面优化全量（移动仿真三件套/仓库页13节/设置行三段式/两级头部贴顶+‹标题并排靠左/空状态聚焦/背景veil） ==="
+echo "=== 29/35 0.33.0 批测：移动端界面优化全量（移动仿真三件套/仓库页13节/设置行三段式/两级头部贴顶+‹标题并排靠左/空状态聚焦/背景veil） ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
 node scripts/gui-035-batch.mjs 9465
 
