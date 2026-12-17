@@ -64,6 +64,10 @@ echo "=== 7b/18 Excel 合并单元格裁剪测试 ==="
 node --experimental-strip-types --no-warnings scripts/verify-xlsx-merges.mjs
 
 echo
+echo "=== 7b2 CSV 预览解析（引号/换行/BOM/编码/截断/文件路由） ==="
+node --experimental-strip-types --no-warnings scripts/verify-csv-parse.mjs
+
+echo
 echo "=== 7c/18 文件名排序（主名优先，变体殿后） ==="
 node --experimental-strip-types --no-warnings scripts/verify-filesort.mjs
 

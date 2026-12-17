@@ -29,6 +29,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { readBinary, readNote, screenshotOcr } from "../lib/api";
 import { aiConfigured, aiRecognizeImage } from "../lib/aiVision";
 import { extOf, fileKindOf } from "../lib/fileTypes";
+import { csvToParsedSheet, decodeCsvBytes } from "../lib/csvParse";
 import { isMobile } from "../lib/platform";
 import type { ParsedSheet } from "../lib/xlsxWorkerHost";
 import SpreadsheetPreview from "./SpreadsheetPreview";
@@ -1229,6 +1230,17 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
         }
 
         if (kind === "spreadsheet") {
+          // 12-17 用户反馈「添加对 csv 文件的预览支持」：CSV 不走 xlsx 的
+          // Rust/Worker 解析，原始字节前端解码（UTF-8 优先、GB18030 兜底）后
+          // 按 RFC 4180 解析成同一口径的 ParsedSheet（虚拟滚动/筛选复用）。
+          if (extOf(name) === "csv") {
+            const data = await readBinary(vault, path);
+            if (cancelled) return;
+            const text = decodeCsvBytes(base64ToBytes(data.base64));
+            setSheets([csvToParsedSheet(text, name.replace(/\.csv$/i, ""))]);
+            setLoading(false);
+            return;
+          }
           // 0.39.9 Rust（calamine）直读解析优先：Rust 自己读盘，read_binary 的
           // base64 IPC、atob、SheetJS Worker 三段全省；打不开（加密/损坏/老
           // 版式）回退下面的 SheetJS Worker 路径
@@ -1720,7 +1732,9 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
         <span className="file-preview-name" title={path}>
           {name}
         </span>
-        <span className="file-preview-kind">{KIND_LABEL[kind] ?? "预览"}</span>
+        <span className="file-preview-kind">
+          {extOf(name) === "csv" ? "CSV 表格" : KIND_LABEL[kind] ?? "预览"}
+        </span>
         {kind === "pdf" && !error && (
           <span className="file-preview-zoom" role="group" aria-label="缩放">
             <button

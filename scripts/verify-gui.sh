@@ -319,6 +319,11 @@ echo "=== 25r/35 12-16 下午反馈批：尖括号泛型彩虹 / Java 实体悬�
 node scripts/gui-1216-pm-feedback.mjs 9536
 
 echo
+echo "=== 25s/35 12-17 反馈批：多表格长文档向上滚动平滑（estimatedHeight 高度估算）/ CSV 文件预览（引号/BOM/GBK/列筛选/只读） ==="
+# 自起实例（独立 UDF+端口+临时仓库），结束时自清理；前置是第 1 步构建的 gui-test 变体。
+node scripts/gui-1217-feedback.mjs 9547
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432

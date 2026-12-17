@@ -101,6 +101,12 @@ export class HtmlWidget extends WidgetType {
   /** 行内标签里包着 Markdown 语法（`<span>[[引用]]</span>`）：内层按 Markdown 渲染。 */
   readonly renderMarkdown: boolean;
 
+  /** 未测量时的估算高度：块级 HTML 默认按一行占位，滚入视口测量后骤增（同 TableWidget）。 */
+  get estimatedHeight() {
+    if (!this.block) return -1;
+    return 16 + Math.max(1, this.html.split("\n").length) * 26;
+  }
+
   constructor(html: string, block = false, renderMarkdown = false) {
     super();
     this.html = html;

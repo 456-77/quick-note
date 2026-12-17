@@ -823,6 +823,11 @@ class MermaidWidget extends WidgetType {
   readonly from: number;
   readonly to: number;
 
+  /** 未测量时的估算高度：默认按一行占位，图滚入视口测量后骤增（同 TableWidget）。 */
+  get estimatedHeight() {
+    return 280;
+  }
+
   constructor(code: string, from: number, to: number) {
     super();
     this.code = code;
@@ -1590,6 +1595,16 @@ class TableWidget extends WidgetType {
   readonly hl: RegExp | null;
   /** eq 比较键：正则实例不便直接比较，用 source+flags 串代替。 */
   readonly hlKey: string;
+
+  /**
+   * 未测量时的估算高度（12-17 反馈「向上滚动跳到开头」）：CM6 对块级 widget
+   * 的默认 estimatedHeight 是 -1，高度图上只按「一行」占位——长表在视口外只有
+   * 一行高，滚回来一测量实际高度骤增几百像素，向上滚动时高度图连续补偿造成
+   * 视口突跳。按行数 × 单行高 + 外壳 padding 估一个近似值（测量后仍以实测为准）。
+   */
+  get estimatedHeight() {
+    return 18 + Math.max(1, this.rows.length) * 40;
+  }
 
   constructor(
     rows: TextRun[][][],
