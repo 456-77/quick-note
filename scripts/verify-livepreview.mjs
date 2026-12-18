@@ -1186,5 +1186,43 @@ console.log("\n场景 K：裸围栏代码块头部条 + 块级换行覆盖 + 块
   }
 }
 
+// ============================================================ 有序列表序号（0.40.4，12-18 用户反馈）
+{
+  const olDoc = "# 草稿\n\n1. 第一项\n![[image.png]]\n\n3. 第二项\n";
+  const olWidgets = (cursor) => {
+    const st = EditorState.create({
+      doc: olDoc,
+      selection: { anchor: cursor },
+      extensions: [markdown({ base: markdownLanguage })],
+    });
+    const set = buildLivePreviewDecorations(st, 0, olDoc.length);
+    const out = [];
+    set.between(0, olDoc.length, (from, to, value) => {
+      const w = value.spec?.widget;
+      if (w?.constructor?.name === "OrderedMarkWidget") out.push({ from, to, num: w.num });
+    });
+    return out;
+  };
+  // 光标停在第二项正文（编辑态）：仍按位置渲染序号 2.，不露出源码残留的 3.
+  const bodyWidgets = olWidgets(olDoc.indexOf("第二项"));
+  check(bodyWidgets.length === 2, "有序列表：编辑态两项序号都渲染为小部件", JSON.stringify(bodyWidgets));
+  check(
+    bodyWidgets[0]?.num === 1 && bodyWidgets[1]?.num === 2,
+    "有序列表：源码残留 3. 在编辑态仍渲染为 2.（与渲染态一致）",
+    JSON.stringify(bodyWidgets),
+  );
+  check(
+    bodyWidgets[1]?.to - bodyWidgets[1]?.from === 2 && olDoc.slice(bodyWidgets[1].from, bodyWidgets[1].to) === "3.",
+    "有序列表：小部件覆盖的是源码 `3.` 两位",
+  );
+  // 光标落在序号标记本身：该项露出源码（可改起始值），另一项照常渲染
+  const markWidgets = olWidgets(olDoc.indexOf("3.") + 1);
+  check(
+    markWidgets.length === 1 && markWidgets[0].num === 1,
+    "有序列表：光标落在序号标记上时该项露出源码、另一项仍渲染",
+    JSON.stringify(markWidgets),
+  );
+}
+
 console.log(failures === 0 ? "\nLive Preview 装饰层验证通过 ✓" : `\n共 ${failures} 项失败 ✗`);
 process.exit(failures === 0 ? 0 : 1);

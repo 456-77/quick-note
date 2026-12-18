@@ -14,7 +14,11 @@ import {
   headingToggleAt,
   clampHeadingText,
   normalizePastedNewlines,
+  orderedListsAt,
+  orderedListRenumberChanges,
 } from "../src/lib/codeEdit.ts";
+import { EditorState } from "@codemirror/state";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 
 let failures = 0;
 const check = (ok, label, detail = "") => {
@@ -148,6 +152,66 @@ console.log("\n三击选行钳制：\n");
   check(normalizePastedNewlines("a\rb") === "a\nb", "孤立 CR 也归一成 \\n");
   check(normalizePastedNewlines("a\nb") === "a\nb", "已是 LF 的文本不动");
   check(!normalizePastedNewlines("a\r\nb\r\nc").includes("\r"), "规整后没有裸 \\r");
+}
+
+// ---------------------------------------------------------------- 有序列表源码序号同步（0.40.4，12-18 用户反馈）
+{
+  const orderedState = (doc, pos = 0) =>
+    EditorState.create({
+      doc,
+      selection: { anchor: pos },
+      extensions: [markdown({ base: markdownLanguage })],
+    });
+  const renumber = (doc, pos) => {
+    const state = orderedState(doc, pos);
+    const lists = orderedListsAt(state, pos);
+    return {
+      lists: lists.map((list) => list.items.map((item) => [item.number, item.rendered])),
+      changes: lists.flatMap((list) => orderedListRenumberChanges(list)),
+    };
+  };
+
+  const stale = "# 草稿\n\n1. 第一项\n![[image.png]]\n\n3. 第二项\n";
+  const r1 = renumber(stale, stale.indexOf("第二项"));
+  eq(r1.lists[0], [[1, 1], [3, 2]], "残留旧序号：按位置渲染为 1、2");
+  eq(
+    r1.changes,
+    [{ from: stale.indexOf("3."), to: stale.indexOf("3.") + 1, insert: "2" }],
+    "重排替换只改数字 3→2",
+  );
+
+  const started3 = "3. 甲\n4. 乙\n";
+  eq(renumber(started3, started3.indexOf("乙")).changes, [], "列表起始 3、后续 4 已一致 → 不改");
+
+  const started3Stale = "3. 甲\n7. 乙\n8. 丙\n";
+  eq(
+    renumber(started3Stale, started3Stale.indexOf("丙")).changes.map((c) => c.insert),
+    ["4", "5"],
+    "起始 3 的列表：后续按 3、4、5 对齐",
+  );
+
+  const nested = "1. 外层\n   1. 内层甲\n   5. 内层乙\n2. 外层乙\n";
+  const rn = renumber(nested, nested.indexOf("内层乙"));
+  eq(rn.lists.length, 2, "嵌套列表识别内层 + 外层两层");
+  eq(rn.lists[0], [[1, 1], [5, 2]], "内层序号：1、2");
+  eq(rn.lists[1], [[1, 1], [2, 2]], "外层序号：1、2（不受内层影响）");
+  eq(rn.changes.length, 1, "嵌套时只改内层 5→2，外层不动");
+
+  const allOnes = "1. a\n1. b\n1. c\n";
+  const st = orderedState(allOnes, 0);
+  const list = orderedListsAt(st, 0)[0];
+  eq(
+    orderedListRenumberChanges(list, { shiftAfter: list.items[0].markFrom }).map((c) => [
+      c.from,
+      c.insert,
+    ]),
+    [
+      [allOnes.indexOf("1. b"), "3"],
+      [allOnes.indexOf("1. c"), "4"],
+    ],
+    "回车在首项后插新项：后续项源序号按渲染序号后移一位（3、4）",
+  );
+  eq(renumber("普通段落\n没有列表\n", 2).lists, [], "普通段落不误判为有序列表");
 }
 
 console.log(failures === 0 ? "\n代码切换逻辑验证通过 ✓" : `\n共 ${failures} 项失败 ✗`);

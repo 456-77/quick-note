@@ -12,7 +12,7 @@
 
 import { EditorSelection, type SelectionRange, type EditorState } from "@codemirror/state";
 import { indentLess, indentMore } from "@codemirror/commands";
-import { indentUnit, syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
 import { EditorView } from "@codemirror/view";
 import { isInsideFence } from "./paste.ts";
@@ -631,6 +631,109 @@ export function looseListEnterAt(
   // 任务框的新项一律未勾选（`[x]` 上续行给 `[ ]`）
   const task = head.task ? " [ ]" : "";
   return { action: "continue", insert: `\n${head.indent}${marker}${task} ` };
+}
+
+// ---------------------------------------------------------------- 有序列表序号同步（0.40.4）
+
+/** 有序列表的一个条目：源码里写的数字 + 按位置渲染的序号。 */
+export interface OrderedListItem {
+  /** ListMark 节点起止（`1.` 这种，含可能的前导空白）。 */
+  markFrom: number;
+  markTo: number;
+  /** 源码数字区间（重排时**只改这段**，保留 `.` / `)` 分隔符）。 */
+  digitsFrom: number;
+  digitsTo: number;
+  /** 源码数字。 */
+  number: number;
+  /** 按位置渲染的序号：列表起始值 + 前面 ListItem 的个数（与 OrderedMarkWidget 同口径）。 */
+  rendered: number;
+}
+
+export interface OrderedListInfo {
+  from: number;
+  to: number;
+  items: OrderedListItem[];
+}
+
+function orderedListInfoOf(state: EditorState, node: SyntaxNode): OrderedListInfo {
+  const items: OrderedListItem[] = [];
+  let start = 1;
+  let index = 0;
+  let first = true;
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.name !== "ListItem") continue;
+    const mark = child.getChild("ListMark");
+    const text = mark ? state.sliceDoc(mark.from, mark.to) : "";
+    const parsed = /^(\s*)(\d{1,9})([.)])/.exec(text);
+    if (first) {
+      first = false;
+      if (parsed) start = Number(parsed[2]);
+    }
+    if (mark && parsed) {
+      const digitsFrom = mark.from + parsed[1].length;
+      items.push({
+        markFrom: mark.from,
+        markTo: mark.to,
+        digitsFrom,
+        digitsTo: digitsFrom + parsed[2].length,
+        number: Number(parsed[2]),
+        rendered: start + index,
+      });
+    }
+    index += 1;
+  }
+  return { from: node.from, to: node.to, items };
+}
+
+/**
+ * 光标/位置所在的有序列表，近的在前（嵌套列表 → 外层祖先列表）。
+ *
+ * 用语法树定位（`ensureSyntaxTree` 覆盖到 pos；解析超时又超出已解析范围时返回
+ * 空数组，宁可不重排也不阻塞编辑/猜错列表）。注意用 `resolve` 而不是
+ * `resolveInner`——增量重解析后 `resolveInner` 会返回错误节点（0.39.57 实锤）。
+ */
+export function orderedListsAt(state: EditorState, pos: number): OrderedListInfo[] {
+  const limit = Math.min(state.doc.length, Math.max(0, pos));
+  const parsed = ensureSyntaxTree(state, limit, 80);
+  const tree = parsed ?? syntaxTree(state);
+  if (!tree || tree.length < limit) return [];
+  const lists: OrderedListInfo[] = [];
+  const seen = new Set<SyntaxNode>();
+  for (const side of [-1, 1] as const) {
+    let node: SyntaxNode | null = tree.resolve(pos, side);
+    while (node) {
+      if (node.name === "OrderedList" && !seen.has(node)) {
+        seen.add(node);
+        lists.push(orderedListInfoOf(state, node));
+      }
+      node = node.parent;
+    }
+    if (lists.length > 0) break;
+  }
+  return lists;
+}
+
+/**
+ * 把源码序号对齐到渲染序号的替换列表（只收不一致的条目）。
+ *
+ * `shiftAfter`：在该 ListMark 位置之后的条目序号整体 +1（回车插入新项后，
+ * 后面的项渲染序号都会后移一位）。
+ */
+export function orderedListRenumberChanges(
+  list: OrderedListInfo,
+  options: { shiftAfter?: number } = {},
+): { from: number; to: number; insert: string }[] {
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (const item of list.items) {
+    const expected =
+      item.rendered +
+      (options.shiftAfter !== undefined && item.markFrom > options.shiftAfter ? 1 : 0);
+    if (expected > 999999999) continue;
+    if (item.number !== expected) {
+      changes.push({ from: item.digitsFrom, to: item.digitsTo, insert: String(expected) });
+    }
+  }
+  return changes;
 }
 
 // ---------------------------------------------------------------- Tab 缩进

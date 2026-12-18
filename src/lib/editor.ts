@@ -12,7 +12,7 @@ import {
 import { ensureSyntaxTree, syntaxTree, type LanguageDescription } from "@codemirror/language";
 import { autocompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { insertNewlineContinueMarkup, markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { looseListEnterAt } from "./codeEdit.ts";
+import { listHeadOf, looseListEnterAt, orderedListRenumberChanges, orderedListsAt } from "./codeEdit.ts";
 import { json } from "@codemirror/lang-json";
 import { sql } from "@codemirror/lang-sql";
 import { yaml } from "@codemirror/lang-yaml";
@@ -452,9 +452,75 @@ function looseListEnter(view: EditorView): boolean {
   return true;
 }
 
-/** 列表回车统一入口：先松散接管，再走既有的紧凑空项退出。 */
+/**
+ * 有序列表回车续写（0.40.4，12-18 用户反馈「自动生成的有序序号对应的值实际是
+ * 行号，不应该和渲染的保持一致吗」）：
+ *
+ * 新条目的序号取**渲染序号 + 1**（不是源码里可能已经过期的数字），并在同一笔
+ * 事务里把所在有序列表的源码序号对齐到渲染口径（嵌套/外层祖先列表一并同步）。
+ * 只接管「非空条目、光标在行尾、单一空选区」——空项退出仍交给 loose/exit 路径，
+ * 无序列表与源码模式维持原行为（仅在实时预览即 blockWidgetsField 存在时生效）。
+ */
+function orderedListContinue(view: EditorView): boolean {
+  const { state } = view;
+  if (!state.field(blockWidgetsField, false)) return false;
+  if (state.selection.ranges.length !== 1) return false;
+  const range = state.selection.main;
+  if (!range.empty) return false;
+  const line = state.doc.lineAt(range.head);
+  if (range.head !== line.to) return false;
+  const head = listHeadOf(line.text);
+  if (!head) return false;
+  const ordered = /^(\d{1,9})([.)])$/.exec(head.marker);
+  if (!ordered) return false;
+  const rest = line.text.slice(head.indent.length + head.marker.length + head.task.length).trim();
+  if (rest === "") return false; // 空项：退出列表交给 exitEmptyListItem / looseListEnter
+  const lists = orderedListsAt(state, range.head);
+  if (lists.length === 0) return false;
+  // 光标行必须真的是某个有序列表条目的标记行（排除围栏代码块里长得像列表的行）
+  const currentList = lists.find((list) =>
+    list.items.some((item) => state.doc.lineAt(item.markFrom).number === line.number),
+  );
+  if (!currentList) return false;
+  const currentItem = currentList.items.find(
+    (item) => state.doc.lineAt(item.markFrom).number === line.number,
+  )!;
+  const next = Math.min(currentItem.rendered + 1, 999999999);
+  const normChanges: { from: number; to: number; insert: string }[] = [];
+  for (const list of lists) {
+    normChanges.push(
+      ...orderedListRenumberChanges(
+        list,
+        list === currentList ? { shiftAfter: currentItem.markFrom } : {},
+      ),
+    );
+  }
+  // 与内置续行一致：粘贴在行尾空白之前的换行 + 同缩进 + 下一序号 + 新任务框
+  let from = range.head;
+  while (from > line.from && /\s/.test(line.text.charAt(from - line.from - 1))) from -= 1;
+  const task = head.task ? " [ ]" : "";
+  const tail = `${head.indent}${next}${ordered[2]}${task} `;
+  const insert = `${state.lineBreak}${tail}`;
+  // 新文档坐标 = 旧坐标 + 插入点之前各替换的长度差（序号位数变化会移位）
+  let shift = 0;
+  for (const c of normChanges) {
+    if (c.to <= from) shift += c.insert.length - (c.to - c.from);
+  }
+  const changes = [...normChanges, { from, to: range.head, insert }];
+  changes.sort((a, b) => a.from - b.from);
+  view.dispatch({
+    changes,
+    // 位置按文档内部计数：换行符占 1 位（CRLF 的字符串长度是 2，不能用 insert.length）
+    selection: { anchor: from + shift + 1 + tail.length },
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  return true;
+}
+
+/** 列表回车统一入口：有序续行（实时预览）→ 松散接管 → 既有的紧凑空项退出。 */
 function listItemEnter(view: EditorView): boolean {
-  return looseListEnter(view) || exitEmptyListItem(view);
+  return orderedListContinue(view) || looseListEnter(view) || exitEmptyListItem(view);
 }
 
 /**

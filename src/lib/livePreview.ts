@@ -43,6 +43,7 @@ import {
 import { renderEmbeddedNote } from "./embed.ts";
 import { openLightbox } from "./lightbox.ts";
 import { bracketRainbowMarks } from "./bracketRainbow.ts";
+import { orderedListRenumberChanges, orderedListsAt } from "./codeEdit.ts";
 import { isMobile } from "./platform.ts";
 import { getSettings } from "./settings.ts";
 import { bindingFor, comboOf, isCapturing, isHotkeyEnabled } from "./hotkeys.ts";
@@ -3470,11 +3471,15 @@ export function buildLivePreviewDecorations(
             if (!isActive(ctx, node.from, node.to)) {
               replaceWith(node.from, node.to, new BulletWidget());
             }
-          } else if (grand?.name === "OrderedList" && !isActive(ctx, node.from, node.to)) {
+          } else if (grand?.name === "OrderedList" && !ctx.touched(node.from, node.to)) {
             // 序号按位置计算渲染：源码写全 1. 也显示成 1. 2. 3.…（CommonMark 渲染语义）。
             // 起始数字取列表第一项的源码序号（`4.` 开头就从 4 起），任务项占号不显示标记。
             // 注意节点名：lezer-markdown 里有序/无序列表的条目都叫 ListItem，
             // 不存在 OrderedItem——按那个名字数兄弟节点永远数出 0，全部渲染成「1.」。
+            // 0.40.4（12-18 用户反馈「自动生成的有序序号对应的值实际是行号，不应该和
+            // 渲染的保持一致吗」）：编辑态不再因为「光标在本行」就露出源码里的旧序号
+            // （比如删过中间项后残留的 `3.`），只有光标/选区**真的落在序号标记上**
+            //（要改序号本身）时才显示源码，其余时候与渲染态一样用位置算出的序号。
             let index = 0;
             for (let sibling = item.prevSibling; sibling; sibling = sibling.prevSibling) {
               if (sibling.name === "ListItem") index += 1;
@@ -4405,7 +4410,78 @@ export function livePreviewExtension() {
     // 点击行号（gutter）切换所在块的「渲染 / 源码」形态（0.21 用户反馈）。
     // 只在实时模式下挂载（本扩展经 Compartment 切换），源码模式不受影响。
     gutterSourceToggle(),
+    // 有序列表源码序号自动跟渲染序号对齐（0.40.4，12-18 用户反馈）。
+    orderedListSyncPlugin(),
   ];
+}
+
+/**
+ * 有序列表源码序号自动跟渲染序号对齐（0.40.4，12-18 用户反馈）。
+ *
+ * 渲染端按位置算序号（OrderedMarkWidget，源码写全 1. 也显示 1. 2. 3.…），
+ * 但源码里删过条目/改过标记后可能残留旧数字（1. 3.）：点进这行编辑时露出的
+ * 是旧数字，和渲染序号不一致。这里在文档/选区变化后（下一微任务，避开 IME
+ * 组合与拖选过程）把光标所在（及祖先）有序列表的源码数字对齐到渲染口径；
+ * 光标正落在某条目的序号标记上（用户在改序号本身）时跳过该条目。
+ * 只改源码数字、不改 `.`/`)` 分隔符，也不动列表首项（首项数字决定起始值）。
+ */
+function orderedListSyncPlugin(): Extension {
+  return ViewPlugin.fromClass(
+    class {
+      private view: EditorView;
+      private alive = true;
+      private scheduled = false;
+
+      constructor(view: EditorView) {
+        this.view = view;
+      }
+
+      update(update: ViewUpdate) {
+        if (!update.docChanged && !update.selectionSet) return;
+        if (update.view.composing) return;
+        this.schedule();
+      }
+
+      private schedule() {
+        if (this.scheduled) return;
+        this.scheduled = true;
+        queueMicrotask(() => {
+          this.scheduled = false;
+          this.sync();
+        });
+      }
+
+      private sync() {
+        if (!this.alive) return;
+        const view = this.view;
+        const state = view.state;
+        if (!state.facet(EditorView.editable) || view.composing) return;
+        const ranges = state.selection.ranges;
+        if (!ranges.every((range) => range.empty)) return;
+        const changes: { from: number; to: number; insert: string }[] = [];
+        const seen = new Set<number>();
+        for (const range of ranges) {
+          for (const list of orderedListsAt(state, range.head)) {
+            for (const change of orderedListRenumberChanges(list)) {
+              if (seen.has(change.from)) continue;
+              const item = list.items.find((entry) => entry.digitsFrom === change.from);
+              // 光标正落在该条目自己的标记上（可能正在改序号）→ 不动这一项
+              if (item && range.head >= item.markFrom && range.head <= item.markTo) continue;
+              seen.add(change.from);
+              changes.push(change);
+            }
+          }
+        }
+        if (changes.length === 0) return;
+        changes.sort((a, b) => a.from - b.from);
+        view.dispatch({ changes });
+      }
+
+      destroy() {
+        this.alive = false;
+      }
+    },
+  );
 }
 
 /**
