@@ -248,11 +248,16 @@ export const MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024;
 /**
  * 每个同步周期最多补下多少个附件、多少字节。
  *
- * 新设备首次同步时云端可能挂着上百个附件，一口气拉完会让界面卡住几分钟；分轮完成，
- * 被跳过的下一轮（5 分钟）继续，引用还在不会漏。50MB 文件一周期至少能完整下 4 个。
+ * 新设备首次同步/重置全量对账时云端可能挂着几百个附件（0.40.6 实测 inbox 仓库
+ * 10-28 起 281 个）：此前每轮 20 个 / 200MB 且要等 5 分钟下一轮，手机用户几十
+ * 分钟都补不完，看起来像「附件丢了」。现在单轮额度提到 100 个 / 300MB，并且
+ * 引擎在还有推迟项时自动快速续跑下一轮（ATTACHMENT_FOLLOWUP_MS），不再干等
+ * 5 分钟周期。被跳过的下一轮仍会从引用重新推导出来，不会漏。
  */
-export const ATTACHMENT_DOWNLOAD_PER_CYCLE = 20;
-export const ATTACHMENT_DOWNLOAD_BYTES_PER_CYCLE = 200 * 1024 * 1024;
+export const ATTACHMENT_DOWNLOAD_PER_CYCLE = 100;
+export const ATTACHMENT_DOWNLOAD_BYTES_PER_CYCLE = 300 * 1024 * 1024;
+/** 附件下载额度用尽后，自动续跑下一轮的间隔（0.40.6；原先是等 5 分钟周期）。 */
+export const ATTACHMENT_FOLLOWUP_MS = 1500;
 
 /** 取路径的文件名部分。 */
 export function basenameOf(path: string): string {

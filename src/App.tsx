@@ -422,10 +422,33 @@ function settingsWheelChainCanConsume(
   return false;
 }
 
+/**
+ * 两个仓库目录路径是否指向同一目录（分隔符 / 尾斜杠 / 大小写归一）。
+ * 0.40.6：切换仓库时校验异步任务（列目录刷新 / DDL 库加载）是否仍属于当前仓库。
+ */
+function sameVaultDir(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return norm(a) === norm(b);
+}
+
 export default function App() {
   const [vault, setVault] = useState<string | null>(null);
   // 最新仓库路径的 ref：事件回调（如回前台重扫）闭包捕获不到最新 state 时读它
   const vaultRef = useRef<string | null>(null);
+  /**
+   * 仓库切换代际：每次启动选定仓库 / switchVault 递增。异步任务（列目录刷新、
+   * DDL 库加载、切换后的状态恢复）开始前记下代际，完成后代际变了就丢弃结果——
+   * 否则旧仓库的迟到结果会盖掉新仓库的文件列表/悬浮库（0.40.6 手机切仓库
+   * 「文件列表还是切换前的仓库」根因）。
+   */
+  const vaultEpochRef = useRef(0);
+  /**
+   * 最近一次启动/切换仓库的时刻（0.40.6）：切换后短窗口内到达的 watcher 事件
+   * 多半来自旧仓库（切换前的写入回声 / 积压的文件事件），路径是旧仓库的相对
+   * 路径——喂给新仓库的刷新与同步会串台，窗口期内直接忽略。
+   */
+  const vaultSwitchedAtRef = useRef(0);
   /** 仓库条目（含目录与非 md 文件）。一份数据供文件树、wiki 索引、计数共用。 */
   const [entries, setEntries] = useState<EntryMeta[]>([]);
   /**
@@ -3940,6 +3963,7 @@ export default function App() {
    * 文件不存在/解析为空都清空映射（悬浮随之失活）。
    */
   const loadDdlLibrary = useCallback(async (dir: string) => {
+    const epoch = vaultEpochRef.current;
     try {
       const cfg = getSettings();
       const ddlPath = cfg.ddlFilePath.trim() || DEFAULT_DDL_PATH;
@@ -3948,6 +3972,8 @@ export default function App() {
         readFunctionalNote(dir, ddlPath),
         javaPath ? readFunctionalNote(dir, javaPath) : Promise.resolve(null),
       ]);
+      // 0.40.6：切换仓库后旧仓库的迟到加载不能覆盖新仓库的悬浮库
+      if (epoch !== vaultEpochRef.current) return;
       // 0.39.29 用户反馈「我看了ddl，大部分都是用二级标题区分项目，改成块内
       // 代码添加注释的方式」：`## 项目` 段落 → 块内 `@tags` 行的一次性迁移，
       // 加载时自动跑（没有具名段落返回 null，不写盘）。迁移后的文本才进解析。
@@ -3982,6 +4008,7 @@ export default function App() {
       }
       const tables = ddlContent ? parseDdlTables(ddlContent) : new Map();
       const classes = javaContent ? parseClassLibrary(javaContent) : new Map();
+      if (epoch !== vaultEpochRef.current) return;
       resourcesRef.current.ddlTables = tables;
       resourcesRef.current.javaClasses = classes;
       // 分屏上下文是 spread 拷贝（notePath 不同）：换 Map 的赋值不传播，手动同步
@@ -3994,6 +4021,7 @@ export default function App() {
         [...new Set([...collectLibraryTags(tables), ...collectLibraryTags(classes)])].filter(Boolean),
       );
     } catch {
+      if (epoch !== vaultEpochRef.current) return;
       resourcesRef.current.ddlTables = new Map();
       resourcesRef.current.javaClasses = new Map();
       if (splitCtxRef.current) {
@@ -4002,7 +4030,7 @@ export default function App() {
       }
     } finally {
       // 库变了没有文档事务：通知表名/类名着色插件重扫（0.34.2 表名变色）
-      notifyDdlLibraryUpdated();
+      if (epoch === vaultEpochRef.current) notifyDdlLibraryUpdated();
     }
   }, []);
 
@@ -4012,7 +4040,13 @@ export default function App() {
 
   const refresh = useCallback(
     async (dir: string) => {
+      // 0.40.6（手机切换仓库后文件列表还是旧仓库）：旧仓库的迟到列目录不能覆盖
+      // 新仓库的列表。进入时校验目录仍是当前仓库并记下代际，读完再双双校验
+      //（等待期间可能又切走 / 启动的首个 refresh 也可能被后续切换作废）。
+      if (!sameVaultDir(dir, vaultRef.current)) return;
+      const epoch = vaultEpochRef.current;
       const list = await listEntries(dir);
+      if (epoch !== vaultEpochRef.current || !sameVaultDir(dir, vaultRef.current)) return;
       setEntries(list);
 
       // 「小写文件名 → 仓库相对路径」索引，供 wiki 语法（![[图片.png]] / ![[笔记]]）解析。
@@ -4473,6 +4507,8 @@ export default function App() {
       if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
       refreshTimer.current = window.setTimeout(() => {
         refreshTimer.current = null;
+        // 定时器到点时仓库可能已切走（旧仓库事件排下的刷新不能再执行/覆盖）
+        if (!sameVaultDir(dir, vaultRef.current)) return;
         void refresh(dir);
       }, 300);
     },
@@ -4849,6 +4885,8 @@ export default function App() {
   const handleVaultChanged = useCallback(
     async (paths: string[]) => {
       if (!vault) return;
+      // 0.40.6：切换仓库后短窗口内到达的 watcher 事件多半是旧仓库的（见 ref 注释）
+      if (Date.now() - vaultSwitchedAtRef.current < 600) return;
       scheduleRefresh(vault);
 
       // 库内配置（日记目录/模板/待办）也可能被插件或同步进程改动，它由 useDaily
@@ -5033,9 +5071,15 @@ export default function App() {
       await migrateQuicknoteFiles(dir).catch(() => []);
       localStorage.setItem(VAULT_KEY, dir);
       recordVault(dir);
+      // 0.40.6：先递增仓库代际并同步当前目录（在途的旧 refresh / DDL 加载作废）
+      vaultSwitchedAtRef.current = Date.now();
+      vaultEpochRef.current += 1;
+      vaultRef.current = dir;
       setVault(dir);
       activateVault(dir);
-      refresh(dir).catch((e) => setError(String(e)));
+      refresh(dir).catch((e) => {
+        if (sameVaultDir(dir, vaultRef.current)) setError(String(e));
+      });
       // 旧版本把附件目录存在本机；M3 起它归库内配置管。用户改过的话一次性搬过去
       // （走正常的设置通道落盘，与手改等效）；没改过就什么都不做，不为迁移写文件。
       const legacy = takeLegacyAttachmentFolder();
@@ -5178,7 +5222,19 @@ export default function App() {
       }
       localStorage.setItem(VAULT_KEY, picked);
       recordVault(picked);
+      // 0.40.6（手机切换仓库文件列表还是旧仓库）：递增仓库代际、取消旧仓库的
+      // 防抖刷新定时器并同步当前目录；清空文件列表立即生效，等新仓库的
+      // listEntries 返回再填入（不再让旧列表挂着或被迟到的旧 refresh 覆盖）。
+      if (refreshTimer.current !== null) {
+        window.clearTimeout(refreshTimer.current);
+        refreshTimer.current = null;
+      }
+      vaultSwitchedAtRef.current = Date.now();
+      vaultEpochRef.current += 1;
+      const switchEpoch = vaultEpochRef.current;
+      vaultRef.current = picked;
       setVault(picked);
+      setEntries([]);
       // 切仓库：预览标签与语句库页一并清掉——面板数据与新仓库无关
       // （0.39.12 用户反馈「切换仓库为什么还会存在上个仓库的分屏文件」：
       //   这里漏了右栏预览——previewTabsSplit/activePreviewSplit 不清，
@@ -5226,8 +5282,11 @@ export default function App() {
       try {
         await refresh(picked);
       } catch (e) {
-        setError(String(e));
+        if (switchEpoch === vaultEpochRef.current) setError(String(e));
       }
+      // 等待列目录期间又切了别的仓库：本次切换的后续恢复不再执行（否则会把
+      // 上一个仓库的标签会话装到新仓库上）
+      if (switchEpoch !== vaultEpochRef.current) return;
       // 0.39.28 标签会话恢复：切回有快照的仓库时整包还原（编辑器内容在
       // stateStore 里，activateTab 命中存量状态直接装载，不重读磁盘）。
       const restoredKey = vaultSessionKey(picked);

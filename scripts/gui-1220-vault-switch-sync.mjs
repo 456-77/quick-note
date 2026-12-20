@@ -358,6 +358,23 @@ try {
   const switchAt = Date.now();
   check(switchedOk, "已通过 UI 切换到 B 仓库（vault-b）", dialog ? "经打开方式弹窗" : "直接切换");
 
+  // 0.40.6（手机反馈「切换仓库时文件列表还是切换前的仓库」）：切换后文件树
+  // 必须立刻脱离旧仓库（旧列表清空），很快换成新仓库的 b-only。
+  const oldGone = await waitFor(
+    ws,
+    `[...document.querySelectorAll('.tree-label')].every((e) => !e.textContent.includes('a-only'))`,
+    1500,
+    80,
+  );
+  check(oldGone, "切换仓库后文件树立即不再显示旧仓库文件（不残留旧列表）");
+  const newShown = await waitFor(
+    ws,
+    `[...document.querySelectorAll('.tree-label')].some((e) => e.textContent.includes('b-only'))`,
+    5000,
+    120,
+  );
+  check(newShown, "新仓库 vault-b 的文件树很快显示 b-only");
+
   // ------------------------------------------------ 切换后放行 A 的挂起拉取
   const heldRespond = heldAGets.shift();
   if (heldRespond) heldRespond();

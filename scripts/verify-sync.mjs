@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import {
   ATTACHMENT_DOWNLOAD_BYTES_PER_CYCLE,
   ATTACHMENT_DOWNLOAD_PER_CYCLE,
+  ATTACHMENT_FOLLOWUP_MS,
   DEFAULT_SYNC_STATE,
   MAX_ATTACHMENT_BYTES,
   MAX_BATCH,
@@ -685,8 +686,10 @@ console.log("\n附件同步（纯逻辑部分）\n");
 
   check(MAX_ATTACHMENT_BYTES === 200 * 1024 * 1024, "附件上限 200MB（0.39.26 与服务端 max-file-bytes 一致放宽）");
   check(
-    ATTACHMENT_DOWNLOAD_PER_CYCLE === 20 && ATTACHMENT_DOWNLOAD_BYTES_PER_CYCLE === 200 * 1024 * 1024,
-    "每轮下载额度（20 个 / 200MB）",
+    ATTACHMENT_DOWNLOAD_PER_CYCLE === 100 &&
+      ATTACHMENT_DOWNLOAD_BYTES_PER_CYCLE === 300 * 1024 * 1024 &&
+      ATTACHMENT_FOLLOWUP_MS === 1500,
+    "每轮下载额度（100 个 / 300MB）与额度用尽后的自动续跑间隔（1.5s；0.40.6 防止大批附件补下要等 5 分钟一轮）",
   );
 }
 

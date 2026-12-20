@@ -58,6 +58,7 @@ import {
 import { TODO_SYNC_PATH } from "./todos.ts";
 import { sha256Hex } from "./hash.ts";
 import {
+  ATTACHMENT_FOLLOWUP_MS,
   MAX_BATCH,
   MAX_ATTACHMENT_BYTES,
   MAX_BATCH_CHARS,
@@ -167,6 +168,10 @@ export class SyncEngine {
   private flushTimer: number | null = null;
   private startupTimer: number | null = null;
   private configTimer: number | null = null;
+  /** 0.40.6：附件下载额度用尽后的自动续跑定时器（见 scheduleFollowup）。 */
+  private followupTimer: number | null = null;
+  /** 0.40.6：「有较多附件正在继续补下」提示只报一次，补齐后复位。 */
+  private backlogNotified = false;
 
   /** 待推送队列：path -> 最新操作。 */
   private dirty = new Map<string, "mod" | "del">();
@@ -343,6 +348,7 @@ export class SyncEngine {
       [this.flushTimer, window.clearTimeout],
       [this.startupTimer, window.clearTimeout],
       [this.configTimer, window.clearTimeout],
+      [this.followupTimer, window.clearTimeout],
     ] as const) {
       if (timer !== null) clear(timer);
     }
@@ -350,6 +356,7 @@ export class SyncEngine {
     this.flushTimer = null;
     this.startupTimer = null;
     this.configTimer = null;
+    this.followupTimer = null;
     if (this.dirty.size > 0 && this.configured) void this.flushPushes();
   }
 
@@ -388,9 +395,19 @@ export class SyncEngine {
       this.lastRoundError = null;
       this.host.onStatus("ok");
       if (this.downloadBudget.deferred > 0) {
-        this.host.onNotice(
-          `云同步：还有附件本轮未下载完（单轮有上限），下个周期继续`,
-        );
+        // 0.40.6：还有附件被单轮额度推迟——自动快速续跑下一轮（原先要等 5 分钟
+        // 周期，手机用户补几百个附件要一个多小时，看起来像「附件丢了」）。
+        if (!this.disposed) {
+          if (!this.backlogNotified) {
+            this.backlogNotified = true;
+            this.host.onNotice(
+              "云同步：有较多附件待下载，正在分批继续补下（请保持应用在前台）",
+            );
+          }
+          this.scheduleFollowup();
+        }
+      } else {
+        this.backlogNotified = false;
       }
     } catch (err) {
       this.notifyError(err);
@@ -422,6 +439,7 @@ export class SyncEngine {
       await this.doFlush();
       this.state.lastSyncAt = Date.now();
       this.host.onStatus("ok");
+      if (this.downloadBudget.deferred > 0 && !this.disposed) this.scheduleFollowup();
     } catch (err) {
       this.notifyError(err);
       this.host.onStatus("error", err instanceof Error ? err.message : String(err));
@@ -433,6 +451,19 @@ export class SyncEngine {
         void this.syncNow("retry");
       }
     }
+  }
+
+  /**
+   * 0.40.6：附件下载额度用尽的自动续跑（间隔 1.5s，直到没有推迟项）。
+   * 每轮开始 syncNow 会 reset 下载额度并重新扫描缺失引用；补齐后 deferred 归零，
+   * 不再排下一轮。卸载/切仓库时 destroy 清掉定时器，不会泄漏到新仓库。
+   */
+  private scheduleFollowup(): void {
+    if (this.disposed || this.followupTimer !== null) return;
+    this.followupTimer = window.setTimeout(() => {
+      this.followupTimer = null;
+      if (!this.disposed) void this.syncNow("retry");
+    }, ATTACHMENT_FOLLOWUP_MS);
   }
 
   private armFlushTimer(): void {
@@ -863,14 +894,28 @@ export class SyncEngine {
       }
     }
     // 再处理"日记引用着、本地根本没有"的那些：拿文件名去云端问（附件拉下来的主通道）
+    // 0.40.6：原实现每个缺失附件都调一次 hasLocalFileNamed → 每次 listEntries 把
+    // 整个仓库列一遍；下载额度提到 100 个/轮后会放大成 100 次全库扫描。这里按轮
+    // 缓存一次本地文件名集合（小写），拉到后把名字补进去。
+    const nameCache: { names: Set<string> | null } = { names: null };
+    const hasLocalName = async (name: string): Promise<boolean> => {
+      if (nameCache.names === null) {
+        const entries = await listEntries(this.vault, true);
+        nameCache.names = new Set(
+          entries.filter((entry) => !entry.isDir).map((entry) => entry.name.toLowerCase()),
+        );
+      }
+      return nameCache.names.has(name.toLowerCase());
+    };
     for (const [name, from] of [...this.missingAttachments]) {
       if (this.disposed) return;
       this.missingAttachments.delete(name);
       // 上面几轮操作（拉取流的应用）可能已经把它补下来了，或本地本来就有同名的——
       // 不设这道闸会每个周期重复下载同一个文件
-      if (await this.hasLocalFileNamed(name)) continue;
+      if (await hasLocalName(name)) continue;
       try {
         await this.fetchAttachmentByName(name, from);
+        nameCache.names?.add(name.toLowerCase());
       } catch (err) {
         if (err instanceof AttachmentMissingError) continue; // 云端也没有：预期内，静默
         if (firstError === null) firstError = err instanceof Error ? err : new Error(String(err));
@@ -1169,14 +1214,6 @@ export class SyncEngine {
     } catch {
       return false;
     }
-  }
-
-  /** 本地是否已有同名文件（按文件名比，跨目录也算）。 */
-  private async hasLocalFileNamed(name: string): Promise<boolean> {
-    const lower = name.toLowerCase();
-    // .quicknote/ 里的功能文件也算本地已有（避免同名附件重复拉取）
-    const entries = await listEntries(this.vault, true);
-    return entries.some((entry) => !entry.isDir && entry.name.toLowerCase() === lower);
   }
 
   // ------------------------------------------------------------ HTTP 与鉴权
