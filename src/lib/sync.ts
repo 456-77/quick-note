@@ -139,8 +139,14 @@ export function sameVaultPath(a: string, b: string): boolean {
 /**
  * 把状态对齐到当前仓库：换过仓库就丢掉游标与哈希。
  *
- * 保留的只有与仓库无关的部分：服务端地址、账号密码、范围、仓库名、
- * refreshToken（它是**账号级**的，不是仓库级的）。
+ * 保留的只有与仓库无关的部分：服务端地址、账号密码、范围、refreshToken
+ * （它是**账号级**的，不是仓库级的）。
+ *
+ * 云端仓库名（vaultName）**不能**跨仓库保留（0.40.5 修复）：0.33.1 起它按仓库
+ * 各自保存在 per-vault 状态文件里，也不再写进共享薄配置。换仓库时若把它带过去，
+ * 新仓库会同步到**旧仓库的云端仓库**——表现为「移动端切换仓库后发现自动同步会
+ * 同步原来仓库的内容」（本地与云端撞出大量冲突）。换仓库时清空它，回落到新仓库
+ * 文件夹名，与首次打开一个仓库一致；同一仓库重开（路径写法不同）仍然保留。
  *
  * 自动同步开关：换仓库时默认停用仍是刻意为之（0.13 用户要求）——带着上一仓库的开关
  * 直接全量推送可能把不想同步的东西推上去。但用户在某个仓库里**明确选过**的开关按
@@ -151,9 +157,11 @@ export function adaptStateToVault(state: SyncDeviceState, vault: string): SyncDe
   if (sameVaultPath(state.vault, vault)) return state;
   const enabledByVault = { ...state.enabledByVault };
   if (state.vault !== "") enabledByVault[normalizeVaultKey(state.vault)] = state.enabled;
+  const switchedVault = state.vault !== "";
   return {
     ...state,
     vault,
+    vaultName: switchedVault ? "" : state.vaultName,
     enabled: enabledByVault[normalizeVaultKey(vault)] ?? false,
     enabledByVault,
     cursor: 0,

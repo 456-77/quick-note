@@ -329,6 +329,11 @@ echo "=== 25t/35 12-18 反馈批：有序列表编辑态序号与渲染一致（
 node scripts/gui-1218-feedback.mjs 9548
 
 echo
+echo "=== 25u/35 12-20 补修：切换仓库后自动同步不带旧仓库内容（同步进行中切仓/迟到 persist 不串状态文件与云端/新旧仓库互不污染） ==="
+# 自起实例 + 桩后端（独立 UDF+端口+临时仓库），结束时自清理；需要 strip-types（导入 sync.ts 纯函数）。
+node --experimental-strip-types --no-warnings scripts/gui-1220-vault-switch-sync.mjs 9510 9511
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432

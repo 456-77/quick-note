@@ -101,6 +101,7 @@ console.log("同步状态（本机文件，内含凭据，绝不进仓库）\n")
     {
       ...DEFAULT_SYNC_STATE,
       vault: "D:/notes",
+      vaultName: "旧仓库云端名",
       cursor: 7,
       hashes: { "a.md": "h" },
       lastSyncAt: 5,
@@ -115,6 +116,24 @@ console.log("同步状态（本机文件，内含凭据，绝不进仓库）\n")
   check(Object.keys(otherVault.hashes).length === 0, "换仓库后哈希清空");
   check(otherVault.lastSyncAt === 0, "换仓库后「上次同步时间」归零");
   check(otherVault.vault === "D:/other", "记下新仓库");
+  check(
+    otherVault.vaultName === "",
+    "换仓库后云端仓库名清空（不带旧仓库名，否则新仓库会同步到旧仓库的云端仓库）",
+  );
+  check(
+    adaptStateToVault(
+      { ...DEFAULT_SYNC_STATE, vault: "D:/notes", vaultName: "自定义云端名" },
+      "d:\\NOTES\\",
+    ).vaultName === "自定义云端名",
+    "同一仓库重开（路径写法不同）保留自定义云端仓库名",
+  );
+  check(
+    adaptStateToVault(
+      { ...DEFAULT_SYNC_STATE, vault: "", vaultName: "旧共享残留" },
+      "D:/other",
+    ).vaultName === "旧共享残留",
+    "state.vault 为空（首次使用）不算换仓库，原字段保持",
+  );
   check(
     otherVault.serverUrl === "http://x" &&
       otherVault.username === "u" &&

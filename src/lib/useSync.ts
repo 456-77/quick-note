@@ -150,8 +150,24 @@ export function useSync(options: {
   const todoSnapshotRef = useRef(todoSnapshot);
   const mergeRef = useRef(mergeTodoSnapshot);
   const noticeRef = useRef(notice);
-  /** 待处理的落盘（合并连续改动）。 */
-  const saveTimerRef = useRef<number | null>(null);
+  /**
+   * 待落盘的状态快照（按仓库键分桶）。条目在调度时就绑定好仓库键与序列化文本，
+   * 到点永远写自己那份 `sync-state-<key>.json`。
+   *
+   * 0.40.5 切仓库串台修复：此前是单个 300ms 防抖定时器 + 定时器里现读
+   * `stateRef.current` / `vaultRef.current`。切换仓库的瞬间，旧仓库引擎的同步轮
+   * 收尾（finally persist）或卸载 flush 会把**旧仓库的状态**写进**新仓库**的
+   * 状态文件、并把旧状态灌回内存——新仓库随后带着旧仓库的云端仓库名/游标/哈希/
+   * 待裁决冲突去同步，表现为「切换仓库后自动同步了原来仓库的内容」。
+   */
+  const pendingStateSavesRef = useRef(
+    new Map<string, { timer: number; text: string; vaultPath: string }>(),
+  );
+  /** 账号级共享薄配置的待落盘快照（只由当前仓库/无仓库时的状态触发）。 */
+  const pendingSharedRef = useRef<{ timer: number | null; state: SyncDeviceState | null }>({
+    timer: null,
+    state: null,
+  });
 
   useEffect(() => {
     folderRef.current = folder;
@@ -167,71 +183,139 @@ export function useSync(options: {
   }, [notice]);
 
   /**
-   * 状态落盘。合并 300ms 内的连续改动——同步一轮可能更新几十个文件的哈希。
+   * 账号级配置（服务端/账号/refreshToken/各仓库开关）写共享薄文件
+   * `sync-state.json`：读旧合并再写（别的窗口记下的仓库开关不丢），失败只影响
+   * 其他窗口/仓库继承配置，不值得一提。
+   */
+  const writeSharedConfig = useCallback((snapshot: SyncDeviceState) => {
+    void (async () => {
+      try {
+        let shared: Partial<SyncDeviceState> = {};
+        const current = await syncStateLoad();
+        if (current) {
+          try {
+            shared = JSON.parse(current) as Partial<SyncDeviceState>;
+          } catch {
+            shared = {};
+          }
+        }
+        await syncStateSave(
+          JSON.stringify(
+            {
+              vault: snapshot.vault,
+              serverUrl: snapshot.serverUrl,
+              username: snapshot.username,
+              password: snapshot.password,
+              scope: snapshot.scope,
+              // 0.33.1：vaultName 不进共享配置——它按仓库走各自的状态文件
+              refreshToken: snapshot.refreshToken,
+              enabledByVault: { ...(shared.enabledByVault ?? {}), ...snapshot.enabledByVault },
+            },
+            null,
+            2,
+          ),
+        );
+      } catch {
+        // 配置薄文件写不进去：各仓库自己的状态文件仍然完整
+      }
+    })();
+  }, []);
+
+  /** 立即落盘所有待写的状态文件与共享配置（切换/重读仓库前调用）。 */
+  const flushPendingSaves = useCallback(() => {
+    for (const [key, pending] of [...pendingStateSavesRef.current]) {
+      window.clearTimeout(pending.timer);
+      pendingStateSavesRef.current.delete(key);
+      const vaultPath = pending.vaultPath;
+      void syncStateSaveFor(key, pending.text).then(
+        () => {
+          if (sameVaultPath(vaultPath, vaultRef.current ?? "")) setSaveError(null);
+        },
+        (e) => {
+          if (sameVaultPath(vaultPath, vaultRef.current ?? "")) {
+            setSaveError(`保存同步状态失败：${e}`);
+          }
+        },
+      );
+    }
+    const shared = pendingSharedRef.current;
+    if (shared.timer !== null) {
+      window.clearTimeout(shared.timer);
+      pendingSharedRef.current = { timer: null, state: null };
+      if (shared.state) writeSharedConfig(shared.state);
+    }
+  }, [writeSharedConfig]);
+
+  /**
+   * 状态落盘（按仓库分流）。合并 300ms 内的连续改动——同步一轮可能更新几十个
+   * 文件的哈希。
    *
    * 0.27 起按仓库拆成 `sync-state-<key>.json`（多窗口=多进程，此前共用一份
    * `sync-state.json` 互相覆写，游标回退导致全量重拉、冲突横幅反复出现）；
-   * 账号级配置（服务端/账号/refreshToken/各仓库开关）另写一份**共享薄文件**
-   * 到原来的 `sync-state.json` 位置，配置在任何一个窗口改都全局生效。
+   * 账号级配置另写一份**共享薄文件**到原来的 `sync-state.json` 位置。
+   *
+   * 0.40.5：只有 `vaultPath` 仍是当前仓库时才更新内存镜像、UI 状态与共享配置；
+   * 切走后旧引擎迟到的 persist 只写它自己的状态文件，绝不染指新仓库。快照在调用
+   * 此刻序列化并绑定仓库键——切换后防抖到点也不会写错文件。
    */
-  const persist = useCallback(async (next: SyncDeviceState) => {
-    stateRef.current = next;
-    setState({ ...next });
-    setLastSyncAt(next.lastSyncAt);
-    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      saveTimerRef.current = null;
-      const snapshot = stateRef.current;
-      const key = vaultRef.current ? vaultStateKey(vaultRef.current) : null;
-      const write = key
-        ? syncStateSaveFor(key, JSON.stringify(snapshot, null, 2))
-        : syncStateSave(JSON.stringify(snapshot, null, 2));
-      void write.then(
-        () => setSaveError(null),
-        // 只警告，**不停同步**（engineToken 与 stateError 都不动）：
-        // 游标与哈希还在内存里，这一轮同步是有效的，只是重启后会退回上次落盘的状态
-        // ——那是"多拉一次"的代价，比"写到一半就不同步了"轻得多。
-        (e) => setSaveError(`保存同步状态失败：${e}`),
-      );
-      // 共享配置薄文件：读旧合并再写（别的窗口记下的仓库开关不丢），失败只影响
-      // 其他窗口/仓库继承配置，不值得一提。
-      void (async () => {
-        try {
-          let shared: Partial<SyncDeviceState> = {};
-          const current = await syncStateLoad();
-          if (current) {
-            try {
-              shared = JSON.parse(current) as Partial<SyncDeviceState>;
-            } catch {
-              shared = {};
-            }
-          }
-          await syncStateSave(
-            JSON.stringify(
-              {
-                vault: snapshot.vault,
-                serverUrl: snapshot.serverUrl,
-                username: snapshot.username,
-                password: snapshot.password,
-                scope: snapshot.scope,
-                // 0.33.1：vaultName 不进共享配置——它按仓库走各自的状态文件
-                refreshToken: snapshot.refreshToken,
-                enabledByVault: { ...(shared.enabledByVault ?? {}), ...snapshot.enabledByVault },
-              },
-              null,
-              2,
-            ),
+  const persistFor = useCallback(
+    (vaultPath: string, next: SyncDeviceState) => {
+      const currentVault = vaultRef.current;
+      const isCurrent =
+        vaultPath !== "" && currentVault !== null && sameVaultPath(vaultPath, currentVault);
+      const isActiveState = isCurrent || (currentVault === null && vaultPath === "");
+      if (isActiveState) {
+        stateRef.current = next;
+        setState({ ...next });
+        setLastSyncAt(next.lastSyncAt);
+      }
+      if (vaultPath !== "") {
+        const key = vaultStateKey(vaultPath);
+        const text = JSON.stringify(next, null, 2);
+        const previous = pendingStateSavesRef.current.get(key);
+        if (previous) window.clearTimeout(previous.timer);
+        const timer = window.setTimeout(() => {
+          const entry = pendingStateSavesRef.current.get(key);
+          if (!entry) return;
+          pendingStateSavesRef.current.delete(key);
+          void syncStateSaveFor(key, entry.text).then(
+            () => {
+              if (sameVaultPath(entry.vaultPath, vaultRef.current ?? "")) setSaveError(null);
+            },
+            // 只警告，**不停同步**（engineToken 与 stateError 都不动）：
+            // 游标与哈希还在内存里，这一轮同步是有效的，只是重启后会退回上次落盘的状态
+            // ——那是"多拉一次"的代价，比"写到一半就不同步了"轻得多。
+            (e) => {
+              if (sameVaultPath(entry.vaultPath, vaultRef.current ?? "")) {
+                setSaveError(`保存同步状态失败：${e}`);
+              }
+            },
           );
-        } catch {
-          // 配置薄文件写不进去：各仓库自己的状态文件仍然完整
-        }
-      })();
-    }, 300);
-  }, []);
+        }, 300);
+        pendingStateSavesRef.current.set(key, { timer, text, vaultPath });
+      }
+      // 账号级共享薄配置只反映当前仓库（或无仓库的引导页）的状态：切走后旧仓库
+      // 迟到的 persist 不能把旧账号/旧开关写回共享文件覆盖新仓库的改动。
+      if (isActiveState) {
+        const shared = pendingSharedRef.current;
+        if (shared.timer !== null) window.clearTimeout(shared.timer);
+        const timer = window.setTimeout(() => {
+          const snapshot = pendingSharedRef.current.state;
+          pendingSharedRef.current = { timer: null, state: null };
+          if (snapshot) writeSharedConfig(snapshot);
+        }, 300);
+        pendingSharedRef.current = { timer, state: next };
+      }
+    },
+    [writeSharedConfig],
+  );
 
   // ------------------------------------------------------------------ 读状态
 
   useEffect(() => {
+    // 切换/重读前把上一仓库的待落盘状态按各自键落干净（防抖窗口里的最后一次
+    // 落盘不能丢，也不能等切换后写错仓库）。
+    flushPendingSaves();
     vaultRef.current = vault;
     engineRef.current?.destroy();
     engineRef.current = null;
@@ -322,7 +406,7 @@ export function useSync(options: {
             `云端仓库名「${bad}」像本地路径（历史残留），已回落为「${defaultVaultName(vault)}」——否则会同步到另一个云端仓库`,
             "error",
           );
-          void persist(next);
+          void persistFor(vault, next);
         }
         stateRef.current = next;
         setState(next);
@@ -338,29 +422,66 @@ export function useSync(options: {
     return () => {
       cancelled = true;
     };
-  }, [vault, reloadToken]);
+  }, [vault, reloadToken, flushPendingSaves, persistFor]);
 
   // ------------------------------------------------------------------ 引擎
 
   useEffect(() => {
     const target = vault;
     if (!target || !ready || stateError) return;
+    // 切换仓库的瞬间 `ready` 可能还是上一仓库的 true（stateRef 里也还是上一仓库
+    // 的状态，per-vault 状态还在异步加载）：不能拿旧仓库的状态给新仓库建引擎。
+    if (!sameVaultPath(stateRef.current.vault, target)) return;
+
+    // 引擎生命周期内的配置/回调都要与它所属仓库绑定：切换仓库后旧引擎可能还在
+    // 收尾（同步轮 finally / destroy 的 flushPushes），此时这些 ref 已被新仓库
+    // 覆盖——不绑定的话它的请求会带着新仓库的云端仓库名/目录/待办去推旧仓库
+    // 的内容（0.40.5「切换仓库后同步了原来仓库内容」）。
+    const engineVault = target;
+    const isActive = () =>
+      sameVaultPath(stateRef.current.vault, engineVault) &&
+      sameVaultPath(vaultRef.current ?? "", engineVault);
+    const folderAtCreate = folderRef.current;
+    const excludedAtCreate = excludedPathsRef.current();
+    const virtualAtCreate = { [TODO_SYNC_PATH]: todoSnapshotRef.current() };
+    const vaultNameAtCreate = effectiveVaultName(
+      stateRef.current.vaultName,
+      defaultVaultName(engineVault),
+    );
 
     const host: SyncHost = {
-      getFolder: () => folderRef.current,
+      getFolder: () => (isActive() ? folderRef.current : folderAtCreate),
       // 0.39.22 防护：配置名像本地路径时回落文件夹名（见 sync.ts isPathLikeVaultName）
       getVaultName: () =>
-        effectiveVaultName(stateRef.current.vaultName, defaultVaultName(target)),
-      excludedSyncPaths: () => excludedPathsRef.current(),
-      getVirtualFiles: () => ({ [TODO_SYNC_PATH]: todoSnapshotRef.current() }),
-      mergeVirtualFile: (_path, content) => mergeRef.current(content),
+        isActive()
+          ? effectiveVaultName(stateRef.current.vaultName, defaultVaultName(engineVault))
+          : vaultNameAtCreate,
+      excludedSyncPaths: () => (isActive() ? excludedPathsRef.current() : excludedAtCreate),
+      getVirtualFiles: () =>
+        isActive() ? { [TODO_SYNC_PATH]: todoSnapshotRef.current() } : virtualAtCreate,
+      mergeVirtualFile: (_path, content) => (isActive() ? mergeRef.current(content) : false),
       onStatus: (kind, detail) => {
+        if (!isActive()) return;
         setStatus(kind);
         setError(detail ?? null);
       },
-      onNotice: (message, kind) => noticeRef.current(message, kind),
-      onConflicts: (items) => setConflicts(items),
-      persist,
+      onNotice: (message, kind) => {
+        if (isActive()) noticeRef.current(message, kind);
+      },
+      onConflicts: (items) => {
+        if (isActive()) setConflicts(items);
+      },
+      persist: async (next) => {
+        const current = engineRef.current;
+        const sameVaultNow =
+          sameVaultPath(stateRef.current.vault, engineVault) &&
+          sameVaultPath(vaultRef.current ?? "", engineVault);
+        // 当前引擎 → 正常更新内存 + 写盘。
+        // 已切到别的仓库的旧引擎 → 只写旧仓库自己的状态文件，不碰当前仓库。
+        // 同仓库但已被新引擎替换（设置改动 / 重置重建）→ 丢弃：它的旧状态会盖掉
+        // 刚改的配置（同仓库磁盘文件也是同一份）。
+        if (current === engine || !sameVaultNow) persistFor(engineVault, next);
+      },
     };
 
     const engine = new SyncEngine(target, stateRef.current, host);
@@ -378,26 +499,32 @@ export function useSync(options: {
       engine.destroy();
       if (engineRef.current === engine) engineRef.current = null;
     };
-  }, [vault, ready, stateError, engineToken, persist]);
+  }, [vault, ready, stateError, engineToken, persistFor]);
 
   // ------------------------------------------------------------------ 对外
 
   const updateConfig = useCallback(
     (patch: Partial<SyncConfig>) => {
+      const target = vaultRef.current;
+      if (target !== null && !sameVaultPath(stateRef.current.vault, target)) {
+        // 切换仓库后它的同步状态还在异步加载（stateRef 还是上一仓库的）：
+        // 此刻叠改动会拿旧仓库状态覆盖新仓库的状态文件，直接忽略。
+        return;
+      }
       // 状态对象在这里被整个换掉，所以引擎必须跟着重建——它还攥着旧对象，
       // 而它写回的游标与哈希要落在同一个对象上，否则会被下一次 persist 覆盖掉。
       const next = { ...stateRef.current, ...patch };
       // 开关是按仓库记的（切仓库时由 adaptStateToVault 恢复各仓库自己的选择）
-      if (typeof patch.enabled === "boolean" && vaultRef.current) {
+      if (typeof patch.enabled === "boolean" && target) {
         next.enabledByVault = {
           ...stateRef.current.enabledByVault,
-          [normalizeVaultKey(vaultRef.current)]: patch.enabled,
+          [normalizeVaultKey(target)]: patch.enabled,
         };
       }
-      void persist(next);
+      persistFor(target ?? "", next);
       setEngineToken((value) => value + 1);
     },
-    [persist],
+    [persistFor],
   );
 
   /**
@@ -493,7 +620,11 @@ export function useSync(options: {
    */
   const enabledForVault = useCallback(async (vaultPath: string): Promise<boolean> => {
     const key = normalizeVaultKey(vaultPath);
-    if (vaultRef.current && normalizeVaultKey(vaultRef.current) === key) {
+    if (
+      vaultRef.current &&
+      normalizeVaultKey(vaultRef.current) === key &&
+      sameVaultPath(stateRef.current.vault, vaultRef.current)
+    ) {
       return stateRef.current.enabled;
     }
     if (stateRef.current.enabledByVault[key] === true) return true;
@@ -579,13 +710,14 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
     setStateError(null);
     setSaveError(null);
     // 记下当前仓库：游标与哈希本来就是空的，vault 必须写上，否则下次启动会被当成"换了仓库"
-    void persist(adaptStateToVault({ ...DEFAULT_SYNC_STATE }, vaultRef.current ?? ""));
+    const target = vaultRef.current ?? "";
+    persistFor(target, adaptStateToVault({ ...DEFAULT_SYNC_STATE }, target));
     // 0.39.27：重建的引擎带墓碑守卫——哈希清空后「云端已删而本地还在」不能误删
     pendingHealRef.current = true;
     // 不走 reloadToken：内存里这一份就是全新的默认状态，再去读一遍磁盘只会读到
     // 那份坏文件（落盘还在防抖窗口里）
     setEngineToken((value) => value + 1);
-  }, [persist]);
+  }, [persistFor]);
 
   /** 从磁盘重读状态（读取失败是暂时的——文件被锁、盘刚挂上——就不该逼用户清空状态）。 */
   const reloadState = useCallback(() => setReloadToken((value) => value + 1), []);
@@ -606,8 +738,14 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
   }, []);
 
   const vaultName = useMemo(
-    () => effectiveVaultName(state.vaultName, defaultVaultName(vault ?? "")),
-    [state.vaultName, vault],
+    () =>
+      effectiveVaultName(
+        // 切换仓库的瞬间 state 还是上一仓库的加载结果：它不属于当前仓库，
+        // 不能拿它的云端仓库名当占位（加载完成后才是当前仓库自己的配置）
+        vault && sameVaultPath(state.vault, vault) ? state.vaultName : "",
+        defaultVaultName(vault ?? ""),
+      ),
+    [state.vaultName, state.vault, vault],
   );
 
   const config = useMemo<SyncConfig>(
@@ -622,8 +760,19 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
     [state],
   );
 
+  /**
+   * 对外暴露的 ready 必须确认「已加载的状态就是当前仓库的状态」：切换仓库的那一
+   * 次渲染里 `ready` 还是上一仓库的 true（重新加载的 effect 在提交后才把它置
+   * false），不拦的话调用方（开启同步 effect、设置页）会拿上一仓库的状态去操作
+   * 新仓库。stateError 时保持 true（让设置页显示错误并允许点重置）。
+   */
+  const effectiveReady =
+    ready &&
+    (stateError !== null ||
+      (vault !== null && sameVaultPath(stateRef.current.vault, vault)));
+
   return {
-    ready,
+    ready: effectiveReady,
     config,
     vaultName,
     status,
