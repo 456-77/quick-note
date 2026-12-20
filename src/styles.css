@@ -8915,14 +8915,17 @@ html.qn-mobile .ai-msg-tools {
 .ai-history-backdrop {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  /* 0.40.6（手机历史对话弹窗透图）：必须压在 .ai-panel-head（z-index:3）之上，
+     否则弹窗顶边与头部重叠时头部内容会从弹窗上透出来（弹窗原来的 z-index:2
+     反而低于头部）。背景不透明由上面的 var(--surface) 保证。 */
+  z-index: 5;
 }
 .ai-history {
   position: absolute;
   top: 40px;
   left: 6px;
   right: 6px;
-  z-index: 2;
+  z-index: 6;
   display: flex;
   flex-direction: column;
   max-height: 62%;

@@ -336,6 +336,10 @@ echo
 echo "=== 25v/35 12-21 补修：大量缺失附件自动续跑补下（130 个跨轮 100 额度/1.5s 自动续跑补齐/按轮文件名缓存） ==="
 # 自起实例 + 桩后端（独立 UDF+端口+临时仓库），结束时自清理；需要 strip-types。
 node --experimental-strip-types --no-warnings scripts/gui-1221-attachment-followup.mjs 9520 9521
+echo
+echo "=== 25w/35 12-21 移动端反馈：切仓库标签页按仓库隔离（不累积）/ 工具栏 / 按钮触发 slash 菜单 / AI 历史弹窗 z-index 与不透明背景 ==="
+# 自起实例（移动仿真：Android UA + 390x844 + 触屏），结束时自清理；需要 strip-types。
+node --experimental-strip-types --no-warnings scripts/gui-1222-mobile-fixes.mjs 9530
 
 echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="

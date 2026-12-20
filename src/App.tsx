@@ -233,7 +233,10 @@ interface VaultTabSession {
 }
 const vaultSessions = new Map<string, VaultTabSession>();
 const VAULT_SESSION_LIMIT = 6;
-const vaultSessionKey = (vault: string) => vault.replace(/[\\/]+$/, "").toLowerCase();
+// 0.40.6：仓库路径在启动/localStorage 是正斜杠、Rust list_vaults 返回原生反斜杠，
+// 两种写法要归一到同一个会话键（否则同一仓库的标签会话存/取分裂，切回恢复不到）。
+const vaultSessionKey = (vault: string) =>
+  vault.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 /** 目录筛选的存储键：仓库 → 被隐藏的一级目录列表（0.20 用户反馈：目录太多干扰阅读）。 */
 const HIDDEN_DIRS_KEY = "quicknote.tree.hiddenDirs";
 /** 0.38.7 ☰ 菜单自定义：默认展示的菜单项（id 集）。 */
@@ -5881,6 +5884,11 @@ export default function App() {
   const openNote = useCallback(
     async (path: string) => {
       if (!vault) return;
+      // 0.40.6（手机换仓库标签页累积上一个仓库的文件）：切换仓库后，切换前渲染的
+      // openNote 闭包 / 在途 readNote 回调不能把旧仓库的笔记塞进新仓库的标签与编辑器。
+      // 入口校验当前目录，await 后再按仓库代际校验。
+      if (!sameVaultDir(vault, vaultRef.current)) return;
+      const openEpoch = vaultEpochRef.current;
       // 0.32.2 分栏路由：标签唯一归属一栏——右栏的标签在右栏激活，左栏的在左栏
       // 激活；还没有标签的新文件落在**最后聚焦的窗格**（Obsidian 语义）。
       // 0.39.12 用户反馈「点击最近文件弹窗中的文件，文件打开位置不是鼠标聚焦的
@@ -5925,6 +5933,8 @@ export default function App() {
       } else if (splitDirtyRef.current) {
         await splitSaveRef.current();
       }
+      // 落盘等待期间切了仓库：放弃这次打开（别把旧仓库内容挂到新仓库标签上）
+      if (openEpoch !== vaultEpochRef.current) return;
       // 离开当前标签前把它的滚动位置留下（readNote 分支不走 activateTab 的捕获）：
       // 会话内存量 + 持久化阅读位置各记一份（0.31）。右栏的滚动由右栏装载
       // effect 在换激活时捕获，这里只管左栏。
@@ -5990,6 +6000,9 @@ export default function App() {
       }
       try {
         const note = await readNote(vault, path);
+        // 读盘期间切了仓库（或代际变了）→ 丢弃这次打开，否则旧仓库笔记会累积进
+        // 新仓库的 openTabs/编辑器（0.40.6 手机标签页累积根因）
+        if (openEpoch !== vaultEpochRef.current || !sameVaultDir(vault, vaultRef.current)) return;
         const stored = stateStore.current.get(path);
         if (stored) {
           // 标签已存在但后台文件被外部改过：与标签里的内容对账。
@@ -12767,6 +12780,26 @@ export default function App() {
             <div className="mobile-md-toolbar" aria-label="Markdown 工具栏">
               {(
                 [
+                  {
+                    label: "/",
+                    title: "快捷命令",
+                    run: () => {
+                      const view = viewRef.current;
+                      if (!view) return;
+                      const sel = view.state.selection.main;
+                      const line = view.state.doc.lineAt(sel.from);
+                      const before = view.state.sliceDoc(line.from, sel.from);
+                      // 0.40.6：slash 菜单只在行首或空白后的 `/` 触发（slashAnchorAt）——
+                      // 光标在文字中间时先补一个空格，否则点了 / 菜单不会弹出来。
+                      const insert = before.length > 0 && !/\s$/.test(before) ? " /" : "/";
+                      view.dispatch({
+                        changes: { from: sel.from, to: sel.to, insert },
+                        selection: { anchor: sel.from + insert.length },
+                        userEvent: "input.type",
+                      });
+                      view.focus();
+                    },
+                  },
                   { label: "H", title: "标题", run: () => viewRef.current && toggleHeading(viewRef.current, 1) },
                   { label: "B", title: "粗体", run: () => viewRef.current && toggleBold(viewRef.current) },
                   { label: "</>", title: "行内代码", run: () => viewRef.current && toggleInlineCode(viewRef.current) },
