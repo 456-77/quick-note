@@ -347,6 +347,21 @@ echo "=== 25x/36 12-21 响应式布局反馈：窗口缩窄时右栏内容不被
 node --experimental-strip-types --no-warnings scripts/gui-1221-sidebar-layout.mjs 9555
 
 echo
+echo "=== 25y/39 12-21 工时记录页：Ctrl+Alt+W 打开 / 自动发现 工时记录.md / 按天分组与工时统计 / 搜索排序 / 新增编辑删除写回（保留表外内容）/ 详情抽屉 / 定位 ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理；需要 strip-types。
+node --experimental-strip-types --no-warnings scripts/gui-1224-worklog.mjs 9556
+
+echo
+echo "=== 25z/39 12-21 AI 反馈：选中文本提问消息显式标注（卡片+请求带上下文+落盘） / 流式输出上滑不再被拉回底部（滚回底部恢复跟随） ==="
+# 自起实例 + mock 流式网关（独立 UDF+端口+临时仓库），结束时自清理。
+node --experimental-strip-types --no-warnings scripts/gui-1222-ai-context-scroll.mjs 9557
+
+echo
+echo "=== 25aa/39 12-21 功能栏摆放：右键图标设置放左/右边栏，点击在对应侧展开；偏好落盘/重载保持；至少保留一项 ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理。
+node --experimental-strip-types --no-warnings scripts/gui-1223-tab-placement.mjs 9558
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432

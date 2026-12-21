@@ -119,10 +119,23 @@ type ToolBlock = {
 };
 type Block = TextBlock | ToolBlock;
 
+/** 0.40.8 用户反馈「选中了文本进行提问，这里为什么不标注选中文本」：用户消息
+ *  旁边显式标注本次提问附带的选中文本。只存前段预览（完整文本已并进 content
+ *  发给模型，不重复落盘），length 用来提示还有多少字被折叠。 */
+type UserSelectionNote = { label: string; text: string; length: number };
+const MAX_SELECTION_NOTE_CHARS = 1200;
+
 /** 一轮对话。`display` = 输入框里用户真正写的内容；`content` 是发给模型的版本
  *  （可能追加了 @ 引用文件/选中文本），历史里保留它，后续追问还能看到上下文。 */
 type Turn =
-  | { role: "user"; content: string; display?: string; attachments?: AttachmentMeta[] }
+  | {
+      role: "user";
+      content: string;
+      display?: string;
+      attachments?: AttachmentMeta[];
+      /** 本轮附带的选中文本标注（0.40.8）。 */
+      selections?: UserSelectionNote[];
+    }
   /** elapsedMs：本轮从发问到收尾的耗时（0.39.44 用户需求「生成完后才有复制选项
    *  和生成时间」）；旧历史没有这个字段，渲染时不显示时间。
    *  finishedAt（0.39.55，12-10 用户反馈「这里改成工作时刻，而不是耗时」）：
@@ -314,6 +327,19 @@ function normalizeFileChange(value: unknown): FileChange | null {
   };
 }
 
+function normalizeSelectionNote(value: unknown): UserSelectionNote | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const text = typeof raw.text === "string" ? raw.text.slice(0, MAX_SELECTION_NOTE_CHARS) : "";
+  if (text === "") return null;
+  const label = typeof raw.label === "string" && raw.label.trim() !== "" ? raw.label : "选中文本";
+  const length =
+    typeof raw.length === "number" && Number.isFinite(raw.length) && raw.length > 0
+      ? Math.max(Math.trunc(raw.length), text.length)
+      : text.length;
+  return { label, text, length };
+}
+
 function normalizeTurn(value: unknown): Turn | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
@@ -323,11 +349,17 @@ function normalizeTurn(value: unknown): Turn | null {
           .map(normalizeAttachmentMeta)
           .filter((attachment): attachment is AttachmentMeta => attachment !== null)
       : undefined;
+    const selections = Array.isArray(raw.selections)
+      ? raw.selections
+          .map(normalizeSelectionNote)
+          .filter((note): note is UserSelectionNote => note !== null)
+      : undefined;
     return {
       role: "user",
       content: raw.content,
       display: typeof raw.display === "string" ? raw.display : undefined,
       attachments: attachments && attachments.length > 0 ? attachments : undefined,
+      selections: selections && selections.length > 0 ? selections : undefined,
     };
   }
   if (raw.role === "assistant" && typeof raw.content === "string") {
@@ -692,6 +724,33 @@ function AttachmentCard({
   );
 }
 
+/** 0.40.8 用户反馈「选中了文本进行提问，这里为什么不标注选中文本」：用户消息
+ *  上方的选中文本卡片——带「选中文本」标识 + 来源 label + 预览，长文本可展开。 */
+function UserSelectionNoteCard({ note }: { note: UserSelectionNote }) {
+  const [expanded, setExpanded] = useState(false);
+  const truncated = note.length > note.text.length;
+  const longEnough = note.text.length > 80 || truncated || note.text.includes("\n");
+  return (
+    <div className="ai-msg-selection" title={`选中文本：${note.label}`}>
+      <div className="ai-msg-selection-head">
+        <span className="ai-msg-selection-tag">选中文本</span>
+        <span className="ai-msg-selection-label">{note.label}</span>
+        <span className="ai-msg-selection-chars">{note.length} 字</span>
+      </div>
+      <div className={`ai-msg-selection-text${expanded ? " is-expanded" : ""}`}>{note.text}</div>
+      {longEnough && (
+        <button
+          type="button"
+          className="ai-msg-selection-toggle"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? "收起" : "展开"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export default function AiChatPanel({
   active,
   files,
@@ -853,6 +912,14 @@ export default function AiChatPanel({
   const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  /** 0.40.8 用户反馈「模型输出结果时，我想看前面的内容往上滑时，发现操作不了，
+   *  结果会不断被模型的输出拉下来」：只有原本就在底部时才跟随新内容滚动；
+   *  一旦用户上滑阅读历史就停止吸底，滚回底部后恢复跟随。
+   *  lastScrollTopRef + 方向判断：流式输出每 30~40ms 就高出几十像素，用户滚到
+   *  底部的滚动事件晚到几帧时距离可能已超过阈值；只要这次滚动是往下走且离底部
+   *  不远（160px 内）就恢复吸底，避免「滚到底了还被继续拉走」。 */
+  const stickBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   /** 上次是否激活：首次挂载就处于激活态（上次退出时右栏停在 AI）不抢焦点。 */
   const wasActiveRef = useRef(active);
@@ -1043,9 +1110,11 @@ export default function AiChatPanel({
     return () => window.clearTimeout(timer);
   }, [confirmState, settleConfirm]);
 
-  // 组件卸载（关窗）：中止所有运行中的请求，并把悬挂确认全部按拒绝收尾
+  // 组件卸载（关窗/0.40.8 摆放位置把 AI 面板移到另一侧时重挂）：中止所有运行
+  // 中的请求、按拒绝收尾悬挂确认，并把当前会话立即落盘（防抖未到就卸载会丢）。
   useEffect(
     () => () => {
+      saveSessions(storeRef.current.vault, storeRef.current.sessions, storeRef.current.activeId);
       for (const run of runsRef.current.values()) run.abort.abort();
       for (const pending of confirmQueueRef.current.splice(0)) {
         pending.resolve({ approved: false });
@@ -1078,6 +1147,7 @@ export default function AiChatPanel({
     const timer = window.setTimeout(() => {
       if (!isMobile()) inputRef.current?.focus();
     }, 40);
+    stickBottomRef.current = true;
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
     return () => window.clearTimeout(timer);
@@ -1098,9 +1168,17 @@ export default function AiChatPanel({
     return () => window.clearInterval(timer);
   }, [runningIds, session?.id]);
 
-  // 新消息 / 思考中占位 / 流式增量出现后滚到底
+  // 切换会话：回到该会话底部并恢复吸底
+  useEffect(() => {
+    stickBottomRef.current = true;
+    const list = listRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [session?.id]);
+
+  // 新消息 / 思考中占位 / 流式增量出现后滚到底——但用户上滑阅读历史时不抢滚动
   useEffect(() => {
     if (!active) return;
+    if (!stickBottomRef.current) return;
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
   }, [turns, runningIds, active]);
@@ -1400,11 +1478,21 @@ export default function AiChatPanel({
     }
     const baseTurns = editIndex !== null ? fullTurns.slice(0, editIndex) : fullTurns;
     const attached = chips;
+    const selectionNotes: UserSelectionNote[] | undefined =
+      attached.length > 0
+        ? attached.map((chip) => ({
+            label: chip.label,
+            text: chip.text.slice(0, MAX_SELECTION_NOTE_CHARS),
+            length: chip.text.length,
+          }))
+        : undefined;
     const picked = pickedRefs;
     const attachedFiles = attachments;
     const attachmentMeta = attachedFiles.map(({ name, mime, size, kind }) => ({ name, mime, size, kind }));
     const attachmentBlock = attachmentPromptBlock(attachedFiles);
     const display = text || "请查看这些附件。";
+    // 发送新问题必定回到会话底部（之前若上滑看历史，问了新问题也要看到新回复）
+    stickBottomRef.current = true;
     setInput("");
     setMention(null);
     setPickedRefs([]);
@@ -1427,6 +1515,7 @@ export default function AiChatPanel({
           content: display,
           display,
           attachments: attachmentMeta.length > 0 ? attachmentMeta : undefined,
+          selections: selectionNotes,
         },
         { role: "assistant", content: "", blocks: [] },
       ],
@@ -1466,6 +1555,7 @@ export default function AiChatPanel({
             content: enriched,
             display,
             attachments: attachmentMeta.length > 0 ? attachmentMeta : undefined,
+            selections: selectionNotes,
           };
         }
         return { ...current, turns: nextTurns };
@@ -2113,7 +2203,29 @@ export default function AiChatPanel({
         </>
       )}
 
-      <div className="ai-log" ref={listRef}>
+      <div
+        className="ai-log"
+        ref={listRef}
+        onScroll={() => {
+          const list = listRef.current;
+          if (!list) return;
+          const top = list.scrollTop;
+          const last = lastScrollTopRef.current;
+          // 位置没动（内容撑高后的重复 scroll 事件等）不改变吸底状态
+          if (Math.abs(top - last) < 0.5) return;
+          lastScrollTopRef.current = top;
+          const dist = list.scrollHeight - top - list.clientHeight;
+          if (dist <= 32) {
+            stickBottomRef.current = true;
+          } else if (top > last) {
+            // 向下滚：接近底部就恢复跟随（容忍流式增长的一两帧）
+            stickBottomRef.current = dist <= 160;
+          } else {
+            // 向上滚回看历史：停止吸底
+            stickBottomRef.current = false;
+          }
+        }}
+      >
         {turns.length === 0 && (
           <div className="ai-empty">
             输入问题开始对话。AI 可以读取/搜索当前仓库，写入前会先让你确认。
@@ -2194,6 +2306,13 @@ export default function AiChatPanel({
                 )
               ) : (
                 <>
+                  {(turn.selections?.length ?? 0) > 0 && (
+                    <div className="ai-msg-selection-row">
+                      {turn.selections!.map((note, selectionIndex) => (
+                        <UserSelectionNoteCard key={selectionIndex} note={note} />
+                      ))}
+                    </div>
+                  )}
                   {(turn.attachments?.length ?? 0) > 0 && (
                     <div className="ai-msg-attach-row">
                       {turn.attachments!.map((attachment, attachmentIndex) => (

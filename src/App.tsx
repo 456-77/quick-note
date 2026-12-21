@@ -16,6 +16,7 @@ import QuickTodoDialog from "./components/QuickTodoDialog";
 import AddWordDialog from "./components/AddWordDialog";
 import DdlDialog from "./components/DdlDialog";
 import LibraryManagerDialog, { type LibraryKind } from "./components/LibraryManagerDialog";
+import WorklogManagerDialog from "./components/WorklogManagerDialog";
 import JsonFormatDialog from "./components/JsonFormatDialog";
 import AiChatPanel from "./components/AiChatPanel";
 import TerminalPanel from "./components/TerminalPanel";
@@ -97,6 +98,22 @@ import {
 } from "./lib/noteBundle.ts";
 import { DEFAULT_DDL_PATH, functionalDirOf, legacyFunctionalPath } from "./lib/functionalFiles.ts";
 import { countTextLines } from "./lib/ai/changes.ts";
+import { createWorklogNote, replaceWorklogTable, type WorklogDay } from "./lib/worklog.ts";
+import {
+  DEFAULT_TAB_SIDES,
+  TAB_LABELS,
+  TAB_SIDES_KEY,
+  applyTabMove,
+  canMoveTab,
+  firstTabOnSide,
+  isLeftOriginTab,
+  isRightOriginTab,
+  normalizeTabSides,
+  tabsOnSide,
+  type FeatureTabKey,
+  type TabSide,
+  type TabSides,
+} from "./lib/tabPlacement.ts";
 import { menuRefClampedToViewport } from "./lib/menuClamp";
 import { bgSettingsFor, getSettings, onSettingsChange, updateBgSettings, updateSettings, takeLegacyAttachmentFolder, type Settings } from "./lib/settings";
 import { allBindings, COMMAND_KEYS, formatKey, matchCommand, onHotkeysChange } from "./lib/hotkeys";
@@ -255,6 +272,14 @@ const MOBILE_MENU_DEFAULT = [
 
 const MODE_KEY = "quicknote.mode";
 const SIDEBAR_KEY = "quicknote.sidebar";
+/** 左右功能栏各项的摆放位置（0.40.8，右键图标条可移到另一侧）。 */
+function readTabSides(): TabSides {
+  try {
+    return normalizeTabSides(JSON.parse(localStorage.getItem(TAB_SIDES_KEY) ?? "null"));
+  } catch {
+    return { ...DEFAULT_TAB_SIDES };
+  }
+}
 /** 停止输入多久后自动保存。写盘前会比较内容，未变则不触碰文件。 */
 const AUTOSAVE_DELAY = 1200;
 
@@ -629,17 +654,29 @@ export default function App() {
     refs: NoteAttachmentRef[];
     sources: string[];
   } | null>(null);
+  /** 左右功能栏各项的摆放位置（0.40.8 用户需求：右键图标条可设置放哪一侧）。 */
+  const [tabSides, setTabSides] = useState<TabSides>(readTabSides);
+  const tabSidesRef = useRef(tabSides);
+  useEffect(() => {
+    tabSidesRef.current = tabSides;
+  }, [tabSides]);
+  /** 图标条右键摆放菜单（哪一项、鼠标坐标）。 */
+  const [stripMenu, setStripMenu] = useState<{ key: FeatureTabKey; x: number; y: number } | null>(null);
   /**
-   * 右侧面板当前页签：日历 / 目录 / 统计。
-   *
-   * 布局与 Obsidian 对齐：文件树常驻左侧；围绕当前笔记的面板（日记、目录）
-   * 与知识库统计放右侧。
+   * 右侧面板当前页签（可为任意功能项——左栏项移到右边栏时也落在这里）。
+   * 初始值：持久化的 SIDEBAR_KEY 若仍属于右侧栏就用它，否则取右侧栏第一项。
    */
-  const [rightPanel, setRightPanel] = useState<"daily" | "outline" | "stats" | "vocab" | "ai" | "terminal">(() => {
+  const [rightPanel, setRightPanel] = useState<FeatureTabKey>(() => {
+    const sides = readTabSides();
     const stored = localStorage.getItem(SIDEBAR_KEY);
-    return stored === "outline" || stored === "stats" || stored === "vocab" || stored === "ai" || stored === "terminal"
-      ? stored
-      : "daily";
+    if (
+      stored &&
+      stored in DEFAULT_TAB_SIDES &&
+      sides[stored as FeatureTabKey] === "right"
+    ) {
+      return stored as FeatureTabKey;
+    }
+    return firstTabOnSide(sides, "right");
   });
   /**
    * 单词本代际（0.24 用户反馈：快捷键收词后右侧面板不刷新）：面板只靠 revision
@@ -686,8 +723,10 @@ export default function App() {
   );
   /** 全局命令面板（Ctrl+K）开关。 */
   const [paletteOpen, setPaletteOpen] = useState(false);
-  /** 左栏视图：知识库 / 收藏 / 最近 / 标签 / 工作文件。 */
-  const [leftView, setLeftView] = useState<"files" | "favorites" | "recents" | "tags" | "working" | "drafts">("files");
+  /** 左栏当前激活的功能项（默认知识库；可被右键摆放设置换成任意项）。 */
+  const [leftView, setLeftView] = useState<FeatureTabKey>(() => {
+    return firstTabOnSide(readTabSides(), "left", "files");
+  });
   /** 收藏的笔记（本机 localStorage，**按仓库分桶**：切换仓库各看各的收藏）。 */
   const [favorites, setFavorites] = useState<string[]>([]);
   /** 工作文件（0.39.31，按仓库分桶；右键文件/标签头加入，顺序即展示顺序）。 */
@@ -830,6 +869,13 @@ export default function App() {
   /** 语句库管理整页（0.35.3 四轮反馈：不再占用标签页外壳，Ctrl+Alt+K / Esc /
       菜单切换——与收件箱（Inbox）同一种页面形态）。 */
   const [libraryPageOpen, setLibraryPageOpen] = useState(false);
+  /** 工时记录整页（0.40.8 用户需求「类似语句库管理和速记管理页面，添加工时
+      记录页面」）：与速记管理/语句库同款全页形态，读写仓库内的工时记录笔记。 */
+  const [worklogPageOpen, setWorklogPageOpen] = useState(false);
+  const [worklogPath, setWorklogPath] = useState("");
+  const [worklogContent, setWorklogContent] = useState<string | null>(null);
+  const [worklogExists, setWorklogExists] = useState(false);
+  const [worklogLoading, setWorklogLoading] = useState(false);
   /** 开预览标签：已有同路径的标签就只激活它；标签栏常驻，点笔记随时切回。 */
   const openPreviewTab = useCallback((path: string) => {
     // 0.39.16 用户反馈「手机端打开预览文件时，会发生闪屏」：从编辑器/抽屉点开
@@ -1059,6 +1105,8 @@ export default function App() {
   } | null>(null);
   /** 工作区菜单对应的编辑器视图（右键时锁定，粘贴/全选按它执行）。 */
   const workspaceViewRef = useRef<EditorView | null>(null);
+  /** 右键最近所在的树面板侧（建/改名输入行按它决定渲染在左栏还是右栏）。 */
+  const treeActionSideRef = useRef<TabSide>("left");
   /** 固定的标签页路径（本机 localStorage 按仓库分桶）。固定 = 置顶显示、不可误关。 */
   const [pinnedTabs, setPinnedTabs] = useState<string[]>([]);
 
@@ -2383,9 +2431,13 @@ export default function App() {
     }
     // 都没开着：有未保存改动时先落盘（消费这次 back；再按一次才真正退出——
     // 落盘是异步的，evaluateJavascript 的同步判定等不了它）
-    // 0.38.7 用户反馈：全屏工作页（语句库管理/速记管理）返回键先退出页面
+    // 0.38.7 用户反馈：全屏工作页（语句库管理/速记管理/工时记录）返回键先退出页面
     if (libraryPageOpen) {
       setLibraryPageOpen(false);
+      return true;
+    }
+    if (worklogPageOpen) {
+      setWorklogPageOpen(false);
       return true;
     }
     if (captureManagerOpen) {
@@ -3394,7 +3446,11 @@ export default function App() {
    * 一轮 → 右缘 AI 图标红点 + Windows 任务栏 overlay；重新打开 AI 面板即清除。
    */
   const [aiUnread, setAiUnread] = useState(false);
-  const aiPanelVisible = !captureManagerOpen && !rightCollapsed && rightPanel === "ai";
+  const aiPanelVisible =
+    !captureManagerOpen &&
+    (isMobile() || tabSides.ai === "right"
+      ? !rightCollapsed && rightPanel === "ai"
+      : !leftCollapsed && leftView === "ai");
   useEffect(() => {
     if (aiPanelVisible && aiUnread) setAiUnread(false);
   }, [aiPanelVisible, aiUnread]);
@@ -3408,8 +3464,20 @@ export default function App() {
   // （快捷键/命令面板/⋯菜单），统一用 effect 互斥：语句库管理页开着时再开
   // Inbox → 关语句库页（反向的互斥已在 libraryManager 快捷键里）
   useEffect(() => {
-    if (captureManagerOpen) setLibraryPageOpen(false);
+    if (captureManagerOpen) {
+      setLibraryPageOpen(false);
+      setWorklogPageOpen(false);
+    }
   }, [captureManagerOpen]);
+  useEffect(() => {
+    if (libraryPageOpen) setWorklogPageOpen(false);
+  }, [libraryPageOpen]);
+  useEffect(() => {
+    if (worklogPageOpen) {
+      setCaptureManagerOpen(false);
+      setLibraryPageOpen(false);
+    }
+  }, [worklogPageOpen]);
 
   // 0.38.5：预览期药丸/底条常驻（底条 [N] 标签页是快速切换文件的入口，预览
   // 标签也已入册）。0.38.7 用户反馈「点击预览内容药丸可以隐藏，再次点击取
@@ -3804,7 +3872,7 @@ export default function App() {
     // 桌面侧栏「标签」视图与移动端抽屉「标签」分区（drawerView，0.34.0）共用
     // 这份索引——移动端只看 leftView 的话抽屉里永远扫不出来（0.35.3 用户反馈：
     // 手机标签面板一直显示「还没有标签」）
-    if ((leftView !== "tags" && drawerView !== "tags") || !vault) return;
+    if ((leftView !== "tags" && rightPanel !== "tags" && drawerView !== "tags") || !vault) return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       // 已有当前仓库的索引数据时**静默刷新**（不闪 loading）：扫描期间旧列表
@@ -3858,7 +3926,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [leftView, drawerView, vault, tagScanPathsKey, tagScanToken, settings.tagScanHeadLines]);
+  }, [leftView, rightPanel, drawerView, vault, tagScanPathsKey, tagScanToken, settings.tagScanHeadLines]);
 
   // 0.39.45 用户反馈「修改了文件的标签为什么标签栏没有更新」：全库索引只在
   // 进入标签视图 / 文件清单变化时扫描（见上），在标签视图下编辑当前笔记根本
@@ -3866,7 +3934,7 @@ export default function App() {
   // **增量刷新**：文档变更（revision 递增）后防抖 400ms，把主/分屏里打开的
   // 文件按实时 EditorState 重新计标签，只替换这两个 path 并重建聚合列表。
   useEffect(() => {
-    if ((leftView !== "tags" && drawerView !== "tags") || !vault) return;
+    if ((leftView !== "tags" && rightPanel !== "tags" && drawerView !== "tags") || !vault) return;
     const timer = window.setTimeout(() => {
       const view = viewRef.current;
       const split = splitViewRef.current;
@@ -3910,7 +3978,7 @@ export default function App() {
       });
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [revision, leftView, drawerView, vault]);
+  }, [revision, leftView, rightPanel, drawerView, vault]);
 
   /**
    * 从仪表盘移除某篇笔记的标签。三种存放位置各走各路（与 syncFirstHeading 同纪律）：
@@ -4500,6 +4568,79 @@ export default function App() {
       return `已从 ${path} 删除 ${deleted} 条语句`;
     },
     [libraryPathOf, loadDdlLibrary, refresh, syncLibraryNoteBuffers],
+  );
+
+  // ---------------------------------------------------------------- 工时记录页（0.40.8）
+  /** 解析当前仓库的工时记录笔记路径：设置优先，否则自动查找名为「工时记录.md」的笔记。 */
+  const resolveWorklogPath = useCallback(async (dir: string): Promise<string> => {
+    const configured = (getSettings().worklogFilePath ?? "").trim().replace(/\\/g, "/");
+    if (configured) return configured;
+    try {
+      const all = await listEntries(dir, true);
+      const hits = all.filter((entry) => !entry.isDir && /(^|\/)工时记录\.md$/i.test(entry.path));
+      if (hits.length > 0) {
+        const preferred = hits.find((entry) => entry.path === "工作文件/工作记录/工时记录.md");
+        const pick =
+          preferred ??
+          hits
+            .slice()
+            .sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path))[0];
+        return pick.path.replace(/\\/g, "/");
+      }
+    } catch {
+      // 列举失败按默认路径处理
+    }
+    return "工时记录.md";
+  }, []);
+
+  const loadWorklog = useCallback(async () => {
+    const dir = vaultRef.current;
+    if (!dir) return;
+    setWorklogLoading(true);
+    try {
+      const path = await resolveWorklogPath(dir);
+      const note = await readNoteOptional(dir, path);
+      setWorklogPath(path);
+      setWorklogContent(note?.content ?? null);
+      setWorklogExists(!!note);
+    } catch (e) {
+      setError(`读取工时记录失败：${e instanceof Error ? e.message : String(e)}`);
+      setWorklogContent(null);
+      setWorklogExists(false);
+    } finally {
+      setWorklogLoading(false);
+    }
+  }, [resolveWorklogPath]);
+
+  const openWorklogPage = useCallback(() => {
+    const dir = vaultRef.current;
+    if (!dir) {
+      notice("打开仓库后才能查看工时记录", "error");
+      return;
+    }
+    setCaptureManagerOpen(false);
+    setLibraryPageOpen(false);
+    setWorklogPageOpen(true);
+    void loadWorklog();
+  }, [loadWorklog, notice]);
+
+  /** 工时记录落盘：读最新文件（无则按模板新建）→ 只替换表格块 → 写回 → 刷状态/缓冲。 */
+  const saveWorklogDays = useCallback(
+    async (path: string, days: WorklogDay[]): Promise<string> => {
+      const dir = vaultRef.current;
+      if (!dir) throw new Error("打开仓库后才能保存工时记录");
+      const existing = await readNoteOptional(dir, path);
+      const base = existing?.content ?? createWorklogNote();
+      const next = replaceWorklogTable(base, days);
+      await writeFunctionalNote(dir, path, next, existing?.hasBom ?? false);
+      if (existing) syncLibraryNoteBuffers(path, existing.content, next);
+      setWorklogPath(path);
+      setWorklogContent(next);
+      setWorklogExists(true);
+      void refresh(dir);
+      return `已保存工时记录：${days.length} 天 → ${path}`;
+    },
+    [refresh, syncLibraryNoteBuffers],
   );
 
   /**
@@ -5328,6 +5469,7 @@ export default function App() {
       setPreviewTabsSplit([]);
       setActivePreviewSplit(null);
       setLibraryPageOpen(false);
+      setWorklogPageOpen(false);
       setSelectedPath(null);
       setTagDashTag(null);
       setTreeClipboard(null);
@@ -5996,6 +6138,7 @@ export default function App() {
       // 左栏激活紧挨其左侧的邻居——顺带防同文件同现两栏
       if (targetSide === "split") reassignLeftActiveAfterMove(path);
       setLibraryPageOpen(false);
+      setWorklogPageOpen(false);
       setCaptureManagerOpen(false);
       // 0.36.1：右栏开笔记 = 该栏预览让位（预览标签保留在右栏标签组可点回）
       // 已是这一栏的激活标签且没有外部改动：什么都不做（重置会丢光标位置）
@@ -6316,6 +6459,7 @@ export default function App() {
       // 预览让位在 openNote 里按**目标栏**做（0.39.12：无条件清左栏预览会把
       // 另一侧正看着的预览切走）
       setLibraryPageOpen(false);
+      setWorklogPageOpen(false);
       setSelectedPath(path);
       await openNote(path);
     },
@@ -6350,6 +6494,7 @@ export default function App() {
       if (side === "main") setActivePreview(null);
       else setActivePreviewSplit(null);
       setLibraryPageOpen(false);
+      setWorklogPageOpen(false);
       setCaptureManagerOpen(false);
       if (side === "split") {
         focusedPaneRef.current = "split";
@@ -6549,6 +6694,22 @@ export default function App() {
       // 在顶部，脚下却不是文件树——把分区卡和页签都带回文件列表
       setDrawerView("files");
       setLeftView("files");
+    } else {
+      // 0.40.8 摆放位置：知识库视图可能被移到右边栏——展开它所在的那一侧并切到它
+      const side = tabSidesRef.current.files;
+      treeActionSideRef.current = side;
+      if (side === "left") {
+        setLeftView("files");
+        setLeftCollapsed(false);
+      } else {
+        setRightPanel("files");
+        try {
+          localStorage.setItem(SIDEBAR_KEY, "files");
+        } catch {
+          // 尽力而为
+        }
+        setRightCollapsed(false);
+      }
     }
   }, []);
 
@@ -7166,10 +7327,74 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [mobileZen]);
 
-  const changeRightPanel = useCallback((next: "daily" | "outline" | "stats" | "vocab" | "ai" | "terminal") => {
+  const changeRightPanel = useCallback((next: FeatureTabKey) => {
     setRightPanel(next);
     localStorage.setItem(SIDEBAR_KEY, next);
   }, []);
+
+  /** 打开某个功能项：按摆放设置决定在左边栏还是右边栏展开；同时退出占栏的
+   *  Inbox。移动端不读取摆放偏好（沿用各面板在移动端的固定位置）。 */
+  const openFeatureTab = useCallback(
+    (key: FeatureTabKey) => {
+      setCaptureManagerOpen(false);
+      const side: TabSide = isMobile()
+        ? isRightOriginTab(key)
+          ? "right"
+          : "left"
+        : tabSidesRef.current[key];
+      if (side === "left") {
+        setLeftView(key);
+        setLeftCollapsed(false);
+      } else {
+        changeRightPanel(key);
+        setRightCollapsed(false);
+      }
+    },
+    [changeRightPanel],
+  );
+
+  /** 右键图标条「摆放位置」菜单：把功能项移到左边栏或右边栏。 */
+  const moveTabToSide = useCallback(
+    (key: FeatureTabKey, target: TabSide) => {
+      const sides = tabSidesRef.current;
+      const next = applyTabMove(sides, key, target);
+      if (!next) return;
+      const source = sides[key];
+      tabSidesRef.current = next;
+      setTabSides(next);
+      try {
+        localStorage.setItem(TAB_SIDES_KEY, JSON.stringify(next));
+      } catch {
+        // 尽力而为
+      }
+      const sourceActive = source === "left" ? leftView === key : rightPanel === key;
+      if (!sourceActive) return;
+      const visibleOnSource =
+        source === "left" ? !leftCollapsed : !rightCollapsed && !captureManagerOpen;
+      // 源侧切到同侧剩余的任意一项，避免停留在已不归属本侧的项上
+      const fallback = tabsOnSide(next, source)[0] ?? (source === "left" ? "files" : "daily");
+      if (source === "left") setLeftView(fallback);
+      else {
+        setRightPanel(fallback);
+        try {
+          localStorage.setItem(SIDEBAR_KEY, fallback);
+        } catch {
+          // 尽力而为
+        }
+      }
+      if (!visibleOnSource) return;
+      // 正在展示的这一项跟着摆放设置一起搬到目标侧并展开
+      if (target === "left") {
+        setLeftView(key);
+        setLeftCollapsed(false);
+      } else {
+        setCaptureManagerOpen(false);
+        changeRightPanel(key);
+        setRightCollapsed(false);
+      }
+    },
+    [changeRightPanel, leftCollapsed, leftView, rightCollapsed, rightPanel, captureManagerOpen],
+  );
 
   /** AI 面板「＋选中文本」：读取当前焦点窗格的选区（无选区/纯空白返回 null）。 */
   const getAiSelection = useCallback(() => {
@@ -7204,15 +7429,13 @@ export default function App() {
   }, [getAiSelection, vaultName]);
 
   /** 右键「添加到 AI 对话」：投递给面板（消费后变成输入框上方的选中文本 chip），
-   *  同时切到 AI 面板并展开右栏。 */
+   *  同时切到 AI 面板并展开它所在的那一侧。 */
   const attachAiContext = useCallback(
     (text: string, label: string) => {
       setAiPendingContext({ id: ++aiContextSeqRef.current, text, label });
-      setCaptureManagerOpen(false);
-      changeRightPanel("ai");
-      setRightCollapsed(false);
+      openFeatureTab("ai");
     },
-    [changeRightPanel],
+    [openFeatureTab],
   );
   const consumeAiContext = useCallback(() => setAiPendingContext(null), []);
 
@@ -7252,12 +7475,31 @@ export default function App() {
       （否则 radio sheet 的当前仓库高亮与「点了当前仓库」判断永远不中）。 */
   const normVaultPath = useCallback((p: string) => p.replace(/\\/g, "/").replace(/[\\/]+$/, ""), []);
 
-  // 移动端右抽屉只留 大纲/统计（日历/单词本搬去左抽屉分区，0.34.0）：持久化的
-  // 旧页签落在被搬走的分区上时纠正一次，避免右抽屉打开是空白
+  // 移动端右抽屉只留 大纲/统计/AI/终端（日历/单词本搬去左抽屉分区，0.34.0）：
+  // 持久化的旧页签/桌面摆放后落在其它项上时纠正，避免右抽屉打开是空白
   useEffect(() => {
     if (!isMobile()) return;
-    setRightPanel((prev) => (prev === "daily" || prev === "vocab" ? "outline" : prev));
+    setRightPanel((prev) =>
+      prev === "outline" || prev === "stats" || prev === "ai" || prev === "terminal"
+        ? prev
+        : "outline",
+    );
   }, []);
+
+  // 桌面：摆放设置变化/外部存储被改后，保证两侧激活项都归属当前一侧
+  useEffect(() => {
+    if (isMobile()) return;
+    if (tabSides[leftView] !== "left") setLeftView(firstTabOnSide(tabSides, "left"));
+    if (tabSides[rightPanel] !== "right") {
+      const next = firstTabOnSide(tabSides, "right");
+      setRightPanel(next);
+      try {
+        localStorage.setItem(SIDEBAR_KEY, next);
+      } catch {
+        // 尽力而为
+      }
+    }
+  }, [tabSides, leftView, rightPanel]);
 
   /**
    * 打开笔记并跳到指定行（全局搜索的「内容」结果用）；行号省略时只打开。
@@ -9312,6 +9554,18 @@ export default function App() {
         // 标签页外壳。再按一次（或 Esc）=回编辑器
         setLibraryPageOpen((value) => !value);
         setCaptureManagerOpen(false);
+        setWorklogPageOpen(false);
+      },
+      worklogManager: () => {
+        if (!vault) {
+          notice("打开仓库后才能查看工时记录", "error");
+          return;
+        }
+        if (worklogPageOpen) {
+          setWorklogPageOpen(false);
+          return;
+        }
+        openWorklogPage();
       },
       jsonPanel: () => {
         // 预填当前选区（有选区时）；面板内转换，写回时替换原选区/插入光标处
@@ -9321,15 +9575,13 @@ export default function App() {
         setJsonPanelOpen(true);
       },
       aiChat: () => {
-        // 0.39.37：AI 是右侧面板第五项（与日历/目录/统计/单词并列），不是独立
-        // 抽屉——Ctrl+Alt+I / 面板项 = 切到 AI 面板并展开右栏（Inbox 占栏时先退出）
-        setCaptureManagerOpen(false);
-        changeRightPanel("ai");
-        setRightCollapsed(false);
+        // 0.39.37：AI 是面板项；0.40.8 起按「摆放位置」设置决定在左栏还是右栏
+        // 打开（默认右侧面板——Ctrl+Alt+I / 面板项 = 切到 AI 并展开所在侧）
+        openFeatureTab("ai");
       },
     }),
     // 这些回调内部要么读 ref、要么函数式 setState，身份变化不会造成额外开销
-    [beginCreate, changeMode, openVault, insertAtCursor, gotoDocEnd, daily.today, notice, addWordToVocabulary, vault, openPalette, changeRightPanel, pasteNormalizedText],
+    [beginCreate, changeMode, openVault, insertAtCursor, gotoDocEnd, daily.today, notice, addWordToVocabulary, vault, openPalette, openFeatureTab, pasteNormalizedText, worklogPageOpen, openWorklogPage],
   );
 
   /** 编辑器内命令的统一分发：命令面板搜到的快捷键命令（标题/列表/行内代码等）从这里走。 */
@@ -9340,6 +9592,10 @@ export default function App() {
       // 把它们塞进了这个编辑器命令分发器，开头的 !view 早退吞成了静默无响应）
       if (id === "libraryManager") {
         shortcuts.libraryManager();
+        return;
+      }
+      if (id === "worklogManager") {
+        shortcuts.worklogManager();
         return;
       }
       if (id === "ddlCapture") {
@@ -9738,12 +9994,22 @@ export default function App() {
         setWorkspaceMenu(null);
         return;
       }
+      if (stripMenu) {
+        setStripMenu(null);
+        return;
+      }
       // 语句库整页：先让面板消费 Esc（关详情抽屉/菜单/批量态），不消费才回编辑器
       // （0.39 面板整体改成 Inbox 形态后，抽屉与弹层自己的 Esc 优先级更高）
       if (libraryPageOpen) {
         const esc = new CustomEvent("qn-library-esc", { cancelable: true });
         window.dispatchEvent(esc);
         if (!esc.defaultPrevented) setLibraryPageOpen(false);
+        return;
+      }
+      if (worklogPageOpen) {
+        const esc = new CustomEvent("qn-worklog-esc", { cancelable: true });
+        window.dispatchEvent(esc);
+        if (!esc.defaultPrevented) setWorklogPageOpen(false);
         return;
       }
       if (captureManagerOpen) {
@@ -9768,7 +10034,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [renaming, creating, menu, vaultMenu, tabMenu, headingMenu, aiSelMenu, workspaceMenu, workingGroupEditor, workingGroupPicker, workingGroupMenu, libraryPageOpen, captureManagerOpen, addWordDialog, ddlDialogOpen, rightTabPaths, cancelRename, cancelCreate, closeRightPane]);
+  }, [renaming, creating, menu, vaultMenu, tabMenu, headingMenu, aiSelMenu, workspaceMenu, stripMenu, workingGroupEditor, workingGroupPicker, workingGroupMenu, libraryPageOpen, worklogPageOpen, captureManagerOpen, addWordDialog, ddlDialogOpen, rightTabPaths, cancelRename, cancelCreate, closeRightPane]);
 
   /** 命令面板的动作清单在 verifyRoundTrip 之后定义（动作里引用了它）。 */
 
@@ -9822,6 +10088,7 @@ export default function App() {
       { id: "ai-chat", title: "AI 对话…", hint: keyHint("aiChat"), icon: "🤖", run: shortcuts.aiChat },
       { id: "recent-files", title: "最近文件…", hint: keyHint("recentFiles"), icon: "🕘", run: shortcuts.recentFiles },
       { id: "capture-manager", title: "速记管理（收件箱整理）", hint: keyHint("captureManager"), icon: "🗂️", run: shortcuts.captureManager },
+      { id: "worklog", title: "工时记录…", hint: keyHint("worklogManager"), icon: "⏱️", run: shortcuts.worklogManager },
       { id: "mode", title: mode === "live" ? "切换到源码模式" : "切换到实时预览", hint: keyHint("toggleMode"), icon: "🔀", run: shortcuts.toggleMode },
       { id: "left", title: leftCollapsed ? "展开文件栏" : "收起文件栏", hint: keyHint("toggleLeft"), icon: "◧", run: shortcuts.toggleLeft },
       { id: "right", title: rightCollapsed ? "展开右侧面板" : "收起右侧面板", hint: keyHint("toggleRight"), icon: "◨", run: shortcuts.toggleRight },
@@ -9844,7 +10111,7 @@ export default function App() {
           "newNote", "newDiary", "newFolder", "save", "gotoEnd", "quickCapture",
           "captureManager", "toggleMode", "toggleLeft", "toggleRight", "zen",
           "syncNow", "openVaultPicker", "openSettings", "palette",
-          "recentFiles", "quickTodo",
+          "recentFiles", "quickTodo", "worklogManager",
         ]);
         const icons: Record<string, string> = {
           heading1: "#", heading2: "#", heading3: "#", heading4: "#", heading5: "#", heading6: "#",
@@ -9854,6 +10121,7 @@ export default function App() {
           insertLink: "🔗",
           insertDate: "📅", insertTime: "🕐", toggleTags: "🏷️",
           libraryManager: "🗃️",
+          worklogManager: "⏱️",
         };
         return COMMAND_KEYS.filter((cmd) => !covered.has(cmd.id)).map((cmd) => ({
           id: `cmd-${cmd.id}`,
@@ -9935,8 +10203,12 @@ export default function App() {
   };
 
   // 0.34.0 移动端左抽屉分区化后，桌面侧栏与移动抽屉共用同一批内容组件——
-  // Props 只写一份，两个分支各取所需。
-  const renderTree = (view: "files" | "favorites" | "recents" | "working" | "drafts") => (
+  // Props 只写一份，两个分支各取所需。side 用于 0.40.8 摆放设置：树面板
+  // 可能在右边栏打开，右键菜单记下落点侧，新建/重命名输入行渲染在同一侧。
+  const renderTree = (
+    view: "files" | "favorites" | "recents" | "working" | "drafts",
+    side: TabSide = "left",
+  ) => (
     <FileTree
       entries={entries}
       activePath={current?.path ?? null}
@@ -9967,7 +10239,10 @@ export default function App() {
         void openEntry(p);
       }}
       onEntryClick={handleTreeEntryClick}
-      onContext={openContextMenu}
+      onContext={(p, isDir, x, y) => {
+        treeActionSideRef.current = side;
+        openContextMenu(p, isDir, x, y);
+      }}
       onReveal={(p) => void revealInExplorer(p)}
       onMoveEntry={(p, dest) => void moveTreeEntry(p, dest)}
       onCopyEntry={(p, dest) => void copyTreeTo(p, dest)}
@@ -10029,8 +10304,12 @@ export default function App() {
     />
   );
   // 移动端文件分区顶部的小页签（知识库/收藏/最近；标签升级成了独立分区）。
-  // 桌面持久化的 leftView 停在被搬走的「tags」/「working」上时归位到知识库。
-  const mobileLeftView = leftView === "tags" || leftView === "working" || leftView === "drafts" ? "files" : leftView;
+  // 0.40.8 起 leftView 可以是任意功能项（含右栏项/被移到右边栏的项），
+  // 移动端只认三个文件页签，其余一律归位知识库。
+  const mobileLeftView =
+    leftView === "files" || leftView === "favorites" || leftView === "recents"
+      ? leftView
+      : ("files" as const);
   // 抽屉底行的文件夹计数（Obsidian 图3：仓库名下挂「N 个文件, N 个文件夹」）
   const dirCount = useMemo(() => entries.filter((e) => e.isDir).length, [entries]);
   // 移动端抽屉分区清单（Obsidian 图3 底部卡）：文件列表/搜索/标签/单词本/日历
@@ -10060,6 +10339,7 @@ export default function App() {
     { id: "addword", label: "添加单词", icon: <IconLibrary size={17} />, run: () => shortcuts.addWordDialog() },
     { id: "inbox", label: "速记管理", icon: <IconClock size={17} />, run: () => setCaptureManagerOpen(true) },
     { id: "library", label: "语句库管理", icon: <IconDatabase size={17} />, run: () => shortcuts.libraryManager() },
+    { id: "worklog", label: "工时记录", icon: <IconBriefcase size={17} />, run: () => shortcuts.worklogManager() },
     {
       id: "sync",
       label: "立即同步",
@@ -10112,6 +10392,7 @@ export default function App() {
     showSettings ||
     captureManagerOpen ||
     libraryPageOpen ||
+    worklogPageOpen ||
     vaultChoice !== null ||
     addWordDialog !== null ||
     ddlDialogOpen ||
@@ -10124,15 +10405,345 @@ export default function App() {
     workingGroupEditor !== null ||
     workingGroupPicker !== null ||
     workingGroupMenu !== null ||
+    stripMenu !== null ||
     headingDialog !== null ||
     conflict !== null;
+
+  // ---------------------------------------------------------------- 0.40.8 功能项摆放
+  const featureTabDefs: Record<FeatureTabKey, { label: string; icon: React.ReactNode }> = {
+    files: { label: TAB_LABELS.files, icon: <IconLibrary size={17} /> },
+    favorites: { label: TAB_LABELS.favorites, icon: <IconStar size={17} /> },
+    working: { label: TAB_LABELS.working, icon: <IconBriefcase size={17} /> },
+    drafts: { label: TAB_LABELS.drafts, icon: <IconPenLine size={17} /> },
+    recents: { label: TAB_LABELS.recents, icon: <IconClock size={17} /> },
+    tags: { label: TAB_LABELS.tags, icon: <IconTag size={17} /> },
+    daily: { label: TAB_LABELS.daily, icon: <IconCalendar size={17} /> },
+    outline: { label: TAB_LABELS.outline, icon: <IconListTree size={17} /> },
+    stats: { label: TAB_LABELS.stats, icon: <IconChart size={17} /> },
+    vocab: { label: TAB_LABELS.vocab, icon: <IconLibrary size={17} /> },
+    ai: { label: TAB_LABELS.ai, icon: <IconSparkles size={17} /> },
+    terminal: { label: TAB_LABELS.terminal, icon: <IconTerminal size={17} /> },
+  };
+
+  const renderStripTab = (key: FeatureTabKey, side: TabSide) => {
+    const def = featureTabDefs[key];
+    const active =
+      side === "left"
+        ? !leftCollapsed && leftView === key
+        : !rightCollapsed && !captureManagerOpen && rightPanel === key;
+    const cls = isLeftOriginTab(key) ? "left-view-tab" : "sidebar-tab";
+    return (
+      <button
+        key={`${side}-${key}`}
+        type="button"
+        role="tab"
+        aria-selected={active}
+        className={`${cls}${active ? " is-on" : ""}`}
+        onClick={() => {
+          if (side === "left") {
+            if (active) setLeftCollapsed(true);
+            else {
+              setLeftView(key);
+              setLeftCollapsed(false);
+            }
+            return;
+          }
+          // Inbox 占栏时点任意图标 = 退出 Inbox 并落到该功能项——不能因为
+          // rightPanel 恰好等于目标就当成「已激活」再收起
+          const wasInbox = captureManagerOpen;
+          if (wasInbox) setCaptureManagerOpen(false);
+          if (!wasInbox && !rightCollapsed && rightPanel === key) setRightCollapsed(true);
+          else {
+            changeRightPanel(key);
+            setRightCollapsed(false);
+          }
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setStripMenu({ key, x: event.clientX, y: event.clientY });
+        }}
+        title={def.label}
+      >
+        {def.icon}
+        <span className="side-strip-label">{def.label}</span>
+        {key === "favorites" && visibleFavorites.length > 0 && (
+          <span className="side-strip-badge">
+            {visibleFavorites.length > 99 ? "99+" : visibleFavorites.length}
+          </span>
+        )}
+        {key === "ai" && aiUnread && (
+          <span className="side-strip-badge is-dot" title="AI 已完成回复" />
+        )}
+      </button>
+    );
+  };
+
+  const renderOutlinePanel = () => (
+    <OutlinePanel
+      getDoc={() => {
+        // 0.32 分屏可编辑：目录跟随「最后聚焦的窗格」——分屏聚焦时列分屏
+        // 编辑器自己的文档（实时状态），否则列主编辑器文档。
+        // 两侧都必须走 sliceDoc（facet 会把换行替换成文件自己的 CRLF），
+        // doc.toString() 永远输出 \n——CRLF 笔记 split 会失效、大纲全空
+        if (outlineFollow === "split" && splitActiveTab) {
+          const splitView = splitViewRef.current;
+          if (!splitView) return null;
+          return {
+            text: splitView.state.sliceDoc(0, splitView.state.doc.length),
+            lineBreak: splitView.state.lineBreak,
+          };
+        }
+        const view = viewRef.current;
+        if (!view) return null;
+        const state = view.state;
+        return { text: state.sliceDoc(0, state.doc.length), lineBreak: state.lineBreak };
+      }}
+      revision={revision}
+      pdfToc={outlinePdfToc}
+      activeKey={
+        outlinePdfToc
+          ? outlinePdfToc.path
+          : (outlineFollow === "split" ? activePreviewSplit : activePreview) || libraryPageOpen
+            ? null
+            : outlineFollow === "split"
+              ? splitActiveTab
+              : activeTab
+      }
+      cursorLine={outlineFollow === "split" ? splitCursorLine : cursorLine}
+      onMoveSection={moveOutlineSection}
+      onJump={(line) => {
+        if (outlineFollow === "split" && splitActiveTab) {
+          const splitView = splitViewRef.current;
+          if (!splitView) return;
+          const target = splitView.state.doc.line(
+            Math.min(Math.max(line + 1, 1), splitView.state.doc.lines),
+          );
+          splitView.dispatch({
+            selection: { anchor: target.from },
+            effects: EditorView.scrollIntoView(target.from, { y: "center" }),
+          });
+          splitView.focus();
+          return;
+        }
+        jumpToLine(line);
+      }}
+    />
+  );
+
+  const renderRightOriginPanel = (view: FeatureTabKey) => {
+    if (view === "daily") return calendarPanelEl;
+    if (view === "outline") return renderOutlinePanel();
+    if (view === "stats") {
+      return <StatsPanel entries={entries} daily={daily} onOpen={(p) => void openEntry(p)} />;
+    }
+    if (view === "vocab") return vocabPanelEl;
+    return null;
+  };
+
+  const renderAiPanel = (panelActive: boolean) => (
+    <AiChatPanel
+      active={panelActive}
+      files={aiRefFiles}
+      currentPath={current?.path ?? null}
+      vault={vault}
+      vaultName={vaultName ?? ""}
+      readFile={readAiRefFile}
+      onInsert={current ? insertAtCursor : null}
+      selectionAvailable={hasAiSelection}
+      getSelection={getAiSelection}
+      getAgentContext={getAgentContext}
+      isOpenPath={isAgentOpenPath}
+      openNote={(path) => void openNote(path)}
+      editorInsert={agentEditorInsert}
+      editorReplaceSelection={agentEditorReplaceSelection}
+      editorAppend={agentEditorAppend}
+      pendingContext={aiPendingContext}
+      onPendingConsumed={consumeAiContext}
+      onOpenSettings={() => {
+        setSettingsInitialSection("ai");
+        setShowSettings(true);
+      }}
+      onBackgroundDone={() => setAiUnread(true)}
+      weekInfo={(mondayISO) => {
+        const monday = moment(mondayISO, "YYYY-MM-DD", true).startOf("isoWeek");
+        const weekKey = isoWeekKey(monday);
+        const paths: string[] = [];
+        for (let offset = 0; offset < 7; offset += 1) {
+          const key = monday.clone().add(offset, "day").format(daily.settings.dateFormat);
+          for (const path of daily.dailyNotesOn(key)) {
+            if (!paths.includes(path)) paths.push(path);
+          }
+        }
+        return {
+          weekKey,
+          dailyPaths: paths,
+          weeklyPath: weeklyNotePath(daily.settings, weekKey),
+        };
+      }}
+    />
+  );
+
+  const renderTerminalPanel = (panelActive: boolean) => (
+    <TerminalPanel active={panelActive} vault={vault} vaultName={vaultName ?? ""} />
+  );
+  const terminalPanelVisible =
+    !captureManagerOpen &&
+    (isMobile() || tabSides.terminal === "right"
+      ? !rightCollapsed && rightPanel === "terminal"
+      : !leftCollapsed && leftView === "terminal");
+
+  /**
+   * 左侧来源的导航面板内容（知识库/收藏/工作文件/草稿/最近/标签）。
+   * 0.40.8 起可被摆到左侧或右侧：side 决定建/改名输入行只渲染在操作发起侧。
+   */
+  const renderLeftOriginPanel = (view: FeatureTabKey, side: TabSide) => {
+    if (!isLeftOriginTab(view)) return null;
+    const showInputRow =
+      (creating !== null || (renaming && renameOwner === "tree")) &&
+      treeActionSideRef.current === side;
+    const treeView = view as "files" | "favorites" | "working" | "drafts" | "recents";
+    return (
+      <>
+        <div className="panel-head">
+          <span className="panel-title">{TAB_LABELS[view]}</span>
+          {view === "files" && (
+            <>
+              <span className="panel-count" title="仓库内笔记数">{noteCount}</span>
+              <span className="spacer" />
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={!current && !activePreview && !activePreviewSplit}
+                onClick={revealCurrentNote}
+                title="定位当前文件：在文件树中展开并高亮"
+              >
+                <IconListTree size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={!vault}
+                onClick={() => beginCreate("diary")}
+                title="新建今天的日记（按日期命名）"
+              >
+                <IconCalendarPlus size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={!vault}
+                onClick={() => beginCreate("folder")}
+                title="新建文件夹"
+              >
+                <IconFolderPlus size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={!vault}
+                onClick={() => beginCreate("note")}
+                title="新建笔记（Ctrl+N）"
+              >
+                <IconPlus size={15} />
+              </button>
+            </>
+          )}
+        </div>
+        {view === "files" && (
+          <div className="sidebar-filter">
+            <IconSearch size={13} />
+            <input
+              type="text"
+              value={treeFilter}
+              placeholder="筛选笔记名…"
+              onChange={(event) => setTreeFilter(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setTreeFilter("");
+              }}
+            />
+            {treeFilter && (
+              <button
+                type="button"
+                className="icon-btn filter-clear"
+                onClick={() => setTreeFilter("")}
+                title="清除筛选"
+              >
+                <IconX size={11} />
+              </button>
+            )}
+            <button
+              type="button"
+              className={`icon-btn dir-filter-btn${hiddenDirs.size > 0 ? " has-filter" : ""}`}
+              onClick={() => setDirFilterOpen((value) => !value)}
+              title="目录筛选：只显示勾选的一级目录"
+            >
+              <IconFolder size={13} />
+            </button>
+            {!isMobile() && dirFilterOpen && (
+              <DirFilterPopover
+                dirs={topLevelDirs(entries)}
+                hiddenDirs={hiddenDirs}
+                onToggle={toggleHiddenDir}
+                onClose={() => setDirFilterOpen(false)}
+              />
+            )}
+          </div>
+        )}
+        {showInputRow && (
+          <div className="create-row">
+            <input
+              autoFocus
+              type="text"
+              value={draft}
+              placeholder={
+                renaming
+                  ? "新名称"
+                  : creating === "diary"
+                    ? "日记名字（今天：" + daily.today + "）"
+                    : creating === "note"
+                      ? "笔记名称，可写 子目录/名称"
+                      : "文件夹名称"
+              }
+              onChange={(event) => setDraft(event.target.value)}
+              onFocus={(event) => event.currentTarget.select()}
+              onKeyDown={(event) => {
+                if ((event.key === "Enter" || event.keyCode === 13) && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void (renaming ? submitRename() : submitCreate());
+                }
+                if (event.key === "Escape") (renaming ? cancelRename : cancelCreate)();
+              }}
+            />
+            <button
+              type="button"
+              className="icon-btn create-cancel"
+              title="取消"
+              aria-label="取消"
+              onClick={() => (renaming ? cancelRename() : cancelCreate())}
+            >
+              <IconX size={13} />
+            </button>
+            <div className="create-hint">
+              {renaming
+                ? `重命名 ${renaming.slice(renaming.lastIndexOf("/") + 1)} · Enter 确认 / Esc 取消`
+                : creating === "diary"
+                  ? `新建到 ${daily.settings.folder || "仓库根目录"} · 文件名 = 日期 + 空格 + 名字 · Enter 确认 / Esc 取消`
+                  : `新建到 ${createFolderOverride || createTargetFolder() || "仓库根目录"} · Enter 确认 / Esc 取消`}
+            </div>
+          </div>
+        )}
+        {view === "tags" ? tagDashboardEl : renderTree(treeView, side)}
+      </>
+    );
+  };
 
   return (
     <div
       className={`app${zen ? " zen" : ""}${captureManagerOpen ? " inbox-open" : ""}${
         /* 0.38.7 用户反馈「语句库管理面板这些药丸选项是不是应该不出现」：
            全屏工作页同收件箱口径，药丸/底条让位（关闭走面板 ✕ 或系统返回） */
-        libraryPageOpen ? " libpage-open" : ""
+        libraryPageOpen || worklogPageOpen ? " libpage-open" : ""
       }${
         /* 0.34.0 Obsidian 语义：任一抽屉开着时浮动药丸/底条整体让位（否则叠在
            抽屉页签与仓库底行上面）；CSS 由 .m-drawer-open 收走 */
@@ -11995,6 +12606,52 @@ export default function App() {
         </>
       )}
 
+      {/* 0.40.8：右键左右功能栏图标 → 设置这一项放在左边栏还是右边栏 */}
+      {stripMenu && (
+        <>
+          <div
+            className="menu-backdrop"
+            onClick={() => setStripMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setStripMenu(null);
+            }}
+          />
+          <div
+            className="context-menu strip-placement-menu"
+            ref={menuRefClampedToViewport(stripMenu.x, stripMenu.y)}
+            style={{ left: stripMenu.x, top: stripMenu.y }}
+            role="menu"
+            aria-label="功能栏摆放位置"
+          >
+            <div className="context-menu-caption">「{TAB_LABELS[stripMenu.key]}」摆放位置</div>
+            {(["left", "right"] as const).map((side) => {
+              const current = tabSides[stripMenu.key] === side;
+              const disabled = !current && !canMoveTab(tabSides, stripMenu.key, side);
+              return (
+                <button
+                  key={side}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={current}
+                  className={current ? "is-checked" : undefined}
+                  disabled={disabled}
+                  title={disabled ? "左边栏和右边栏至少各保留一个功能项" : undefined}
+                  onClick={() => {
+                    const key = stripMenu.key;
+                    setStripMenu(null);
+                    if (!current) moveTabToSide(key, side);
+                  }}
+                >
+                  {current ? "✓ " : ""}放在{side === "left" ? "左边栏" : "右边栏"}
+                  {disabled ? "（至少保留一项）" : ""}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+
       <div className={`body${leftCollapsed ? " left-collapsed" : ""}${rightCollapsed ? " right-collapsed" : ""}`}>
         {/* 移动端抽屉遮罩：任一侧栏打开时盖住内容，点击收起（桌面渲染了也被 CSS 隐藏？不——
             只在移动端渲染，桌面 DOM 不出现） */}
@@ -12012,45 +12669,10 @@ export default function App() {
                图标条（IDEA 工具窗语义）——图标条**常驻**（面板收起也不消失），
                点未激活图标=切到该视图并展开面板；点已激活图标=收起面板，再点
                同一图标=展开。按钮保留 left-view-tab 类 + 隐藏文字 span（视觉
-               只留图标，批测仍按 textContent 定位）。 */
+               只留图标，批测仍按 textContent 定位）。0.40.8：图标按摆放设置
+               渲染（右键图标可移到另一侧）。 */
             <div className="side-strip side-strip-left" role="tablist" aria-label="导航视图">
-              {([
-                { key: "files", label: "知识库", icon: <IconLibrary size={17} /> },
-                { key: "favorites", label: "收藏", icon: <IconStar size={17} /> },
-                { key: "working", label: "工作文件", icon: <IconBriefcase size={17} /> },
-                // 0.39.55（12-10 用户需求「新建一个功能标签，专门负责草稿」）
-                { key: "drafts", label: "草稿", icon: <IconPenLine size={17} /> },
-                { key: "recents", label: "最近", icon: <IconClock size={17} /> },
-                { key: "tags", label: "标签", icon: <IconTag size={17} /> },
-              ] as const).map((v) => {
-                const on = !leftCollapsed && leftView === v.key;
-                return (
-                  <button
-                    key={v.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={on}
-                    className={`left-view-tab${on ? " is-on" : ""}`}
-                    onClick={() => {
-                      if (on) {
-                        setLeftCollapsed(true);
-                      } else {
-                        setLeftView(v.key);
-                        setLeftCollapsed(false);
-                      }
-                    }}
-                    title={v.label}
-                  >
-                    {v.icon}
-                    <span className="side-strip-label">{v.label}</span>
-                    {v.key === "favorites" && visibleFavorites.length > 0 && (
-                      <span className="side-strip-badge">
-                        {visibleFavorites.length > 99 ? "99+" : visibleFavorites.length}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+              {tabsOnSide(tabSides, "left").map((key) => renderStripTab(key, "left"))}
             </div>
           )}
           <aside
@@ -12318,141 +12940,11 @@ export default function App() {
               </>
             ) : (
               <>
-          {/* 0.39.30：桌面视图页签迁到外缘图标条（IDEA 式，见 .side-strip）——
-              面板顶部只剩标题行；新建笔记/日记/文件夹只在知识库视图显示
-              （收藏/最近/标签用不到）。移动端抽屉的 .left-view 页签行不受影响。 */}
-          <div className="panel-head">
-            <span className="panel-title">
-              {leftView === "files" ? "知识库" : leftView === "favorites" ? "收藏" : leftView === "working" ? "工作文件" : leftView === "drafts" ? "草稿" : leftView === "recents" ? "最近" : "标签"}
-            </span>
-            {leftView === "files" && (
-              <>
-                <span className="panel-count" title="仓库内笔记数">{noteCount}</span>
-                <span className="spacer" />
-                <button
-                  type="button"
-                  className="icon-btn"
-                  disabled={!current && !activePreview && !activePreviewSplit}
-                  onClick={revealCurrentNote}
-                  title="定位当前文件：在文件树中展开并高亮"
-                >
-                  <IconListTree size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  disabled={!vault}
-                  onClick={() => beginCreate("diary")}
-                  title="新建今天的日记（按日期命名）"
-                >
-                  <IconCalendarPlus size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  disabled={!vault}
-                  onClick={() => beginCreate("folder")}
-                  title="新建文件夹"
-                >
-                  <IconFolderPlus size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  disabled={!vault}
-                  onClick={() => beginCreate("note")}
-                  title="新建笔记（Ctrl+N）"
-                >
-                  <IconPlus size={15} />
-                </button>
-              </>
-            )}
-          </div>
-          {leftView === "files" && (
-            <div className="sidebar-filter">
-              <IconSearch size={13} />
-              <input
-                type="text"
-                value={treeFilter}
-                placeholder="筛选笔记名…"
-                onChange={(event) => setTreeFilter(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") setTreeFilter("");
-                }}
-              />
-              {treeFilter && (
-                <button
-                  type="button"
-                  className="icon-btn filter-clear"
-                  onClick={() => setTreeFilter("")}
-                  title="清除筛选"
-                >
-                  <IconX size={11} />
-                </button>
-              )}
-              <button
-                type="button"
-                className={`icon-btn dir-filter-btn${hiddenDirs.size > 0 ? " has-filter" : ""}`}
-                onClick={() => setDirFilterOpen((value) => !value)}
-                title="目录筛选：只显示勾选的一级目录"
-              >
-                <IconFolder size={13} />
-              </button>
-              {!isMobile() && dirFilterOpen && (
-                <DirFilterPopover
-                  dirs={topLevelDirs(entries)}
-                  hiddenDirs={hiddenDirs}
-                  onToggle={toggleHiddenDir}
-                  onClose={() => setDirFilterOpen(false)}
-                />
-              )}
-            </div>
-          )}
-          {(creating || (renaming && renameOwner === "tree")) && (
-            <div className="create-row">
-              <input
-                autoFocus
-                type="text"
-                value={draft}
-                placeholder={
-                  renaming
-                    ? "新名称"
-                    : creating === "diary"
-                      ? "日记名字（今天：" + daily.today + "）"
-                      : creating === "note"
-                        ? "笔记名称，可写 子目录/名称"
-                        : "文件夹名称"
-                }
-                onChange={(event) => setDraft(event.target.value)}
-                onFocus={(event) => event.currentTarget.select()}
-                onKeyDown={(event) => {
-                  // 0.34.6：与移动端输入行同款兜底——keyCode 13 + 组词中不提交
-                  if ((event.key === "Enter" || event.keyCode === 13) && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    void (renaming ? submitRename() : submitCreate());
-                  }
-                  if (event.key === "Escape") (renaming ? cancelRename : cancelCreate)();
-                }}
-              />
-              <button
-                type="button"
-                className="icon-btn create-cancel"
-                title="取消"
-                aria-label="取消"
-                onClick={() => (renaming ? cancelRename() : cancelCreate())}
-              >
-                <IconX size={13} />
-              </button>
-              <div className="create-hint">
-                {renaming
-                  ? `重命名 ${renaming.slice(renaming.lastIndexOf("/") + 1)} · Enter 确认 / Esc 取消`
-                  : creating === "diary"
-                    ? `新建到 ${daily.settings.folder || "仓库根目录"} · 文件名 = 日期 + 空格 + 名字 · Enter 确认 / Esc 取消`
-                    : `新建到 ${createFolderOverride || createTargetFolder() || "仓库根目录"} · Enter 确认 / Esc 取消`}
-              </div>
-            </div>
-          )}
-          {leftView === "tags" ? tagDashboardEl : renderTree(leftView)}
+                {isLeftOriginTab(leftView)
+                  ? renderLeftOriginPanel(leftView, "left")
+                  : renderRightOriginPanel(leftView)}
+                {tabSides.ai === "left" && renderAiPanel(aiPanelVisible)}
+                {tabSides.terminal === "left" && renderTerminalPanel(terminalPanelVisible)}
               </>
             )}
         </aside>
@@ -12477,7 +12969,7 @@ export default function App() {
         <main className="editor-pane">
           {/* 笔记内容**常驻挂载**（Inbox 打开时仅 CSS 隐藏）：条件卸载会让一次性
               创建的 EditorView 附着在已销毁的 host div 上，返回笔记后编辑器空白 */}
-          <div className={`editor-pane-notes${captureManagerOpen || libraryPageOpen ? " is-hidden" : ""}`}>
+          <div className={`editor-pane-notes${captureManagerOpen || libraryPageOpen || worklogPageOpen ? " is-hidden" : ""}`}>
           {/* 0.32.2 Obsidian 式分栏：标签栏随窗格分成两段——左栏管自己的标签，
               右栏（开着时）有自己的标签栏；每个标签唯一归属一栏 */}
           <div
@@ -12526,6 +13018,7 @@ export default function App() {
                         setActivePreview(path);
                         setCaptureManagerOpen(false);
                         setLibraryPageOpen(false);
+                        setWorklogPageOpen(false);
                       }}
                       onContextMenu={(event) => {
                         // 0.39.9 用户反馈「右键右侧分屏的标签头出现原生弹窗」：预览
@@ -13016,6 +13509,27 @@ export default function App() {
               }}
             />
           )}
+          {/* 工时记录整页（0.40.8 用户需求：类似语句库管理/速记管理页面） */}
+          {worklogPageOpen && vault && (
+            <WorklogManagerDialog
+              path={worklogPath}
+              exists={worklogExists}
+              content={worklogContent}
+              loading={worklogLoading}
+              onClose={() => setWorklogPageOpen(false)}
+              onRefresh={() => void loadWorklog()}
+              onCreateNote={() => saveWorklogDays(worklogPath || "工时记录.md", [])}
+              onOpenNote={() => {
+                setWorklogPageOpen(false);
+                if (worklogPath) void openNoteAt(worklogPath);
+              }}
+              onJump={(line) => {
+                setWorklogPageOpen(false);
+                if (worklogPath) void openNoteAt(worklogPath, line);
+              }}
+              onSaveDays={(days) => saveWorklogDays(worklogPath || "工时记录.md", days)}
+            />
+          )}
           {captureManagerOpen && (
             <CaptureManager
               inboxVault={settings.quickCaptureVault}
@@ -13053,7 +13567,7 @@ export default function App() {
         )}
         <aside
           ref={rightSidebarRef}
-          className={`sidebar sidebar-right${rightSidebarResizing ? " is-resizing" : ""}`}
+          className={`sidebar sidebar-right${rightSidebarResizing ? " is-resizing" : ""}${!isMobile() && renderedRightSidebarWidth < SIDEBAR_NARROW_AT ? " is-narrow" : ""}`}
           style={
             {
               "--sidebar-width": `${renderedRightSidebarWidth}px`,
@@ -13088,175 +13602,66 @@ export default function App() {
                 日历 / 目录 / 统计 / AI / 终端在关闭 Inbox（Esc 或 ✕）后照常可用。
               </div>
             </div>
-          ) : (
+          ) : isMobile() ? (
             <>
-          {/* 0.39.30：桌面页签行迁到外缘图标条（见 .side-strip-right）——移动端
-              抽屉仍用这排页签（0.34.0：日历/单词本在移动端左抽屉，这里只留
-              目录/统计）。 */}
-          {isMobile() && (
-            <div className="sidebar-tabs" role="tablist" aria-label="右侧面板">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={rightPanel === "outline"}
-                className={`sidebar-tab${rightPanel === "outline" ? " is-on" : ""}`}
-                onClick={() => changeRightPanel("outline")}
-              >
-                <IconListTree size={13} />
-                目录
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={rightPanel === "stats"}
-                className={`sidebar-tab${rightPanel === "stats" ? " is-on" : ""}`}
-                onClick={() => changeRightPanel("stats")}
-              >
-                <IconChart size={13} />
-                统计
-              </button>
-              {/* 0.39.37：AI 对话进入右侧面板，移动端抽屉也给一个页签（与桌面图标条同源） */}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={rightPanel === "ai"}
-                className={`sidebar-tab${rightPanel === "ai" ? " is-on" : ""}`}
-                onClick={() => changeRightPanel("ai")}
-              >
-                <IconSparkles size={13} />
-                AI
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={rightPanel === "terminal"}
-                className={`sidebar-tab${rightPanel === "terminal" ? " is-on" : ""}`}
-                onClick={() => changeRightPanel("terminal")}
-              >
-                <IconTerminal size={13} />
-                终端
-              </button>
-            </div>
-          )}
-          {rightPanel === "daily" && !isMobile() && calendarPanelEl}
-          {rightPanel === "outline" && (
-            <OutlinePanel
-              getDoc={() => {
-                // 0.32 分屏可编辑：目录跟随「最后聚焦的窗格」——分屏聚焦时列分屏
-                // 编辑器自己的文档（实时状态），否则列主编辑器文档。
-                // 两侧都必须走 sliceDoc（facet 会把换行替换成文件自己的 CRLF），
-                // doc.toString() 永远输出 \n——CRLF 笔记 split 会失效、大纲全空
-                if (outlineFollow === "split" && splitActiveTab) {
-                  const splitView = splitViewRef.current;
-                  if (!splitView) return null;
-                  return {
-                    text: splitView.state.sliceDoc(0, splitView.state.doc.length),
-                    lineBreak: splitView.state.lineBreak,
-                  };
-                }
-                const view = viewRef.current;
-                if (!view) return null;
-                const state = view.state;
-                return { text: state.sliceDoc(0, state.doc.length), lineBreak: state.lineBreak };
-              }}
-              revision={revision}
-              // PDF 书签目录（0.39.17）：预览的 PDF 有书签时用 pdfToc 接管目录
-              // 面板（点条目跳页），md 大纲让位；无书签/非 PDF 预览维持空态
-              pdfToc={outlinePdfToc}
-              // 预览 pdf/docx 等文件时编辑器还装着上一篇 md，大纲继续显示它会误导
-              // （0.20 用户反馈"预览 pdf 时右侧目录还显示 md 的目录"），清空让空态接管。
-              // 0.39.54（12-09 反馈补充）：只判断**当前聚焦窗格**的预览——分屏时
-              // 左栏是预览、右栏是 md 且右栏聚焦，旧逻辑看左栏 activePreview 恒非空，
-              // 目录永远空着（右栏 md 的大纲不显示）。
-              activeKey={
-                outlinePdfToc
-                  ? outlinePdfToc.path
-                  : (outlineFollow === "split" ? activePreviewSplit : activePreview) ||
-                      libraryPageOpen
-                    ? null
-                    : outlineFollow === "split"
-                      ? splitActiveTab
-                      : activeTab
-              }
-              cursorLine={outlineFollow === "split" ? splitCursorLine : cursorLine}
-              onMoveSection={moveOutlineSection}
-              onJump={(line) => {
-                // 分屏模式下点击标题：在**分屏编辑器内**定位（0.32——此前只读时代
-                // 是在主编辑器重开该文件，会把并排的另一篇顶掉，用户明确不要）
-                if (outlineFollow === "split" && splitActiveTab) {
-                  const splitView = splitViewRef.current;
-                  if (!splitView) return;
-                  const target = splitView.state.doc.line(
-                    Math.min(Math.max(line + 1, 1), splitView.state.doc.lines),
-                  );
-                  splitView.dispatch({
-                    selection: { anchor: target.from },
-                    effects: EditorView.scrollIntoView(target.from, { y: "center" }),
-                  });
-                  splitView.focus();
-                  return;
-                }
-                jumpToLine(line);
-              }}
-            />
-          )}
-          {rightPanel === "stats" && (
-            <StatsPanel entries={entries} daily={daily} onOpen={(p) => void openEntry(p)} />
-          )}
-          {rightPanel === "vocab" && !isMobile() && vocabPanelEl}
+              <div className="sidebar-tabs" role="tablist" aria-label="右侧面板">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightPanel === "outline"}
+                  className={`sidebar-tab${rightPanel === "outline" ? " is-on" : ""}`}
+                  onClick={() => changeRightPanel("outline")}
+                >
+                  <IconListTree size={13} />
+                  目录
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightPanel === "stats"}
+                  className={`sidebar-tab${rightPanel === "stats" ? " is-on" : ""}`}
+                  onClick={() => changeRightPanel("stats")}
+                >
+                  <IconChart size={13} />
+                  统计
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightPanel === "ai"}
+                  className={`sidebar-tab${rightPanel === "ai" ? " is-on" : ""}`}
+                  onClick={() => changeRightPanel("ai")}
+                >
+                  <IconSparkles size={13} />
+                  AI
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightPanel === "terminal"}
+                  className={`sidebar-tab${rightPanel === "terminal" ? " is-on" : ""}`}
+                  onClick={() => changeRightPanel("terminal")}
+                >
+                  <IconTerminal size={13} />
+                  终端
+                </button>
+              </div>
+              {rightPanel === "outline" && renderOutlinePanel()}
+              {rightPanel === "stats" && (
+                <StatsPanel entries={entries} daily={daily} onOpen={(p) => void openEntry(p)} />
+              )}
             </>
+          ) : isLeftOriginTab(rightPanel) ? (
+            renderLeftOriginPanel(rightPanel, "right")
+          ) : (
+            renderRightOriginPanel(rightPanel)
           )}
-          {/* AI 对话（0.39.37 用户反馈「像已有的四个功能一样放到右侧面板」）。
-              与其他面板不同：常驻挂载、非激活时 display:none——切日历/目录、
-              甚至进 Inbox 再回来，会话与输入草稿都还在（对话是连续上下文） */}
-          <AiChatPanel
-            active={!captureManagerOpen && !rightCollapsed && rightPanel === "ai"}
-            files={aiRefFiles}
-            currentPath={current?.path ?? null}
-            vault={vault}
-            vaultName={vaultName ?? ""}
-            readFile={readAiRefFile}
-            onInsert={current ? insertAtCursor : null}
-            selectionAvailable={hasAiSelection}
-            getSelection={getAiSelection}
-            getAgentContext={getAgentContext}
-            isOpenPath={isAgentOpenPath}
-            openNote={(path) => void openNote(path)}
-            editorInsert={agentEditorInsert}
-            editorReplaceSelection={agentEditorReplaceSelection}
-            editorAppend={agentEditorAppend}
-            pendingContext={aiPendingContext}
-            onPendingConsumed={consumeAiContext}
-            onOpenSettings={() => {
-              setSettingsInitialSection("ai");
-              setShowSettings(true);
-            }}
-            onBackgroundDone={() => setAiUnread(true)}
-            weekInfo={(mondayISO) => {
-              // 0.39.46：read_week_diaries 的素材通道（日记路径 + 周记目标路径）
-              const monday = moment(mondayISO, "YYYY-MM-DD", true).startOf("isoWeek");
-              const weekKey = isoWeekKey(monday);
-              const paths: string[] = [];
-              for (let offset = 0; offset < 7; offset += 1) {
-                const key = monday.clone().add(offset, "day").format(daily.settings.dateFormat);
-                for (const path of daily.dailyNotesOn(key)) {
-                  if (!paths.includes(path)) paths.push(path);
-                }
-              }
-              return {
-                weekKey,
-                dailyPaths: paths,
-                weeklyPath: weeklyNotePath(daily.settings, weekKey),
-              };
-            }}
-          />
-          {/* 终端面板（0.39.47 用户需求「右边栏添加终端功能」）：与 AI 面板同样
-              常驻挂载，切走再回来输出还在（只有会话内内存，不持久化） */}
-          <TerminalPanel
-            active={!captureManagerOpen && !rightCollapsed && rightPanel === "terminal"}
-            vault={vault}
-            vaultName={vaultName ?? ""}
-          />
+          {/* AI 对话常驻挂载、非激活时 display:none（会话与输入草稿跨面板切换保留）；
+              0.40.8 起它的归属侧由右键摆放设置决定 */}
+          {(isMobile() || tabSides.ai === "right") && renderAiPanel(aiPanelVisible)}
+          {/* 终端面板常驻挂载，同上 */}
+          {(isMobile() || tabSides.terminal === "right") &&
+            renderTerminalPanel(terminalPanelVisible)}
         </aside>
         {!isMobile() && (
           /* 0.39.30 用户反馈「修改左右侧边栏的ui布局，参考idea方式」：右缘竖向
@@ -13264,48 +13669,7 @@ export default function App() {
              收起面板。Inbox（速记管理）占住右栏时图标条仍在（无激活项），点
              任意图标=退出 Inbox 并落到对应面板。 */
           <div className="side-strip side-strip-right" role="tablist" aria-label="右侧面板">
-            {([
-              { key: "daily", label: "日历", icon: <IconCalendar size={17} /> },
-              { key: "outline", label: "目录", icon: <IconListTree size={17} /> },
-              { key: "stats", label: "统计", icon: <IconChart size={17} /> },
-              { key: "vocab", label: "单词", icon: <IconLibrary size={17} /> },
-              // 0.39.37 用户反馈「像已有的四个功能一样放到右侧面板」：AI 是第五项
-              { key: "ai", label: "AI", icon: <IconSparkles size={17} /> },
-              { key: "terminal", label: "终端", icon: <IconTerminal size={17} /> },
-            ] as const).map((v) => {
-              const on = !rightCollapsed && !captureManagerOpen && rightPanel === v.key;
-              return (
-                <button
-                  key={v.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={on}
-                  className={`sidebar-tab${on ? " is-on" : ""}`}
-                  onClick={() => {
-                    // Inbox 占栏时点任意图标 = 退出 Inbox 并落到该面板——不能因为
-                    // rightPanel 恰好等于目标就当成「已激活」再收起（旧逻辑在
-                    // rightPanel 命中时会出现点了图标反而收回右栏）
-                    const wasInbox = captureManagerOpen;
-                    if (wasInbox) setCaptureManagerOpen(false);
-                    if (!wasInbox && !rightCollapsed && rightPanel === v.key) {
-                      setRightCollapsed(true);
-                    } else {
-                      changeRightPanel(v.key);
-                      setRightCollapsed(false);
-                    }
-                  }}
-                  title={v.label}
-                >
-                  {v.icon}
-                  <span className="side-strip-label">{v.label}</span>
-                  {/* 0.39.55（12-10 用户反馈「收起 agent 面板，后台执行完后这里
-                      展示一个红点」）：AI 后台完成未读 */}
-                  {v.key === "ai" && aiUnread && (
-                    <span className="side-strip-badge is-dot" title="AI 已完成回复" />
-                  )}
-                </button>
-              );
-            })}
+            {tabsOnSide(tabSides, "right").map((key) => renderStripTab(key, "right"))}
           </div>
         )}
       </div>

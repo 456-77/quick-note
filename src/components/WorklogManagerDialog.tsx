@@ -1,0 +1,944 @@
+/**
+ * 工时记录（0.40.8 用户需求「类似语句库管理和速记管理页面，添加工时记录页面」）。
+ *
+ * 结构沿用 Inbox / 语句库管理的整页形态（cm-root / cm-head / cm-toolbar /
+ * cm-list / cm-drawer）：页头标题 + 统计 + 搜索 + 刷新/⋯/关闭；工具栏
+ * 「＋ 新增工时」+ 排序 + 计数；列表按日期展示每天（日期 + 星期 + 当天合计 +
+ * 各条目工时/多行内容）；点日期开详情抽屉；新增/编辑用弹窗（日期、当天工时、
+ * 条目列表）；删除两步确认。
+ *
+ * 数据全部来自仓库内的工时记录笔记（`worklog.ts` 解析/写回）；落盘由 App 的
+ * onSaveDays 完成（读最新文件→只替换表格块→写回→刷新），组件不做 IO。
+ */
+
+import { useEffect, useMemo, useState } from "react";
+import { IconListTree, IconRefresh, IconX } from "./icons";
+import {
+  parseWorklogNote,
+  sortWorklogDays,
+  sumWorklogHours,
+  todayWorklogLabel,
+  worklogContentToLines,
+  worklogDayHours,
+  worklogLinesToContent,
+  worklogSearchText,
+  worklogWeekday,
+  type WorklogDay,
+  type WorklogItem,
+} from "../lib/worklog";
+
+type SortKey = "newest" | "oldest" | "note";
+type Toast = { text: string; kind: "ok" | "error" } | null;
+
+const SORT_LABELS: Record<SortKey, string> = {
+  newest: "最新在前",
+  oldest: "最早在前",
+  note: "笔记顺序",
+};
+
+/** 小时数显示：整数不带小数，小数最多 2 位（4.5 → 4.5）。 */
+export function fmtHours(value: number): string {
+  return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+}
+
+/** 条目内容（`<br>` 存储）渲染成多行文本（React 节点，不解析 HTML）。 */
+function ContentLines({ content }: { content: string }) {
+  const lines = worklogContentToLines(content).split("\n");
+  return (
+    <>
+      {lines.map((line, index) => (
+        <span key={index}>
+          {line}
+          {index < lines.length - 1 && <br />}
+        </span>
+      ))}
+    </>
+  );
+}
+
+function dayCopyText(day: WorklogDay): string {
+  const lines = [`${day.date}${day.hours != null ? `  ${fmtHours(day.hours)}h` : ""}`];
+  for (const item of day.items) {
+    const head = item.hours != null ? `${fmtHours(item.hours)}h ` : "";
+    lines.push(`${head}${worklogContentToLines(item.content)}`);
+  }
+  return lines.join("\n");
+}
+
+interface EditItemDraft {
+  hours: string;
+  content: string;
+}
+
+interface EditorState {
+  mode: "add" | "edit";
+  /** 编辑时在 parsed.days 中的下标；新增为 null。 */
+  index: number | null;
+  originalDate?: string;
+}
+
+export default function WorklogManagerDialog({
+  path,
+  exists,
+  content,
+  loading,
+  onClose,
+  onRefresh,
+  onCreateNote,
+  onOpenNote,
+  onJump,
+  onSaveDays,
+}: {
+  /** 当前解析到的工时记录笔记路径（展示用）。 */
+  path: string;
+  /** 文件是否存在。 */
+  exists: boolean;
+  /** 文件内容；不存在时为 null。 */
+  content: string | null;
+  loading?: boolean;
+  onClose: () => void;
+  onRefresh: () => void;
+  /** 新建工时记录笔记（写入表头模板）。 */
+  onCreateNote: () => Promise<string>;
+  /** 在编辑器中打开工时记录笔记。 */
+  onOpenNote: () => void;
+  /** 关闭页面并在编辑器中定位到某一行（0 基）。 */
+  onJump: (line: number) => void;
+  /** 把新的日期数据写回笔记；返回结果提示文案。 */
+  onSaveDays: (days: WorklogDay[]) => Promise<string>;
+}) {
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<SortKey>("newest");
+  const [popover, setPopover] = useState<"sort" | "more" | null>(null);
+  const [rowMenu, setRowMenu] = useState<number | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  const [drawerDate, setDrawerDate] = useState<string | null>(null);
+  const [drawerConfirmDelete, setDrawerConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<Toast>(null);
+  const [editor, setEditor] = useState<EditorState | null>(null);
+  const [editDate, setEditDate] = useState("");
+  const [editHours, setEditHours] = useState("");
+  const [editItems, setEditItems] = useState<EditItemDraft[]>([{ hours: "", content: "" }]);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  const parsed = useMemo(() => parseWorklogNote(content ?? ""), [content]);
+  const days = parsed.days;
+  const totalHours = useMemo(() => sumWorklogHours(days), [days]);
+
+  const visible = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const filtered = needle
+      ? days.filter((day) => worklogSearchText(day).includes(needle))
+      : days;
+    if (sort === "newest") return sortWorklogDays(filtered, "newest");
+    if (sort === "oldest") return sortWorklogDays(filtered, "oldest");
+    return filtered;
+  }, [days, query, sort]);
+
+  const drawerDay = drawerDate ? days.find((day) => day.date === drawerDate) ?? null : null;
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  // Esc 消费顺序：编辑弹窗 → 抽屉 → 行菜单/弹层；不消费则交回 App 关整页
+  useEffect(() => {
+    const onEsc = (event: Event) => {
+      if (editor) {
+        event.preventDefault();
+        if (!busy) closeEditor();
+        return;
+      }
+      if (drawerDate) {
+        event.preventDefault();
+        setDrawerDate(null);
+        setDrawerConfirmDelete(false);
+        return;
+      }
+      if (popover || rowMenu !== null) {
+        event.preventDefault();
+        setPopover(null);
+        setRowMenu(null);
+        setConfirmDelete(null);
+      }
+    };
+    window.addEventListener("qn-worklog-esc", onEsc);
+    return () => window.removeEventListener("qn-worklog-esc", onEsc);
+  });
+
+  // 数据刷新后抽屉指向的日期不存在了（被删/日期改了）就关抽屉
+  useEffect(() => {
+    if (drawerDate && !days.some((day) => day.date === drawerDate)) {
+      setDrawerDate(null);
+      setDrawerConfirmDelete(false);
+    }
+  }, [days, drawerDate]);
+
+  function closeEditor() {
+    setEditor(null);
+    setEditError(null);
+  }
+
+  function openAdd() {
+    setEditor({ mode: "add", index: null });
+    setEditDate(todayWorklogLabel());
+    setEditHours("");
+    setEditItems([{ hours: "", content: "" }]);
+    setEditError(null);
+    setPopover(null);
+    setRowMenu(null);
+  }
+
+  function openEdit(day: WorklogDay, index: number) {
+    setEditor({ mode: "edit", index, originalDate: day.date });
+    setEditDate(day.date);
+    setEditHours(day.hours != null ? String(day.hours) : "");
+    setEditItems(
+      day.items.length > 0
+        ? day.items.map((item) => ({
+            hours: item.hours != null ? String(item.hours) : "",
+            content: worklogContentToLines(item.content),
+          }))
+        : [{ hours: "", content: "" }],
+    );
+    setEditError(null);
+    setPopover(null);
+    setRowMenu(null);
+  }
+
+  async function saveEditor() {
+    if (!editor || busy) return;
+    const date = editDate.trim();
+    if (!date) {
+      setEditError("请填写日期（如 12.22）");
+      return;
+    }
+    if (/[|\r\n]/.test(date) || date.length > 24) {
+      setEditError("日期不能包含 | 或换行，且不超过 24 个字符");
+      return;
+    }
+    const dup = days.some((day, index) => index !== editor.index && day.date.trim() === date);
+    if (dup) {
+      setEditError(`日期「${date}」已存在，请直接编辑那一天`);
+      return;
+    }
+    let hours: number | null = null;
+    const hoursText = editHours.trim();
+    if (hoursText !== "") {
+      const value = Number(hoursText);
+      if (!Number.isFinite(value) || value < 0) {
+        setEditError("当天工时需要是非负数字（可留空）");
+        return;
+      }
+      hours = value;
+    }
+    const items: WorklogItem[] = [];
+    for (const row of editItems) {
+      const contentText = row.content.trim();
+      const itemHoursText = row.hours.trim();
+      let itemHours: number | null = null;
+      if (itemHoursText !== "") {
+        const value = Number(itemHoursText);
+        if (!Number.isFinite(value) || value < 0) {
+          setEditError("条目工时需要是非负数字（可留空）");
+          return;
+        }
+        itemHours = value;
+      }
+      if (contentText === "" && itemHoursText === "") continue;
+      items.push({
+        hours: itemHours,
+        content: worklogLinesToContent(contentText),
+      });
+    }
+    const nextDay: WorklogDay = { date, hours, items };
+    const nextDays = days.slice();
+    if (editor.mode === "add") nextDays.push(nextDay);
+    else if (editor.index !== null) nextDays[editor.index] = nextDay;
+    setBusy(true);
+    setEditError(null);
+    try {
+      const message = await onSaveDays(nextDays);
+      setBusy(false);
+      closeEditor();
+      setToast({ text: message, kind: "ok" });
+    } catch (error) {
+      setBusy(false);
+      setEditError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function deleteDay(day: WorklogDay) {
+    if (busy) return;
+    const index = days.indexOf(day);
+    if (index < 0) return;
+    const nextDays = days.filter((_, i) => i !== index);
+    setBusy(true);
+    try {
+      const message = await onSaveDays(nextDays);
+      setToast({ text: message, kind: "ok" });
+      setConfirmDelete(null);
+      setRowMenu(null);
+      setPopover(null);
+      if (drawerDate === day.date) {
+        setDrawerDate(null);
+        setDrawerConfirmDelete(false);
+      }
+    } catch (error) {
+      setToast({
+        text: error instanceof Error ? error.message : String(error),
+        kind: "error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createNote() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const message = await onCreateNote();
+      setToast({ text: message, kind: "ok" });
+    } catch (error) {
+      setToast({
+        text: error instanceof Error ? error.message : String(error),
+        kind: "error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyDay(day: WorklogDay) {
+    try {
+      await navigator.clipboard.writeText(dayCopyText(day));
+      setToast({ text: "已复制当天工时记录", kind: "ok" });
+    } catch {
+      setToast({ text: "复制失败：剪贴板不可用", kind: "error" });
+    }
+    setPopover(null);
+    setRowMenu(null);
+  }
+
+  const todayLabel = todayWorklogLabel();
+  const totalDays = days.length;
+
+  return (
+    <div className="cm-root lib-page wl-page">
+      {/* ------------------------------------------------------------ 页头 */}
+      <div className="cm-head">
+        <div className="cm-head-titles">
+          <h2 className="cm-title">工时记录</h2>
+          <p className="cm-subtitle" title={path}>
+            查看、新增与整理工时记录 · {path || "工时记录.md"}
+          </p>
+        </div>
+        <span className="cm-spacer" />
+        <span
+          className="cm-head-stats"
+          title="工时记录天数与累计工时（当天工时优先，缺失时按条目工时相加）"
+        >
+          <b>{totalDays}</b> 天 · <b>{fmtHours(totalHours)}</b> 小时
+        </span>
+        <input
+          type="text"
+          className="cm-search"
+          value={query}
+          placeholder="搜索日期 / 工时 / 工作内容…"
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              if (query) setQuery("");
+              else onClose();
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="cm-icon-btn"
+          title="重新读取工时记录笔记"
+          onClick={onRefresh}
+        >
+          <IconRefresh size={14} />
+        </button>
+        <div className="cm-tool">
+          <button
+            type="button"
+            className={`cm-icon-btn${popover === "more" ? " is-on" : ""}`}
+            title="更多操作"
+            onClick={() => setPopover(popover === "more" ? null : "more")}
+          >
+            ⋯
+          </button>
+          {popover === "more" && (
+            <div className="cm-pop cm-pop-right">
+              <button
+                type="button"
+                className="cm-pop-item"
+                onClick={() => {
+                  setPopover(null);
+                  onOpenNote();
+                }}
+              >
+                打开 {path || "工时记录.md"}
+              </button>
+              <button
+                type="button"
+                className="cm-pop-item"
+                disabled={!exists || busy}
+                onClick={() => {
+                  setPopover(null);
+                  openAdd();
+                }}
+              >
+                新增工时记录…
+              </button>
+            </div>
+          )}
+        </div>
+        <button type="button" className="cm-icon-btn" title="返回笔记 (Esc)" onClick={onClose}>
+          <IconX size={15} />
+        </button>
+      </div>
+
+      {/* -------------------------------------------------------- 工具栏 */}
+      <div className="cm-toolbar">
+        <button
+          type="button"
+          className="cm-btn cm-btn-primary"
+          disabled={busy || loading}
+          onClick={openAdd}
+          title="新增一天的工时记录（或多条条目）"
+        >
+          ＋ 新增工时
+        </button>
+        <div className="cm-tool">
+          <button
+            type="button"
+            className={`cm-tool-btn${sort !== "newest" ? " is-on" : ""}`}
+            onClick={() => setPopover(popover === "sort" ? null : "sort")}
+          >
+            <IconListTree size={12} /> 排序
+          </button>
+          {popover === "sort" && (
+            <div className="cm-pop">
+              {(Object.keys(SORT_LABELS) as SortKey[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`cm-pop-item${sort === key ? " is-on" : ""}`}
+                  onClick={() => {
+                    setSort(key);
+                    setPopover(null);
+                  }}
+                >
+                  {SORT_LABELS[key]}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          className="cm-btn cm-btn-ghost"
+          onClick={() => {
+            setQuery("");
+            setSort("newest");
+          }}
+        >
+          重置筛选
+        </button>
+        <span className="cm-spacer" />
+        <span className="cm-scan-meta">
+          {visible.length} / {totalDays} 天
+        </span>
+      </div>
+      {(popover || rowMenu !== null) && (
+        <div
+          className="cm-pop-backdrop"
+          onClick={() => {
+            setPopover(null);
+            setRowMenu(null);
+            setConfirmDelete(null);
+          }}
+        />
+      )}
+
+      {/* -------------------------------------------------------- 列表 */}
+      <div className="cm-list">
+        {loading && !content ? (
+          <div className="cm-empty">
+            <div className="cm-empty-icon">⏳</div>
+            <p className="cm-empty-title">正在读取工时记录…</p>
+          </div>
+        ) : !exists ? (
+          <div className="cm-empty">
+            <div className="cm-empty-icon">🕒</div>
+            <p className="cm-empty-title">还没有工时记录笔记</p>
+            <p className="cm-empty-hint">
+              将创建仓库内的 <code>{path || "工时记录.md"}</code>
+              （表头：时间 / 工时 / 内容），之后可在这里按天维护工作条目与工时。
+            </p>
+            <button
+              type="button"
+              className="cm-btn cm-btn-primary"
+              disabled={busy}
+              onClick={() => void createNote()}
+            >
+              新建工时记录笔记
+            </button>
+          </div>
+        ) : !parsed.hasTable ? (
+          <div className="cm-empty">
+            <div className="cm-empty-icon">▤</div>
+            <p className="cm-empty-title">笔记里还没有工时表格</p>
+            <p className="cm-empty-hint">
+              新增一条工时记录时会自动在 <code>{path}</code> 里补上
+              「时间 / 工时 / 内容」表格，笔记里的其它内容保持不变。
+            </p>
+            <button type="button" className="cm-btn cm-btn-primary" onClick={openAdd}>
+              ＋ 新增第一条
+            </button>
+          </div>
+        ) : totalDays === 0 ? (
+          <div className="cm-empty">
+            <div className="cm-empty-icon">🕒</div>
+            <p className="cm-empty-title">还没有工时记录</p>
+            <p className="cm-empty-hint">点「新增工时」记录今天的工作条目与工时。</p>
+            <button type="button" className="cm-btn cm-btn-primary" onClick={openAdd}>
+              ＋ 新增工时
+            </button>
+          </div>
+        ) : visible.length === 0 ? (
+          <div className="cm-empty">
+            <div className="cm-empty-icon">🔎</div>
+            <p className="cm-empty-title">没有匹配的工时记录</p>
+            <p className="cm-empty-hint">换个关键词，或清除搜索条件。</p>
+            <button
+              type="button"
+              className="cm-btn"
+              onClick={() => {
+                setQuery("");
+                setSort("newest");
+              }}
+            >
+              清除筛选
+            </button>
+          </div>
+        ) : (
+          visible.map((day) => {
+            const originalIndex = days.indexOf(day);
+            const key = `${day.date}\u0000${originalIndex}`;
+            const menuOpen = rowMenu === originalIndex;
+            const dayHours = worklogDayHours(day);
+            const weekday = worklogWeekday(day.date);
+            return (
+              <div
+                key={key}
+                className="wl-day"
+                onClick={() => {
+                  if (!menuOpen) {
+                    setDrawerDate(day.date);
+                    setDrawerConfirmDelete(false);
+                    setConfirmDelete(null);
+                  }
+                }}
+              >
+                <div className="wl-day-date">
+                  <span className="wl-day-label" title={day.date}>
+                    {day.date || "未填日期"}
+                  </span>
+                  <span className="wl-day-week">
+                    {weekday}
+                    {day.date === todayLabel ? " · 今天" : ""}
+                  </span>
+                </div>
+                <div className="wl-day-main">
+                  <div
+                    className={`wl-day-hours${dayHours == null ? " is-empty" : ""}`}
+                    title={
+                      day.hours != null
+                        ? "当天合计工时（表格「工时」列）"
+                        : dayHours != null
+                          ? "表格「工时」列为空，按条目工时相加"
+                          : "未填写工时"
+                    }
+                  >
+                    {dayHours != null ? `${fmtHours(dayHours)}h` : "—"}
+                  </div>
+                  <div className="wl-day-items">
+                    {day.items.length === 0 ? (
+                      <span className="wl-day-noitems">（无内容）</span>
+                    ) : (
+                      day.items.map((item, itemIndex) => (
+                        <div key={itemIndex} className="wl-item">
+                          {item.hours != null && (
+                            <span
+                              className="wl-item-hours"
+                              title={`条目工时 ${fmtHours(item.hours)}h`}
+                            >
+                              {fmtHours(item.hours)}h
+                            </span>
+                          )}
+                          <span className="wl-item-text">
+                            <ContentLines content={item.content} />
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+                <div className="cm-tool cm-row-tool" onClick={(event) => event.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="cm-row-quick"
+                    title="编辑这一天的工时记录"
+                    disabled={busy}
+                    onClick={() => openEdit(day, originalIndex)}
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    className="cm-row-quick"
+                    title="打开工时记录笔记并定位到这一天"
+                    onClick={() => onJump(day.line ?? 0)}
+                  >
+                    定位
+                  </button>
+                  <button
+                    type="button"
+                    className={`cm-icon-btn cm-row-more${menuOpen ? " is-on" : ""}`}
+                    title="更多操作"
+                    onClick={() => {
+                      setRowMenu(menuOpen ? null : originalIndex);
+                      setConfirmDelete(null);
+                      setPopover(null);
+                    }}
+                  >
+                    ⋯
+                  </button>
+                  {menuOpen && (
+                    <div className="cm-pop cm-pop-right">
+                      <button
+                        type="button"
+                        className="cm-pop-item"
+                        onClick={() => {
+                          setDrawerDate(day.date);
+                          setDrawerConfirmDelete(false);
+                          setRowMenu(null);
+                        }}
+                      >
+                        查看详情
+                      </button>
+                      <button
+                        type="button"
+                        className="cm-pop-item"
+                        onClick={() => openEdit(day, originalIndex)}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="cm-pop-item"
+                        onClick={() => {
+                          setRowMenu(null);
+                          onJump(day.line ?? 0);
+                        }}
+                      >
+                        定位
+                      </button>
+                      <button
+                        type="button"
+                        className="cm-pop-item"
+                        onClick={() => void copyDay(day)}
+                      >
+                        复制当天记录
+                      </button>
+                      <div className="cm-pop-sep" />
+                      <button
+                        type="button"
+                        className="cm-pop-item cm-pop-danger"
+                        disabled={busy}
+                        onClick={() => {
+                          if (confirmDelete === originalIndex) void deleteDay(day);
+                          else setConfirmDelete(originalIndex);
+                        }}
+                      >
+                        {confirmDelete === originalIndex ? "确认删除？" : "删除"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* -------------------------------------------------------- 快捷提示 */}
+      <div className="cm-hints">
+        <span>
+          <kbd>Esc</kbd> 返回
+        </span>
+        <span>
+          <kbd>点击日期</kbd> 查看详情
+        </span>
+      </div>
+
+      {toast && (
+        <div className={`cm-toast${toast.kind === "error" ? " is-error" : ""}`}>{toast.text}</div>
+      )}
+
+      {/* -------------------------------------------------------- 详情抽屉 */}
+      {drawerDay && (
+        <>
+          <div
+            className="cm-drawer-backdrop"
+            onClick={() => {
+              setDrawerDate(null);
+              setDrawerConfirmDelete(false);
+            }}
+          />
+          <aside className="cm-drawer wl-drawer">
+            <div className="cm-drawer-head">
+              <span className="cm-drawer-title">
+                工时记录 · {drawerDay.date || "未填日期"}
+                {worklogWeekday(drawerDay.date) ? `（${worklogWeekday(drawerDay.date)}）` : ""}
+              </span>
+              <span className="cm-spacer" />
+              <button
+                type="button"
+                className="cm-icon-btn"
+                title="关闭 (Esc)"
+                onClick={() => {
+                  setDrawerDate(null);
+                  setDrawerConfirmDelete(false);
+                }}
+              >
+                <IconX size={14} />
+              </button>
+            </div>
+            <div className="cm-drawer-body">
+              <div className="cm-field">
+                <div className="cm-field-label">当天工时</div>
+                <div className="cm-field-value">
+                  {worklogDayHours(drawerDay) != null
+                    ? `${fmtHours(worklogDayHours(drawerDay)!)} 小时`
+                    : "未填写"}
+                </div>
+              </div>
+              <div className="cm-field">
+                <div className="cm-field-label">工作条目（{drawerDay.items.length} 条）</div>
+                {drawerDay.items.length === 0 ? (
+                  <div className="cm-field-value cm-field-dim">这一天还没有工作内容</div>
+                ) : (
+                  <div className="wl-drawer-items">
+                    {drawerDay.items.map((item, index) => (
+                      <div key={index} className="wl-drawer-item">
+                        <div className="wl-drawer-item-head">
+                          {item.hours != null ? `${fmtHours(item.hours)} 小时` : "未标注工时"}
+                        </div>
+                        <div className="wl-drawer-item-text">
+                          <ContentLines content={item.content} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="cm-field">
+                <div className="cm-field-label">笔记位置</div>
+                <div className="cm-field-value cm-field-dim">{path}</div>
+              </div>
+            </div>
+            <div className="cm-drawer-foot">
+              <button
+                type="button"
+                className="cm-btn"
+                onClick={() => {
+                  const index = days.indexOf(drawerDay);
+                  if (index >= 0) openEdit(drawerDay, index);
+                }}
+              >
+                编辑
+              </button>
+              <button
+                type="button"
+                className="cm-btn"
+                onClick={() => onJump(drawerDay.line ?? 0)}
+              >
+                定位
+              </button>
+              <button type="button" className="cm-btn" onClick={() => void copyDay(drawerDay)}>
+                复制
+              </button>
+              <span className="cm-spacer" />
+              <button
+                type="button"
+                className={`cm-btn${drawerConfirmDelete ? " cm-btn-danger" : ""}`}
+                disabled={busy}
+                title={drawerConfirmDelete ? "再点一次确认删除" : "从工时记录笔记里删除这一天"}
+                onClick={() => {
+                  if (drawerConfirmDelete) void deleteDay(drawerDay);
+                  else setDrawerConfirmDelete(true);
+                }}
+              >
+                {drawerConfirmDelete ? "确认删除？" : "删除"}
+              </button>
+            </div>
+          </aside>
+        </>
+      )}
+
+      {/* -------------------------------------------------------- 新增/编辑弹窗 */}
+      {editor && (
+        <>
+          <div className="menu-backdrop" onClick={() => !busy && closeEditor()} />
+          <div
+            className="quick-capture ddl-dialog wl-editor-dialog"
+            role="dialog"
+            aria-label={editor.mode === "add" ? "新增工时记录" : "编辑工时记录"}
+          >
+            <div className="quick-capture-head">
+              <span className="quick-capture-title">
+                {editor.mode === "add" ? "新增工时记录" : `编辑工时记录 · ${editor.originalDate ?? ""}`}
+              </span>
+              <span className="spacer" />
+              <button type="button" className="quick-capture-esc" title="关闭 (Esc)" onClick={() => !busy && closeEditor()}>
+                <kbd>Esc</kbd> 关闭
+              </button>
+            </div>
+            <div className="wl-editor-body">
+              <div className="wl-editor-row">
+                <label className="wl-editor-label" htmlFor="wl-date">
+                  日期
+                </label>
+                <input
+                  id="wl-date"
+                  type="text"
+                  className="settings-text wl-date-input"
+                  autoFocus
+                  value={editDate}
+                  placeholder="12.22"
+                  spellCheck={false}
+                  onChange={(event) => setEditDate(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      if (!busy) closeEditor();
+                    }
+                    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                      event.preventDefault();
+                      void saveEditor();
+                    }
+                  }}
+                />
+                <span className="wl-editor-hint">格式：月.日（如 12.22）</span>
+              </div>
+              <div className="wl-editor-row">
+                <label className="wl-editor-label" htmlFor="wl-hours">
+                  当天工时
+                </label>
+                <input
+                  id="wl-hours"
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  className="settings-text wl-hours-input"
+                  value={editHours}
+                  placeholder="如 8"
+                  onChange={(event) => setEditHours(event.target.value)}
+                />
+                <span className="wl-editor-hint">合计工时，可留空</span>
+              </div>
+              <div className="wl-editor-section">
+                <div className="wl-editor-section-title">工作条目</div>
+                {editItems.map((item, index) => (
+                  <div key={index} className="wl-editor-item">
+                    <div className="wl-editor-item-side">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        className="settings-text wl-item-hours-input"
+                        value={item.hours}
+                        placeholder="工时"
+                        title="条目工时（可选，对应内容开头的 N：）"
+                        onChange={(event) =>
+                          setEditItems((prev) =>
+                            prev.map((row, i) =>
+                              i === index ? { ...row, hours: event.target.value } : row,
+                            ),
+                          )
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="cm-icon-btn wl-item-remove"
+                        title="删除这个条目"
+                        onClick={() =>
+                          setEditItems((prev) =>
+                            prev.length === 1
+                              ? [{ hours: "", content: "" }]
+                              : prev.filter((_, i) => i !== index),
+                          )
+                        }
+                      >
+                        <IconX size={12} />
+                      </button>
+                    </div>
+                    <textarea
+                      className="wl-item-textarea"
+                      rows={Math.min(8, Math.max(2, item.content.split("\n").length))}
+                      value={item.content}
+                      placeholder="工作内容（可多行；每行会以 &lt;br&gt; 保存在同一格）"
+                      onChange={(event) =>
+                        setEditItems((prev) =>
+                          prev.map((row, i) =>
+                            i === index ? { ...row, content: event.target.value } : row,
+                          ),
+                        )
+                      }
+                    />
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="cm-btn"
+                  onClick={() => setEditItems((prev) => [...prev, { hours: "", content: "" }])}
+                >
+                  ＋ 添加条目
+                </button>
+              </div>
+              {editError && <div className="wl-editor-error">{editError}</div>}
+            </div>
+            <div className="quick-capture-foot">
+              <span className="wl-editor-path" title={path}>
+                {path}
+              </span>
+              <span className="spacer" />
+              <button type="button" className="btn" disabled={busy} onClick={closeEditor}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy}
+                onClick={() => void saveEditor()}
+              >
+                {busy ? "保存中…" : "保存"}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

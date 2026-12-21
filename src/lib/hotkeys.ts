@@ -100,6 +100,13 @@ export const COMMAND_KEYS: CommandKeys[] = [
     keys: ["Mod-Alt-K"],
   },
   {
+    id: "worklogManager",
+    label: "工时记录…",
+    desc: "整页管理仓库内的工时记录笔记（自动查找 工时记录.md）：按天查看工作条目与工时、搜索、新增/编辑/删除、定位到笔记对应行",
+    group: "edit",
+    keys: ["Mod-Alt-W"],
+  },
+  {
     id: "jsonPanel",
     label: "JSON / Base64 转换面板…",
     desc: "格式化 / 压缩 JSON，文本与 JSON 字符串互转（字符串化的多层一次解开）；自动识别并解码 base64（含 URL 里的片段）；打开时带入选区，结果可写回笔记或复制",

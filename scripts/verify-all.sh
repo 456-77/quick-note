@@ -163,11 +163,19 @@ echo "=== 18j/21 功能文件路径兜底 + 代码块搜索上一个（0.39.60�
 node --experimental-strip-types --no-warnings scripts/verify-functional-files.mjs
 
 echo
-echo "=== 18k/22 桌面三栏响应式宽度分配（0.40.7：窄窗收缩不溢出/拖拽/偏好恢复） ==="
+echo "=== 18k/24 桌面三栏响应式宽度分配（0.40.7：窄窗收缩不溢出/拖拽/偏好恢复） ==="
 node --experimental-strip-types --no-warnings scripts/verify-sidebar-layout.mjs
 
 echo
-echo "=== 22/22 比对基线：确认文件未被改动 ==="
+echo "=== 18l/24 工时记录表格解析/写回/日期排序（0.40.8） ==="
+node --experimental-strip-types --no-warnings scripts/verify-worklog.mjs
+
+echo
+echo "=== 18m/24 左右功能栏摆放位置（0.40.8：默认/归一化/移动/搬空守卫） ==="
+node --experimental-strip-types --no-warnings scripts/verify-tab-placement.mjs
+
+echo
+echo "=== 24/24 比对基线：确认文件未被改动 ==="
 bash scripts/verify-roundtrip.sh check "$VAULT"
 
 echo

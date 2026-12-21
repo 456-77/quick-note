@@ -816,7 +816,8 @@ kbd {
    不足以显示所有元素时，考虑不显示中文提示，只显示图标」：< 280px 时
    收起标题行的标题（页签行 0.39.30 已迁到外缘图标条，图标本来就常驻）——
    is-narrow 类由 App 按宽度挂（拖动中直接写 DOM 类不走 React 渲染） */
-.sidebar-left.is-narrow .panel-title {
+.sidebar-left.is-narrow .panel-title,
+.sidebar-right.is-narrow .panel-title {
   display: none;
 }
 
@@ -1358,6 +1359,11 @@ div.tree-item:focus-visible {
 .context-menu button:disabled {
   opacity: 0.38;
   cursor: default;
+}
+
+.context-menu button.is-checked {
+  color: var(--accent);
+  font-weight: 600;
 }
 
 /* 顶栏仓库下拉：复用右键菜单的容器样式，另加分组分隔线与空态 */
@@ -8552,6 +8558,85 @@ html.qn-mobile .ai-msg-tools {
 }
 .ai-msg-attach-row .ai-attach-name {
   max-width: 160px;
+}
+/* 0.40.8 用户反馈「选中了文本进行提问，这里为什么不标注选中文本」：
+   用户消息上方的选中文本卡片——一眼看出这条提问带了哪段选中文本。 */
+.ai-msg-selection-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: 92%;
+  min-width: 0;
+}
+.ai-msg-selection {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px 6px;
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.ai-msg-selection-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.ai-msg-selection-tag {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 16px;
+}
+.ai-msg-selection-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-size: 10.5px;
+}
+.ai-msg-selection-chars {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+.ai-msg-selection-text {
+  margin-top: 3px;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ai-msg-selection-text.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+.ai-msg-selection-toggle {
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ai-msg-selection-toggle:hover {
+  text-decoration: underline;
 }
 .ai-input {
   display: block;
@@ -17787,4 +17872,274 @@ html.qn-mobile .sidebar-resizer {
   text-align: center;
   color: var(--text-faint);
   font-size: 12px;
+}
+
+/* ============================================================ 0.40.8 工时记录页
+   整页复用 cm-*（Inbox / 语句库管理同款）：页头 + 工具栏 + 列表 + 抽屉。
+   列表里每一天一张卡片：日期/星期 + 当天工时胶囊 + 条目（工时胶囊 + 多行内容）。 */
+.wl-page .cm-subtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wl-page .cm-head-stats b {
+  color: var(--text);
+}
+.wl-day {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  margin: 6px 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.wl-day:hover {
+  background: var(--hover);
+  border-color: var(--border);
+}
+.wl-day-date {
+  flex: none;
+  width: 88px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wl-day-label {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.2;
+  color: var(--text);
+  white-space: nowrap;
+}
+.wl-day-week {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+.wl-day-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.wl-day-hours {
+  flex: none;
+  min-width: 44px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  text-align: center;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.wl-day-hours.is-empty {
+  background: var(--surface-2);
+  color: var(--text-faint);
+  font-weight: 500;
+}
+.wl-day-items {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wl-day-noitems {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.wl-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+.wl-item-hours {
+  flex: none;
+  margin-top: 2px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.wl-item-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.wl-day .cm-row-tool {
+  flex: none;
+  margin-top: 0;
+}
+.wl-day:hover .cm-row-tool,
+.wl-day .cm-row-tool:has(.cm-row-more.is-on),
+.wl-day .cm-row-tool:has(.cm-pop) {
+  opacity: 1;
+}
+.wl-drawer {
+  width: 420px;
+}
+.wl-drawer-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wl-drawer-item {
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.wl-drawer-item-head {
+  margin-bottom: 3px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--accent);
+}
+.wl-drawer-item-text {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.wl-editor-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+.wl-editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 66vh;
+  overflow-y: auto;
+  padding: 10px 0 2px;
+}
+.wl-editor-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.wl-editor-label {
+  flex: none;
+  width: 64px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.wl-date-input {
+  width: 120px;
+}
+.wl-hours-input {
+  width: 90px;
+}
+.wl-editor-hint {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.wl-editor-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wl-editor-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.wl-editor-item {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.wl-editor-item-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 74px;
+}
+.wl-item-hours-input {
+  width: 70px;
+  text-align: center;
+}
+.wl-item-remove {
+  color: var(--text-faint);
+}
+/* 覆盖 .quick-capture textarea 的通用样式（编辑器里条目框应紧凑、可纵向拉伸） */
+.wl-editor-dialog .wl-item-textarea,
+.quick-capture .wl-item-textarea {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+  min-height: 46px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  border-radius: 6px;
+  background: var(--input-bg, var(--bg));
+  resize: vertical;
+}
+.wl-editor-error {
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+.wl-editor-dialog .quick-capture-foot {
+  margin-top: 8px;
+  min-width: 0;
+}
+.wl-editor-path {
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+html.qn-mobile .wl-day {
+  gap: 8px;
+  padding: 9px 10px;
+}
+html.qn-mobile .wl-day-date {
+  width: 64px;
+}
+html.qn-mobile .wl-day-main {
+  flex-direction: column;
+  gap: 5px;
+}
+html.qn-mobile .wl-editor-item {
+  flex-direction: column;
+}
+html.qn-mobile .wl-editor-item-side {
+  flex-direction: row;
+  width: auto;
+  justify-content: flex-start;
+}
+html.qn-mobile .wl-editor-dialog {
+  width: calc(100vw - 20px);
+  max-width: calc(100vw - 20px);
 }

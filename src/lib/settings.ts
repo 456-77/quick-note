@@ -220,6 +220,11 @@ export interface Settings {
    */
   javaEntityFilePath: string;
   /**
+   * 工时记录笔记的仓库内路径（0.40.8 用户需求「添加工时记录页面」）。留空 =
+   * 自动在当前仓库查找名为 `工时记录.md` 的笔记（如 工作文件/工作记录/工时记录.md）。
+   */
+  worklogFilePath: string;
+  /**
    * AI 识图的模型供应商（0.39.23 用户反馈「逐步添加 ai 功能，现在先添加 ai 识别
    * 功能」）：OpenAI 兼容的 chat/completions 接口。Base URL 例：
    * `https://open.bigmodel.cn/api/paas/v4`；模型填支持图片输入的型号。
@@ -380,6 +385,7 @@ export const DEFAULTS: Settings = {
   // 读写/搜索/同步/监听放行；打开仓库时自动从仓库根迁移）
   ddlFilePath: DEFAULT_DDL_PATH,
   javaEntityFilePath: DEFAULT_JAVA_ENTITY_PATH,
+  worklogFilePath: "",
   ddlCaptureMode: "append",
   recentsShowOtherVaults: false,
   aiBaseUrl: "",

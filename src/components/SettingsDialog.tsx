@@ -1636,6 +1636,32 @@ export default function SettingsDialog({
             </span>
           </Row>
 
+          <Group>工时记录（0.40.8）</Group>
+          <Row
+            label="工时记录笔记路径"
+            desc="工时记录页面读写哪篇笔记（仓库内相对路径）。"
+            tip="留空自动在当前仓库查找名为「工时记录.md」的笔记（如 工作文件/工作记录/工时记录.md）。也可在设置里指定固定路径；页面里的新增/编辑/删除只替换笔记里的表格块，表格之外的标题、标签与其它内容保持不变。"
+            keywords="工时 工时记录 页面 路径 工作记录"
+          >
+            <span className="settings-inline">
+              <input
+                type="text"
+                className="settings-text"
+                value={settings.worklogFilePath}
+                placeholder="留空自动查找 工时记录.md"
+                onChange={(event) => saveWithFlash({ worklogFilePath: event.target.value })}
+              />
+              <button
+                type="button"
+                className="btn btn-mini"
+                title="清空为自动查找"
+                onClick={() => saveWithFlash({ worklogFilePath: "" })}
+              >
+                自动
+              </button>
+            </span>
+          </Row>
+
           <Group>新建与整理</Group>
           <Row
             label="新笔记自动打标签"
