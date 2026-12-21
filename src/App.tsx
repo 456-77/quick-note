@@ -100,6 +100,7 @@ import { countTextLines } from "./lib/ai/changes.ts";
 import { menuRefClampedToViewport } from "./lib/menuClamp";
 import { bgSettingsFor, getSettings, onSettingsChange, updateBgSettings, updateSettings, takeLegacyAttachmentFolder, type Settings } from "./lib/settings";
 import { allBindings, COMMAND_KEYS, formatKey, matchCommand, onHotkeysChange } from "./lib/hotkeys";
+import { dragSidebarLayout, fitSidebarLayout } from "./lib/sidebarLayout";
 import { closeSearchPanelIfOpen, openSearchPanelOn, resyncSearchPanelOn, searchPanelFindNext } from "./lib/searchPanel";
 import { VOCAB_FILENAME, addVocabEntry, updateVocabEntry } from "./lib/vocabulary";
 import { vocabLookup } from "./lib/api";
@@ -2030,29 +2031,101 @@ export default function App() {
     }
     return 272;
   });
+
+  // 0.39.37 用户反馈「右侧面板要类似左侧，支持拖动改变横向宽度」：右栏左缘
+  // 手柄拖动调宽（方向相反：向左拖变大），双击复位；与左栏宽度各自独立持久化。
+  // 用 --sidebar-width 行内变量覆盖右栏子树，.sidebar > * 的 min-width 也跟着走。
+  const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(() => {
+    try {
+      const raw = Number(window.localStorage.getItem("quicknote.ui.rightSidebarWidth"));
+      if (Number.isFinite(raw) && raw >= SIDEBAR_MIN_WIDTH && raw <= SIDEBAR_MAX_WIDTH) return raw;
+    } catch {
+      // 读不到就用默认宽
+    }
+    return 272;
+  });
+
+  // 0.40.7 用户反馈「响应式布局发现右边栏内容被截断了」：左右栏偏好宽度（可拖到
+  // 560）在窄窗口下会超过视口——左右栏 + 两侧外缘图标条把编辑区挤成 0 后继续
+  // 向右溢出，右栏和右侧图标条被窗口裁掉。按窗口宽度实时把两栏收缩到视口内
+  // （详见 sidebarLayout.ts），窗口恢复变宽后偏好原样生效。
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window === "undefined" ? 1280 : window.innerWidth,
+  );
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const sidebarLayout = useMemo(
+    () =>
+      isMobile()
+        ? { left: sidebarWidth, right: rightSidebarWidth, editor: 0 }
+        : fitSidebarLayout({
+            viewport: viewportWidth,
+            leftPref: sidebarWidth,
+            rightPref: rightSidebarWidth,
+            leftOpen: !leftCollapsed,
+            rightOpen: !rightCollapsed,
+          }),
+    [viewportWidth, sidebarWidth, rightSidebarWidth, leftCollapsed, rightCollapsed],
+  );
   const [sidebarResizing, setSidebarResizing] = useState(false);
-  const sidebarDragRef = useRef<{ startX: number; startWidth: number; live: number; latestX: number } | null>(null);
+  const [rightSidebarResizing, setRightSidebarResizing] = useState(false);
+  const rightSidebarRef = useRef<HTMLElement | null>(null);
   // 拖动中的实时宽度镜像：拖动期间若发生无关渲染（自动保存落 state 等），
   // React 会用渲染值重写内联样式——读镜像才不会把宽度闪回旧值
-  const sidebarLiveRef = useRef(sidebarWidth);
+  const dragDisplayRef = useRef<{ left: number; right: number } | null>(null);
+  const sidebarDragRef = useRef<{
+    startX: number;
+    latestX: number;
+    startLeft: number;
+    startRight: number;
+    leftOpen: boolean;
+    rightOpen: boolean;
+    result: { left: number; right: number } | null;
+    changed: boolean;
+  } | null>(null);
+  const rightSidebarDragRef = useRef<{
+    startX: number;
+    latestX: number;
+    startLeft: number;
+    startRight: number;
+    leftOpen: boolean;
+    rightOpen: boolean;
+    result: { left: number; right: number } | null;
+    changed: boolean;
+  } | null>(null);
   // 高轮询鼠标（1000Hz）一秒能来上千次 pointermove：逐次写 DOM + 失效布局
   // 每帧做几十遍就是卡顿（0.39.9 用户反馈「拖动分界线还是很卡顿」）——
   // move 只记最新位置，rAF 每帧最多应用一次
   const sidebarRafRef = useRef<number | undefined>(undefined);
+  const rightSidebarRafRef = useRef<number | undefined>(undefined);
+  const applySidebarDragVisual = (left: number, right: number) => {
+    dragDisplayRef.current = { left, right };
+    const leftAside = sidebarLeftRef.current;
+    if (leftAside) {
+      leftAside.style.setProperty("--sidebar-width", `${left}px`);
+      leftAside.classList.toggle("is-narrow", left < SIDEBAR_NARROW_AT);
+    }
+    const rightAside = rightSidebarRef.current;
+    if (rightAside) rightAside.style.setProperty("--sidebar-width", `${right}px`);
+  };
   const applySidebarWidth = () => {
     const drag = sidebarDragRef.current;
     if (!drag) return;
-    const next = Math.min(
-      SIDEBAR_MAX_WIDTH,
-      Math.max(SIDEBAR_MIN_WIDTH, drag.startWidth + (drag.latestX - drag.startX)),
-    );
-    drag.live = next;
-    sidebarLiveRef.current = next;
-    const aside = sidebarLeftRef.current;
-    if (aside) {
-      aside.style.setProperty("--sidebar-width", `${next}px`);
-      aside.classList.toggle("is-narrow", next < SIDEBAR_NARROW_AT);
-    }
+    const next = dragSidebarLayout({
+      side: "left",
+      delta: drag.latestX - drag.startX,
+      start: { left: drag.startLeft, right: drag.startRight },
+      leftOpen: drag.leftOpen,
+      rightOpen: drag.rightOpen,
+      viewport: window.innerWidth,
+      maxPref: SIDEBAR_MAX_WIDTH,
+    });
+    drag.result = { left: next.left, right: next.right };
+    drag.changed = next.left !== drag.startLeft || next.right !== drag.startRight;
+    applySidebarDragVisual(next.left, next.right);
   };
   const onSidebarResizeDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -2060,10 +2133,15 @@ export default function App() {
     event.currentTarget.setPointerCapture(event.pointerId);
     sidebarDragRef.current = {
       startX: event.clientX,
-      startWidth: sidebarWidth,
-      live: sidebarWidth,
       latestX: event.clientX,
+      startLeft: sidebarLayout.left,
+      startRight: sidebarLayout.right,
+      leftOpen: !leftCollapsed,
+      rightOpen: !rightCollapsed,
+      result: null,
+      changed: false,
     };
+    dragDisplayRef.current = { left: sidebarLayout.left, right: sidebarLayout.right };
     setSidebarResizing(true);
   };
   const onSidebarResizeMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -2089,47 +2167,35 @@ export default function App() {
     sidebarDragRef.current = null;
     setSidebarResizing(false);
     event.currentTarget.releasePointerCapture(event.pointerId);
-    setSidebarWidth(drag.live);
+    dragDisplayRef.current = null;
+    if (!drag.changed || !drag.result) return;
+    // 拖动结束把实际宽度写回偏好（收起的一侧保留原偏好，不被 0 覆盖）
+    const nextLeft = drag.leftOpen ? drag.result.left : sidebarWidth;
+    const nextRight = drag.rightOpen ? drag.result.right : rightSidebarWidth;
+    setSidebarWidth(nextLeft);
+    setRightSidebarWidth(nextRight);
     try {
-      window.localStorage.setItem("quicknote.ui.sidebarWidth", String(drag.live));
+      window.localStorage.setItem("quicknote.ui.sidebarWidth", String(nextLeft));
+      window.localStorage.setItem("quicknote.ui.rightSidebarWidth", String(nextRight));
     } catch {
       // 尽力而为
     }
   };
-
-  // 0.39.37 用户反馈「右侧面板要类似左侧，支持拖动改变横向宽度」：右栏左缘
-  // 手柄拖动调宽（方向相反：向左拖变大），双击复位；与左栏宽度各自独立持久化。
-  // 用 --sidebar-width 行内变量覆盖右栏子树，.sidebar > * 的 min-width 也跟着走。
-  const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(() => {
-    try {
-      const raw = Number(window.localStorage.getItem("quicknote.ui.rightSidebarWidth"));
-      if (Number.isFinite(raw) && raw >= SIDEBAR_MIN_WIDTH && raw <= SIDEBAR_MAX_WIDTH) return raw;
-    } catch {
-      // 读不到就用默认宽
-    }
-    return 272;
-  });
-  const [rightSidebarResizing, setRightSidebarResizing] = useState(false);
-  const rightSidebarRef = useRef<HTMLElement | null>(null);
-  const rightSidebarDragRef = useRef<{
-    startX: number;
-    startWidth: number;
-    live: number;
-    latestX: number;
-  } | null>(null);
-  const rightSidebarLiveRef = useRef(rightSidebarWidth);
-  const rightSidebarRafRef = useRef<number | undefined>(undefined);
   const applyRightSidebarWidth = () => {
     const drag = rightSidebarDragRef.current;
     if (!drag) return;
-    const next = Math.min(
-      SIDEBAR_MAX_WIDTH,
-      Math.max(SIDEBAR_MIN_WIDTH, drag.startWidth + (drag.startX - drag.latestX)),
-    );
-    drag.live = next;
-    rightSidebarLiveRef.current = next;
-    const aside = rightSidebarRef.current;
-    if (aside) aside.style.setProperty("--sidebar-width", `${next}px`);
+    const next = dragSidebarLayout({
+      side: "right",
+      delta: drag.startX - drag.latestX,
+      start: { left: drag.startLeft, right: drag.startRight },
+      leftOpen: drag.leftOpen,
+      rightOpen: drag.rightOpen,
+      viewport: window.innerWidth,
+      maxPref: SIDEBAR_MAX_WIDTH,
+    });
+    drag.result = { left: next.left, right: next.right };
+    drag.changed = next.left !== drag.startLeft || next.right !== drag.startRight;
+    applySidebarDragVisual(next.left, next.right);
   };
   const onRightSidebarResizeDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -2137,10 +2203,15 @@ export default function App() {
     event.currentTarget.setPointerCapture(event.pointerId);
     rightSidebarDragRef.current = {
       startX: event.clientX,
-      startWidth: rightSidebarWidth,
-      live: rightSidebarWidth,
       latestX: event.clientX,
+      startLeft: sidebarLayout.left,
+      startRight: sidebarLayout.right,
+      leftOpen: !leftCollapsed,
+      rightOpen: !rightCollapsed,
+      result: null,
+      changed: false,
     };
+    dragDisplayRef.current = { left: sidebarLayout.left, right: sidebarLayout.right };
     setRightSidebarResizing(true);
   };
   const onRightSidebarResizeMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -2166,13 +2237,23 @@ export default function App() {
     rightSidebarDragRef.current = null;
     setRightSidebarResizing(false);
     event.currentTarget.releasePointerCapture(event.pointerId);
-    setRightSidebarWidth(drag.live);
+    dragDisplayRef.current = null;
+    if (!drag.changed || !drag.result) return;
+    const nextLeft = drag.leftOpen ? drag.result.left : sidebarWidth;
+    const nextRight = drag.rightOpen ? drag.result.right : rightSidebarWidth;
+    setSidebarWidth(nextLeft);
+    setRightSidebarWidth(nextRight);
     try {
-      window.localStorage.setItem("quicknote.ui.rightSidebarWidth", String(drag.live));
+      window.localStorage.setItem("quicknote.ui.sidebarWidth", String(nextLeft));
+      window.localStorage.setItem("quicknote.ui.rightSidebarWidth", String(nextRight));
     } catch {
       // 尽力而为
     }
   };
+  const renderedLeftSidebarWidth =
+    sidebarResizing && dragDisplayRef.current ? dragDisplayRef.current.left : sidebarLayout.left;
+  const renderedRightSidebarWidth =
+    rightSidebarResizing && dragDisplayRef.current ? dragDisplayRef.current.right : sidebarLayout.right;
 
   const daily = useDaily({
     vault,
@@ -11973,10 +12054,10 @@ export default function App() {
             </div>
           )}
           <aside
-            className={`sidebar sidebar-left${creating || (renaming && renameOwner === "tree") ? " m-inputting" : ""}${sidebarResizing ? " is-resizing" : ""}${!isMobile() && (sidebarResizing ? sidebarLiveRef.current : sidebarWidth) < SIDEBAR_NARROW_AT ? " is-narrow" : ""}`}
+            className={`sidebar sidebar-left${creating || (renaming && renameOwner === "tree") ? " m-inputting" : ""}${sidebarResizing ? " is-resizing" : ""}${!isMobile() && renderedLeftSidebarWidth < SIDEBAR_NARROW_AT ? " is-narrow" : ""}`}
             style={
               {
-                "--sidebar-width": `${sidebarResizing ? sidebarLiveRef.current : sidebarWidth}px`,
+                "--sidebar-width": `${renderedLeftSidebarWidth}px`,
               } as React.CSSProperties
             }
             ref={sidebarLeftRef}
@@ -12975,7 +13056,7 @@ export default function App() {
           className={`sidebar sidebar-right${rightSidebarResizing ? " is-resizing" : ""}`}
           style={
             {
-              "--sidebar-width": `${rightSidebarResizing ? rightSidebarLiveRef.current : rightSidebarWidth}px`,
+              "--sidebar-width": `${renderedRightSidebarWidth}px`,
             } as React.CSSProperties
           }
         >

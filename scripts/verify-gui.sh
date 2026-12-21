@@ -342,6 +342,11 @@ echo "=== 25w/35 12-21 移动端反馈：切仓库标签页按仓库隔离（不
 node --experimental-strip-types --no-warnings scripts/gui-1222-mobile-fixes.mjs 9530
 
 echo
+echo "=== 25x/36 12-21 响应式布局反馈：窗口缩窄时右栏内容不被截断（766 视口两栏收缩 246/220/编辑区 220；日历网格/统计/日记完整；拉宽恢复偏好 479/272；拖分界线写回；收起左栏右栏保持偏好） ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理；需要 strip-types。
+node --experimental-strip-types --no-warnings scripts/gui-1221-sidebar-layout.mjs 9555
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432

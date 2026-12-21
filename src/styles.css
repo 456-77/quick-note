@@ -4007,6 +4007,7 @@ html.qn-alt-held .cm-line {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
 
 .cal-nav {
@@ -4015,9 +4016,14 @@ html.qn-alt-held .cm-line {
 
 .cal-title {
   flex: 1;
+  min-width: 0;
   text-align: center;
   font-size: 13.5px;
   font-weight: 650;
+  /* 0.40.7 窄窗响应式：右栏被收缩到 220px 时月份标题先省略，不把导航/今天钮挤出去 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cal-today-btn {
@@ -4030,11 +4036,13 @@ html.qn-alt-held .cm-line {
   background: var(--accent-soft);
 }
 
-/* 月历是一张 8 列的网格：24px 的 W 周记列 + 7 天 */
+/* 月历是一张 8 列的网格：24px 的 W 周记列 + 7 天。
+   0.40.7 窄窗响应式：天数格子允许收缩到 0 下限（minmax(0,1fr)），
+   否则右栏被收缩后格子按内容最小宽撑出卡片、右边几列被裁掉。 */
 .cal-grid {
   position: relative;
   display: grid;
-  grid-template-columns: 24px repeat(7, 1fr);
+  grid-template-columns: 24px repeat(7, minmax(0, 1fr));
   gap: 2px;
   margin-top: 8px;
 }
@@ -4151,8 +4159,10 @@ html.qn-alt-held .cm-line {
 
 .cal-stats {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
+  row-gap: 4px;
   margin-top: 8px;
   font-size: 10.5px;
   color: var(--text-dim);

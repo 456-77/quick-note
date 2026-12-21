@@ -163,7 +163,11 @@ echo "=== 18j/21 功能文件路径兜底 + 代码块搜索上一个（0.39.60�
 node --experimental-strip-types --no-warnings scripts/verify-functional-files.mjs
 
 echo
-echo "=== 21/21 比对基线：确认文件未被改动 ==="
+echo "=== 18k/22 桌面三栏响应式宽度分配（0.40.7：窄窗收缩不溢出/拖拽/偏好恢复） ==="
+node --experimental-strip-types --no-warnings scripts/verify-sidebar-layout.mjs
+
+echo
+echo "=== 22/22 比对基线：确认文件未被改动 ==="
 bash scripts/verify-roundtrip.sh check "$VAULT"
 
 echo
