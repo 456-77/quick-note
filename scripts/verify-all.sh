@@ -175,7 +175,11 @@ echo "=== 18m/24 左右功能栏摆放位置（0.40.8：默认/归一化/移动/
 node --experimental-strip-types --no-warnings scripts/verify-tab-placement.mjs
 
 echo
-echo "=== 24/24 比对基线：确认文件未被改动 ==="
+echo "=== 18n/25 AI agent 业务领域工具（0.40.9：语句库/工时/标签/单词/待办） ==="
+node --experimental-strip-types --no-warnings scripts/verify-ai-domain-tools.mjs
+
+echo
+echo "=== 25/25 比对基线：确认文件未被改动 ==="
 bash scripts/verify-roundtrip.sh check "$VAULT"
 
 echo

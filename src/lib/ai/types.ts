@@ -111,11 +111,124 @@ export interface ConfirmDecision {
   feedback?: string;
 }
 
+/**
+ * 业务领域工具（0.40.9）：语句库 / 工时记录 / 标签 / 单词本 / 待办。
+ * App 侧把这些能力包成运行时回调挂到 ToolRuntime.domains，执行器只做
+ * 参数校验、定位与格式化，真正的读写在 App 里复用现有落盘通道。
+ */
+export type AgentLibraryKind = "ddl" | "java";
+
+export interface AgentLibraryEntry {
+  kind: AgentLibraryKind;
+  /** 库键：DDL=裸表名小写，Java=类名。 */
+  key: string;
+  /** 显示名（DDL=语句里的表名，可能带 schema；Java=类名）。 */
+  name: string;
+  project: string;
+  /** 同名条目在（kind, key, project）内的 0 基序号，编辑/删除定位用。 */
+  occurrence: number;
+  tags: string[];
+  time?: string;
+  comment?: string | null;
+  ddl: string;
+}
+
+export interface AgentWorklogItem {
+  hours: number | null;
+  /** 条目正文（不含开头的 `N：` 工时前缀，换行存成 `<br>`）。 */
+  content: string;
+}
+
+export interface AgentWorklogDay {
+  date: string;
+  hours: number | null;
+  items: AgentWorklogItem[];
+}
+
+export interface AgentTagInfo {
+  name: string;
+  notes: string[];
+}
+
+export interface AgentVocabEntry {
+  word: string;
+  meaning: string;
+  note: string;
+  phonetic: string;
+  meta: string;
+  learned: boolean;
+}
+
+export interface AgentTodoRow {
+  /** 原始数组下标（勾选/改文字/删除必须回传它）。 */
+  index: number;
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface AgentDomainRuntime {
+  library: {
+    list: () => Promise<AgentLibraryEntry[]>;
+    add: (input: { text: string; tags: string[]; mode: "replace" | "append" }) => Promise<string>;
+    update: (input: { target: AgentLibraryEntry; text?: string; tags?: string[] }) => Promise<string>;
+    remove: (target: AgentLibraryEntry) => Promise<string>;
+  };
+  worklog: {
+    read: () => Promise<{ path: string; exists: boolean; days: AgentWorklogDay[] }>;
+    saveDays: (days: AgentWorklogDay[]) => Promise<{ message: string; path: string }>;
+  };
+  tags: {
+    list: () => Promise<AgentTagInfo[]>;
+    get: (path: string) => Promise<{ path: string; tags: string[] }>;
+    edit: (input: {
+      path: string;
+      add: string[];
+      remove: string[];
+    }) => Promise<{ message: string; path: string; tags: string[] }>;
+  };
+  vocab: {
+    list: () => Promise<AgentVocabEntry[]>;
+    add: (input: {
+      word: string;
+      meaning?: string;
+      note?: string;
+      phonetic?: string;
+    }) => Promise<{ message: string; added: boolean; word: string }>;
+    update: (input: {
+      word: string;
+      meaning?: string;
+      note?: string;
+      phonetic?: string;
+      learned?: boolean;
+    }) => Promise<{ message: string; word: string }>;
+    remove: (input: { word: string }) => Promise<{ message: string; word: string }>;
+  };
+  todos: {
+    list: (input: { date?: string; allOpen: boolean; includeDone: boolean }) => Promise<{
+      today: string;
+      date: string;
+      items: AgentTodoRow[];
+      groups?: Array<{ date: string; items: AgentTodoRow[] }>;
+    }>;
+    add: (input: { text: string; date?: string }) => Promise<{ message: string; date: string }>;
+    update: (input: {
+      date?: string;
+      index: number;
+      text?: string;
+      done?: boolean;
+    }) => Promise<{ message: string; date: string }>;
+    remove: (input: { date?: string; index: number }) => Promise<{ message: string; date: string }>;
+  };
+}
+
 /** 工具执行器需要的宿主能力；App 组装，执行器只读调用。 */
 export interface ToolRuntime {
   vault: string | null;
   vaultName: string;
   currentPath: string | null;
+  /** 业务领域工具运行时（0.40.9）；旧调用方不传时领域工具返回未接入错误。 */
+  domains?: Partial<AgentDomainRuntime>;
   /**
    * 周记素材通道（read_week_diaries 工具，0.39.46）：给「周一日期」
    * （YYYY-MM-DD）返回周标识、该周日记路径与周记文件路径；正文读取复用

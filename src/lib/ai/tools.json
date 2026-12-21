@@ -301,6 +301,342 @@
         },
         "additionalProperties": false
       }
+    },
+    {
+      "name": "search_library",
+      "description": "搜索当前仓库的语句库（DDL 建表语句 + Java 实体类）。返回匹配条目的库类型 kind、名称 name、库键、项目 project、标签、收录时间、occurrence（编辑/删除时定位同名序号用）与语句正文。不传条件时列出全部（按名称排序，受 limit 限制）。query 用空格分隔多个词时要求全部命中（匹配名称、库键、标签、项目、注释与语句正文）。",
+      "owner": "ts",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 20000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "搜索关键词，空格分隔多个词" },
+          "kind": { "type": "string", "enum": ["ddl", "java", "all"], "description": "可选：只查 DDL 语句（ddl）、Java 实体（java）或全部（all，默认）" },
+          "tag": { "type": "string", "description": "可选：只查带该标签的语句（不带 #）" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "最多返回多少条，默认 30" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "add_library_entry",
+      "description": "向语句库新增语句，按内容自动识别：CREATE TABLE 进 DDL 库，Java class/interface/enum/record 进 Java 实体库（两者都有则都收）。mode=append（默认）新增同名语句，replace 替换同名语句；tags 写成语句的 @tags 标签（管理面板按它分组）。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 30000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "CREATE TABLE 语句或 Java 类定义（可带 markdown 代码围栏）" },
+          "tags": { "type": "array", "items": { "type": "string" }, "description": "可选：标签列表（不带 #）" },
+          "mode": { "type": "string", "enum": ["append", "replace"], "description": "append（默认）新增同名语句 / replace 替换同名语句" }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_library_entry",
+      "description": "编辑语句库里已有的一条语句：可替换语句正文 text 和/或整组覆盖标签 tags（空数组=清空标签；省略 tags=保留原标签）。必须先用 search_library 确认目标；按 kind + name 定位，同名多份时传 occurrence（并可选 project）。text 与 tags 至少传一个。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 30000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kind": { "type": "string", "enum": ["ddl", "java"], "description": "库类型：ddl / java" },
+          "name": { "type": "string", "description": "条目名称（search_library 返回的 name 或库键）" },
+          "occurrence": { "type": "integer", "minimum": 0, "description": "可选：同名条目的 occurrence（search_library 返回值）" },
+          "project": { "type": "string", "description": "可选：所属项目段落（同名条目区分用）" },
+          "text": { "type": "string", "description": "可选：替换后的语句正文（可带围栏）" },
+          "tags": { "type": "array", "items": { "type": "string" }, "description": "可选：整组覆盖标签（不带 #；空数组清空）" }
+        },
+        "required": ["kind", "name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "delete_library_entry",
+      "description": "从语句库删除一整条语句（含元数据与空围栏）。先用 search_library 确认目标和 occurrence；按 kind + name 定位，同名多份时必须传 occurrence（并可选 project）。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 30000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kind": { "type": "string", "enum": ["ddl", "java"], "description": "库类型：ddl / java" },
+          "name": { "type": "string", "description": "条目名称（search_library 返回的 name 或库键）" },
+          "occurrence": { "type": "integer", "minimum": 0, "description": "可选：同名条目的 occurrence（search_library 返回值）" },
+          "project": { "type": "string", "description": "可选：所属项目段落（同名条目区分用）" }
+        },
+        "required": ["kind", "name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read_worklog",
+      "description": "读取当前仓库的工时记录（自动发现 工时记录.md 或使用设置路径）。可按日期范围 from/to（M.D，如 12.10，含端点）和 query 关键词过滤；默认按日期从新到旧返回，最多 limit 天。返回每天日期、当天合计工时与条目（条目工时 + 多行内容，内容不含 N： 前缀）。",
+      "owner": "ts",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 24000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "from": { "type": "string", "description": "可选：起始日期（M.D，如 12.10，含当天）" },
+          "to": { "type": "string", "description": "可选：结束日期（M.D，如 12.21，含当天）" },
+          "query": { "type": "string", "description": "可选：关键词过滤（匹配日期、工时与条目内容，空格分隔多个词需全部命中）" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "最多返回多少天，默认 30" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "write_worklog_day",
+      "description": "新增或修改工时记录里某一天的记录。date 用笔记里的日期写法（如 12.22，也接受 12-22 / 12/22）。mode=replace（默认）整天替换为本次的 hours/items（日期不存在则新增；items 省略=清空条目）；mode=append 保留已有条目并在末尾追加 items（日期不存在等同新增），hours 省略时沿用原当天合计工时（原为空则按条目合计）。replace 的 hours 省略时按条目工时自动合计（都没有则留空）。hours 是当天合计工时；items 每项可带 hours（条目工时）和 content（内容，可含换行；不要自带“N：”前缀）。条目按传入顺序保存。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 30000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "date": { "type": "string", "description": "日期（M.D，如 12.22；也接受 12-22 / 12/22）" },
+          "hours": { "type": "number", "minimum": 0, "description": "可选：当天合计工时（非负数字）" },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "hours": { "type": "number", "minimum": 0, "description": "可选：该条目工时" },
+                "content": { "type": "string", "description": "条目内容（可含换行；不要带 N： 前缀）" }
+              },
+              "required": ["content"],
+              "additionalProperties": false
+            },
+            "description": "可选：工作条目列表"
+          },
+          "mode": { "type": "string", "enum": ["replace", "append"], "description": "replace（默认）整天替换 / append 追加条目" }
+        },
+        "required": ["date"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "delete_worklog_day",
+      "description": "从工时记录里删除一整天（按日期精确匹配）。删除前先用 read_worklog 确认日期。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "date": { "type": "string", "description": "要删除的日期（M.D，如 12.10）" }
+        },
+        "required": ["date"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_tags",
+      "description": "查询仓库标签。不传条件：列出全部标签及各自笔记数；path=看某篇笔记的标签；tag=看带某个标签的笔记路径。query 在列标签时按名称子串过滤（大小写不敏感），limit 限制返回条数（默认列标签 100 个 / 查标签笔记 50 篇）。",
+      "owner": "ts",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 16000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "可选：查看这篇笔记（仓库相对路径）的标签" },
+          "tag": { "type": "string", "description": "可选：查看带这个标签（不带 #）的笔记路径" },
+          "query": { "type": "string", "description": "可选：列标签时按标签名子串过滤" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "最多返回多少项，默认列标签 100 / 查笔记 50" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "edit_note_tags",
+      "description": "修改一篇笔记的标签：add 添加、remove 移除，可同时给；标签名不带 #。新标签按应用约定写到标题下第 3 行的标签行（有 frontmatter 时顺延）。改前先用 list_tags(path=...) 或 read_note 确认现有标签；add 与 remove 至少传一个（空数组忽略）。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 30000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "笔记的仓库相对路径" },
+          "add": { "type": "array", "items": { "type": "string" }, "description": "可选：要添加的标签（不带 #）" },
+          "remove": { "type": "array", "items": { "type": "string" }, "description": "可选：要移除的标签（不带 #）" }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_vocabulary",
+      "description": "查看账户级单词本（所有仓库共用）。可按 query 过滤（子串匹配单词/释义/备注，大小写不敏感）和 learned 过滤（true=已掌握，false=待学习），默认按单词本顺序返回匹配词条，受 limit 限制。",
+      "owner": "ts",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 16000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "可选：搜索词（子串匹配单词、释义、备注）" },
+          "learned": { "type": "boolean", "description": "可选：true 只看已掌握，false 只看待学习" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "最多返回多少个词条，默认 100" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "add_vocabulary_word",
+      "description": "向账户级单词本添加一个单词（所有仓库共用）。word 会自动转小写；可同时带释义 meaning、备注 note、音标 phonetic。已存在同词时不重复添加（改用 update_vocabulary_word）。记录到「待学习」小节，来源标为 AI 添加。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "word": { "type": "string", "description": "单词（不能为空；自动转小写）" },
+          "meaning": { "type": "string", "description": "可选：中文释义" },
+          "note": { "type": "string", "description": "可选：备注" },
+          "phonetic": { "type": "string", "description": "可选：音标" }
+        },
+        "required": ["word"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_vocabulary_word",
+      "description": "修改单词本里已有词条：可改释义 meaning、备注 note、音标 phonetic，或用 learned 标记已掌握（true）/待学习（false）。至少传一个修改字段；word 大小写不敏感；字段传空串表示清空该字段。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "word": { "type": "string", "description": "要修改的单词（大小写不敏感）" },
+          "meaning": { "type": "string", "description": "可选：新释义（空串清空）" },
+          "note": { "type": "string", "description": "可选：新备注（空串清空）" },
+          "phonetic": { "type": "string", "description": "可选：新音标（空串清空）" },
+          "learned": { "type": "boolean", "description": "可选：true=移到已掌握，false=移回待学习" }
+        },
+        "required": ["word"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "remove_vocabulary_word",
+      "description": "从单词本删除一个单词（写成同步墓碑，其它设备同步后也会删除）。删除前先用 list_vocabulary 确认精确单词。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "word": { "type": "string", "description": "要删除的单词（大小写不敏感）" }
+        },
+        "required": ["word"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_todos",
+      "description": "查看每日待办。默认查今天；date=YYYY-MM-DD 查指定日期；allOpen=true 则汇总所有日期里未完成的待办（按日期新到旧分组，忽略 date 和 includeDone）。返回每条待办的 index（原始下标，修改/删除时必须原样传回）、文字 text、是否完成 done；单日默认只返回未完成，includeDone=true 时包含已完成。",
+      "owner": "ts",
+      "sideEffect": "read",
+      "confirm": "never",
+      "maxOutputChars": 12000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "date": { "type": "string", "description": "可选：日期 YYYY-MM-DD（省略=今天）" },
+          "allOpen": { "type": "boolean", "description": "可选：true=汇总所有日期的未完成待办" },
+          "includeDone": { "type": "boolean", "description": "可选：单日查询时是否包含已完成待办，默认 false" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "add_todo",
+      "description": "给某一天添加一条待办。date 用 YYYY-MM-DD，省略=今天；添加到该日待办列表末尾（未完成）。日期按当前仓库日期格式存储。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "待办文字（不能为空）" },
+          "date": { "type": "string", "description": "可选：日期 YYYY-MM-DD（省略=今天）" }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_todo",
+      "description": "修改某一天的一条待办：改文字 text 和/或切换完成状态 done，至少传一个。date 用 YYYY-MM-DD（省略=今天）；index 必须来自 list_todos 返回的 index（不是界面排序序号），否则会改错条目。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "date": { "type": "string", "description": "可选：日期 YYYY-MM-DD（省略=今天）" },
+          "index": { "type": "integer", "minimum": 0, "description": "待办的 index（必须来自 list_todos）" },
+          "text": { "type": "string", "description": "可选：新的待办文字（非空）" },
+          "done": { "type": "boolean", "description": "可选：true=已完成，false=未完成" }
+        },
+        "required": ["index"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "delete_todo",
+      "description": "删除某一天的一条待办（写删除墓碑，同步后其它设备也会删除）。date 用 YYYY-MM-DD（省略=今天）；index 必须来自 list_todos 返回的 index。删除前先用 list_todos 确认目标和 index。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 20000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "date": { "type": "string", "description": "可选：日期 YYYY-MM-DD（省略=今天）" },
+          "index": { "type": "integer", "minimum": 0, "description": "待办的 index（必须来自 list_todos）" }
+        },
+        "required": ["index"],
+        "additionalProperties": false
+      }
     }
   ]
 }

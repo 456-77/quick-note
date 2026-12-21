@@ -47,6 +47,7 @@ import {
   type ImageRef,
 } from "./images";
 import { clipText, normalizeVaultPath, splitNotePath } from "./paths";
+import { describeDomainToolCall, runDomainTool } from "./domainExecutors";
 import type { ToolDef, ToolResult, ToolRuntime } from "./types";
 import { buildBingQueries, parseBingRss, type WebSearchHit } from "./webSearch";
 import { enqueueVaultWrite, releasePath, tryAcquirePath } from "./writeGateway";
@@ -121,7 +122,7 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
     case "forget":
       return `忘记：${String(args.text ?? "").slice(0, 120)}`;
     default:
-      return name;
+      return describeDomainToolCall(name, args) ?? name;
   }
 }
 
@@ -821,8 +822,12 @@ async function runTool(def: ToolDef, args: Record<string, unknown>, runtime: Too
       return remember(args, runtime);
     case "forget":
       return forget(args, runtime);
-    default:
+    default: {
+      // 0.40.9 业务领域工具（语句库 / 工时记录 / 标签 / 单词本 / 待办）
+      const domainResult = await runDomainTool(def, args, runtime);
+      if (domainResult) return domainResult;
       return errorResult(`未知工具 ${def.name}`, `没有实现工具 ${def.name}`);
+    }
   }
 }
 

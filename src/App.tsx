@@ -76,7 +76,14 @@ import type { AppDataPaths, EntryMeta, NoteContent, VaultInfo } from "./lib/api"
 import { applyDarkTheme, applyEditable, applyLivePreviewContext, applyMode, createEditor, createEditorState, type ViewMode } from "./lib/editor";
 import { editorLanguageOf, fileKindOf, isMarkdownPath } from "./lib/fileTypes";
 import { normalizeTagName, noteTags, tagAddEdit, tagRemoveEdit, tagRenameEdits } from "./lib/tags";
-import type { AgentContext, EditorEditResult } from "./lib/ai/types";
+import type {
+  AgentContext,
+  AgentDomainRuntime,
+  AgentLibraryEntry,
+  AgentWorklogDay,
+  EditorEditResult,
+} from "./lib/ai/types";
+import { normalizeVaultPath } from "./lib/ai/paths";
 import { buildCaptureLines, detectEol } from "./lib/capture";
 import { attachmentNameFor, linkTextFor } from "./lib/attachments";
 import { blockInsertPadding, isInsideFence, saveAndLink, toBase64, type CodePasteOptions } from "./lib/paste";
@@ -98,7 +105,7 @@ import {
 } from "./lib/noteBundle.ts";
 import { DEFAULT_DDL_PATH, functionalDirOf, legacyFunctionalPath } from "./lib/functionalFiles.ts";
 import { countTextLines } from "./lib/ai/changes.ts";
-import { createWorklogNote, replaceWorklogTable, type WorklogDay } from "./lib/worklog.ts";
+import { createWorklogNote, parseWorklogDays, replaceWorklogTable, type WorklogDay } from "./lib/worklog.ts";
 import {
   DEFAULT_TAB_SIDES,
   TAB_LABELS,
@@ -119,7 +126,7 @@ import { bgSettingsFor, getSettings, onSettingsChange, updateBgSettings, updateS
 import { allBindings, COMMAND_KEYS, formatKey, matchCommand, onHotkeysChange } from "./lib/hotkeys";
 import { dragSidebarLayout, fitSidebarLayout } from "./lib/sidebarLayout";
 import { closeSearchPanelIfOpen, openSearchPanelOn, resyncSearchPanelOn, searchPanelFindNext } from "./lib/searchPanel";
-import { VOCAB_FILENAME, addVocabEntry, updateVocabEntry } from "./lib/vocabulary";
+import { VOCAB_FILENAME, addVocabEntry, parseVocabulary, removeVocabEntry, setVocabLearned, updateVocabEntry } from "./lib/vocabulary";
 import { vocabLookup } from "./lib/api";
 import { loadVocabularyContent, saveVocabularyContent } from "./lib/vocabStore";
 import { onVocabRemoteChange, setVocabSyncEnabled, syncVocabNow } from "./lib/vocabSync";
@@ -132,8 +139,9 @@ import { applyBackground } from "./lib/background";
 import { clampRotateMinutes, nextRandom, nextSequential } from "./lib/bgRotate";
 import { deleteProgress, loadProgress, saveProgress } from "./lib/readProgress";
 import { anchorAt, targetTop, type ScrollAnchor } from "./lib/scrollAnchor";
-import { applyStatementTags, collectLibraryTags, ddlNoteIntro, extractTableNames, locateDdlEntry, mergeDdlIntoNote, mergeProjectTagAt, migrateDdlSectionsToTags, nowStamp, parseDdlTables, removeDdlEntry, setDdlEntryTags, stripFenceLines, untaggedDdlAnchors } from "./lib/ddl";
+import { applyStatementTags, collectLibraryTags, ddlEntryName, ddlNoteIntro, extractTableNames, locateDdlEntry, mergeDdlIntoNote, mergeProjectTagAt, migrateDdlSectionsToTags, nowStamp, parseDdlTables, removeDdlEntry, setDdlEntryTags, stripFenceLines, tableCommentOf, untaggedDdlAnchors } from "./lib/ddl";
 import {
+  classCommentOf,
   extractClassNames,
   javaNoteIntro,
   locateClassEntry,
@@ -159,7 +167,7 @@ import { blobTypeOf, removeImageReferences } from "./lib/imageOps";
 import { buildWeeklyReview, weekdayZh, type ReviewDiary } from "./lib/weeklyReview";
 import { exportNoteToPdf } from "./lib/printExport";
 import { baseNameOf, wordCount } from "./lib/daily";
-import { liveItems } from "./lib/todos";
+import { liveItems, orderedTodos, type TodoItem } from "./lib/todos";
 import {
   DAILY_CONFIG_FILE,
   dailyNotePath,
@@ -9387,6 +9395,420 @@ export default function App() {
     }
   }, [notice, autoFillVocabMeaning]);
 
+  /**
+   * AI agent 业务领域工具（0.40.9 用户需求「加强 agent 的能力，语句库、工时记录、
+   * 标签、单词、待办都可以创建工具方便 AI 调用」）：
+   * 这里把现有落盘通道包成 ToolRuntime.domains 回调，真正的读写全部复用
+   * 语句库 save* / 工时 saveWorklogDays / 标签三态编辑 / 单词本 / daily controller。
+   */
+  const agentTodoDate = (raw?: string): string => {
+    const controller = dailyRef.current;
+    const text = (raw ?? "").trim();
+    if (text === "") return controller.today;
+    const parsed = moment(text, ["YYYY-MM-DD", "YYYY/MM/DD"], true);
+    if (!parsed.isValid()) throw new Error("date 需要 YYYY-MM-DD 格式（省略=今天）");
+    return parsed.format(controller.dateFormat);
+  };
+
+  const agentDomains: Partial<AgentDomainRuntime> = {
+    library: {
+      list: async () => {
+        const dir = vaultRef.current;
+        if (!dir) throw new Error("当前没有打开的仓库");
+        await loadDdlLibrary(dir);
+        const entries: AgentLibraryEntry[] = [];
+        const seen = new Map<string, number>();
+        const occurrenceOf = (kind: string, key: string, project: string) => {
+          const id = `${kind}\u0000${key}\u0000${project}`;
+          const next = seen.get(id) ?? 0;
+          seen.set(id, next + 1);
+          return next;
+        };
+        for (const [key, list] of resourcesRef.current.ddlTables ?? []) {
+          for (const entry of list) {
+            entries.push({
+              kind: "ddl",
+              key,
+              name: ddlEntryName(entry.ddl) || key,
+              project: entry.project,
+              occurrence: occurrenceOf("ddl", key, entry.project),
+              tags: [...entry.tags],
+              time: entry.time,
+              comment: tableCommentOf(entry.ddl),
+              ddl: entry.ddl,
+            });
+          }
+        }
+        if (getSettings().javaEntityFilePath.trim()) {
+          for (const [key, list] of resourcesRef.current.javaClasses ?? []) {
+            for (const entry of list) {
+              entries.push({
+                kind: "java",
+                key,
+                name: key,
+                project: entry.project,
+                occurrence: occurrenceOf("java", key, entry.project),
+                tags: [...entry.tags],
+                time: entry.time,
+                comment: classCommentOf(entry.ddl),
+                ddl: entry.ddl,
+              });
+            }
+          }
+        }
+        return entries;
+      },
+      add: async (input) => {
+        const dir = vaultRef.current;
+        if (!dir) throw new Error("当前没有打开的仓库");
+        return saveLibraryStatements(input.text, "", input.tags, input.mode);
+      },
+      update: async (input) => {
+        const target = input.target;
+        if (input.text !== undefined) {
+          return saveLibraryEntryEdit(
+            target.kind === "ddl" ? "sql" : "java",
+            target.name,
+            input.text,
+            target.project,
+            target.occurrence,
+            input.tags ?? null,
+          );
+        }
+        return setLibraryTags(
+          target.kind,
+          [{ name: target.name, project: target.project, occurrence: target.occurrence }],
+          input.tags ?? [],
+          "set",
+        );
+      },
+      remove: async (target) =>
+        deleteLibraryEntry(target.kind, target.name, target.project, target.occurrence),
+    },
+
+    worklog: {
+      read: async () => {
+        const dir = vaultRef.current;
+        if (!dir) throw new Error("当前没有打开的仓库");
+        const path = await resolveWorklogPath(dir);
+        const note = await readNoteOptional(dir, path);
+        const days: AgentWorklogDay[] = parseWorklogDays(note?.content ?? "").map((day) => ({
+          date: day.date,
+          hours: day.hours,
+          items: day.items.map((item) => ({ hours: item.hours, content: item.content })),
+        }));
+        return { path, exists: !!note, days };
+      },
+      saveDays: async (days) => {
+        const dir = vaultRef.current;
+        if (!dir) throw new Error("当前没有打开的仓库");
+        const path = await resolveWorklogPath(dir);
+        const typed: WorklogDay[] = days.map((day) => ({
+          date: day.date,
+          hours: day.hours,
+          items: day.items.map((item) => ({ hours: item.hours, content: item.content })),
+        }));
+        const message = await saveWorklogDays(path, typed);
+        return { message, path };
+      },
+    },
+
+    tags: {
+      list: async () => {
+        const dir = vaultRef.current;
+        if (!dir) throw new Error("当前没有打开的仓库");
+        const all = await listEntries(dir);
+        const paths = all
+          .filter((entry) => !entry.isDir && isMarkdownPath(entry.path))
+          .map((entry) => entry.path);
+        const headLines = getSettings().tagScanHeadLines;
+        const byTag = new Map<string, Set<string>>();
+        let cursor = 0;
+        const worker = async () => {
+          while (true) {
+            const index = cursor;
+            cursor += 1;
+            if (index >= paths.length) break;
+            const path = paths[index];
+            let text: string | null = null;
+            const view = viewRef.current;
+            const split = splitViewRef.current;
+            if (view && viewOwnerRef.current === path) text = view.state.sliceDoc();
+            else if (split && splitActiveRef.current === path) text = split.state.sliceDoc();
+            else {
+              const stored = stateStore.current.get(path);
+              if (stored) text = stored.doc.toString();
+            }
+            if (text === null) {
+              try {
+                const note = await readNoteOptional(dir, path);
+                text = note?.content ?? null;
+              } catch {
+                text = null;
+              }
+            }
+            if (text === null) continue;
+            for (const tag of noteTags(text, headLines)) {
+              let bucket = byTag.get(tag);
+              if (!bucket) {
+                bucket = new Set();
+                byTag.set(tag, bucket);
+              }
+              bucket.add(path);
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: 8 }, () => worker()));
+        return [...byTag.entries()].map(([name, notes]) => ({
+          name,
+          notes: [...notes].sort((a, b) => a.localeCompare(b, "zh")),
+        }));
+      },
+      get: async (rawPath) => {
+        const dir = vaultRef.current;
+        if (!dir) throw new Error("当前没有打开的仓库");
+        const path = normalizeVaultPath(rawPath);
+        if (!path) throw new Error("path 需要是仓库内相对路径");
+        const headLines = getSettings().tagScanHeadLines;
+        const view = viewRef.current;
+        const split = splitViewRef.current;
+        if (view && viewOwnerRef.current === path) {
+          return { path, tags: noteTags(view.state.sliceDoc(), headLines) };
+        }
+        if (split && splitActiveRef.current === path) {
+          return { path, tags: noteTags(split.state.sliceDoc(), headLines) };
+        }
+        const stored = stateStore.current.get(path);
+        if (stored) return { path, tags: noteTags(stored.doc.toString(), headLines) };
+        const note = await readNoteOptional(dir, path);
+        if (!note) throw new Error(`笔记不存在：${path}`);
+        return { path, tags: noteTags(note.content, headLines) };
+      },
+      edit: async ({ path: rawPath, add, remove }) => {
+        const dir = vaultRef.current;
+        if (!dir) throw new Error("当前没有打开的仓库");
+        const path = normalizeVaultPath(rawPath);
+        if (!path) throw new Error("path 需要是仓库内相对路径");
+        const headLines = getSettings().tagScanHeadLines;
+        const applyToView = (targetView: EditorView): string => {
+          for (const tag of remove) {
+            const edit = tagRemoveEdit(targetView.state.sliceDoc(), tag);
+            if (edit) targetView.dispatch({ changes: { from: edit.at, to: edit.to, insert: edit.insert } });
+          }
+          for (const tag of add) {
+            const edit = tagAddEdit(targetView.state.sliceDoc(), tag, targetView.state.lineBreak);
+            if (edit) targetView.dispatch({ changes: { from: edit.at, to: edit.to, insert: edit.insert } });
+          }
+          return targetView.state.sliceDoc();
+        };
+        let beforeTags: string[] = [];
+        let finalText = "";
+        const view = viewRef.current;
+        const split = splitViewRef.current;
+        if (view && viewOwnerRef.current === path) {
+          beforeTags = noteTags(view.state.sliceDoc(), headLines);
+          finalText = applyToView(view);
+        } else if (split && splitActiveRef.current === path) {
+          beforeTags = noteTags(split.state.sliceDoc(), headLines);
+          finalText = applyToView(split);
+        } else {
+          const stored = stateStore.current.get(path);
+          if (stored) {
+            beforeTags = noteTags(stored.doc.toString(), headLines);
+            let state = stored;
+            let text = state.doc.toString();
+            for (const tag of remove) {
+              const edit = tagRemoveEdit(text, tag);
+              if (!edit) continue;
+              text = text.slice(0, edit.at) + edit.insert + text.slice(edit.to);
+              state = state.update({ changes: { from: edit.at, to: edit.to, insert: edit.insert } }).state;
+            }
+            for (const tag of add) {
+              const edit = tagAddEdit(text, tag, state.lineBreak);
+              if (!edit) continue;
+              text = text.slice(0, edit.at) + edit.insert + text.slice(edit.to);
+              state = state.update({ changes: { from: edit.at, to: edit.to, insert: edit.insert } }).state;
+            }
+            if (state !== stored) {
+              stateStore.current.set(path, state);
+              dirtyTabs.current.add(path);
+            }
+            finalText = text;
+          } else {
+            const note = await readNoteOptional(dir, path);
+            if (!note) throw new Error(`笔记不存在：${path}`);
+            beforeTags = noteTags(note.content, headLines);
+            let text = note.content;
+            const eol = note.content.includes("\r\n") ? "\r\n" : "\n";
+            for (const tag of remove) {
+              const edit = tagRemoveEdit(text, tag);
+              if (edit) text = text.slice(0, edit.at) + edit.insert + text.slice(edit.to);
+            }
+            for (const tag of add) {
+              const edit = tagAddEdit(text, tag, eol);
+              if (edit) text = text.slice(0, edit.at) + edit.insert + text.slice(edit.to);
+            }
+            if (text !== note.content) await writeNote(dir, path, text, note.hasBom);
+            finalText = text;
+          }
+        }
+        const finalTags = noteTags(finalText, headLines);
+        const added = finalTags.filter((tag) => !beforeTags.includes(tag));
+        const removed = beforeTags.filter((tag) => !finalTags.includes(tag));
+        setTagScanToken((value) => value + 1);
+        const parts: string[] = [];
+        if (added.length > 0) parts.push(`添加 ${added.map((tag) => `#${tag}`).join(" ")}`);
+        if (removed.length > 0) parts.push(`移除 ${removed.map((tag) => `#${tag}`).join(" ")}`);
+        const message =
+          parts.length > 0
+            ? `已更新 ${path} 的标签：${parts.join("，")}`
+            : `标签没有变化：${path}`;
+        return { message, path, tags: finalTags };
+      },
+    },
+
+    vocab: {
+      list: async () => {
+        const content = await loadVocabularyContent(vaultRef.current);
+        return parseVocabulary(content).map((entry) => ({
+          word: entry.word,
+          meaning: entry.meaning,
+          note: entry.note,
+          phonetic: entry.phonetic,
+          meta: entry.meta,
+          learned: entry.learned,
+        }));
+      },
+      add: async (input) => {
+        const word = input.word.toLowerCase();
+        const content = await loadVocabularyContent(vaultRef.current);
+        const result = addVocabEntry(
+          content,
+          word,
+          `${dailyRef.current.today} · AI 添加`,
+          input.meaning ?? "",
+          input.note ?? "",
+          input.phonetic ?? "",
+        );
+        if (!result.added) {
+          return { message: `单词本里已有「${word}」`, added: false, word };
+        }
+        await saveVocabularyContent(result.content);
+        setVocabVersion((value) => value + 1);
+        return { message: `已加入单词本：${word}`, added: true, word };
+      },
+      update: async (input) => {
+        const word = input.word.toLowerCase();
+        const content = await loadVocabularyContent(vaultRef.current);
+        const exists = parseVocabulary(content).some(
+          (entry) => entry.word.toLowerCase() === word,
+        );
+        if (!exists) throw new Error(`单词本里没有「${word}」`);
+        let next = content;
+        let changed = false;
+        if (input.meaning !== undefined || input.note !== undefined || input.phonetic !== undefined) {
+          const updated = updateVocabEntry(next, word, {
+            meaning: input.meaning,
+            note: input.note,
+            phonetic: input.phonetic,
+          });
+          next = updated.content;
+          changed = changed || updated.changed;
+        }
+        if (input.learned !== undefined) {
+          const moved = setVocabLearned(next, word, input.learned);
+          next = moved.content;
+          changed = changed || moved.changed;
+        }
+        if (changed) {
+          await saveVocabularyContent(next);
+          setVocabVersion((value) => value + 1);
+        }
+        const fields: string[] = [];
+        if (input.meaning !== undefined) fields.push("释义");
+        if (input.note !== undefined) fields.push("备注");
+        if (input.phonetic !== undefined) fields.push("音标");
+        if (input.learned !== undefined) fields.push(input.learned ? "已掌握" : "待学习");
+        return {
+          message: changed
+            ? `已更新单词「${word}」：${fields.join("、")}`
+            : `单词「${word}」没有变化`,
+          word,
+        };
+      },
+      remove: async (input) => {
+        const word = input.word.toLowerCase();
+        const content = await loadVocabularyContent(vaultRef.current);
+        const removed = removeVocabEntry(content, word);
+        if (!removed.changed) throw new Error(`单词本里没有「${word}」`);
+        await saveVocabularyContent(removed.content);
+        setVocabVersion((value) => value + 1);
+        return { message: `已从单词本删除「${word}」`, word };
+      },
+    },
+
+    todos: {
+      list: async ({ date, allOpen, includeDone }) => {
+        const controller = dailyRef.current;
+        if (!controller.ready) throw new Error("待办配置尚未加载完成，请稍后再试");
+        const freshTodos = controller.getTodos();
+        const toRows = (items: TodoItem[] | undefined, withDone: boolean) =>
+          orderedTodos(items)
+            .filter(({ item }) => withDone || !item.done)
+            .map(({ item, index }) => ({ index, id: item.id, text: item.text, done: item.done }));
+        if (allOpen) {
+          const dates = Object.keys(freshTodos)
+            .filter((key) => orderedTodos(freshTodos[key]).some(({ item }) => !item.done))
+            .sort((a, b) => b.localeCompare(a));
+          return {
+            today: controller.today,
+            date: controller.today,
+            items: [],
+            groups: dates.map((key) => ({ date: key, items: toRows(freshTodos[key], false) })),
+          };
+        }
+        const key = agentTodoDate(date);
+        return {
+          today: controller.today,
+          date: key,
+          items: toRows(freshTodos[key], includeDone),
+        };
+      },
+      add: async ({ text, date }) => {
+        const controller = dailyRef.current;
+        if (!controller.ready) throw new Error("待办配置尚未加载完成，请稍后再试");
+        const key = agentTodoDate(date);
+        controller.addTodo(key, text);
+        return { message: `已添加待办（${key}）：${text}`, date: key };
+      },
+      update: async ({ date, index, text, done }) => {
+        const controller = dailyRef.current;
+        if (!controller.ready) throw new Error("待办配置尚未加载完成，请稍后再试");
+        const key = agentTodoDate(date);
+        const item = (controller.getTodos()[key] ?? [])[index];
+        if (!item || item.deleted) {
+          throw new Error(`没有找到 ${key} 的第 ${index} 条待办（index 必须来自 list_todos，先用 list_todos 查看）`);
+        }
+        controller.updateTodo(key, index, { text, done });
+        const changes: string[] = [];
+        if (text !== undefined) changes.push(`文字改为「${text}」`);
+        if (done !== undefined) changes.push(done ? "标记为已完成" : "标记为未完成");
+        return { message: `已修改待办（${key} #${index}）：${changes.join("，")}`, date: key };
+      },
+      remove: async ({ date, index }) => {
+        const controller = dailyRef.current;
+        if (!controller.ready) throw new Error("待办配置尚未加载完成，请稍后再试");
+        const key = agentTodoDate(date);
+        const item = (controller.getTodos()[key] ?? [])[index];
+        if (!item || item.deleted) {
+          throw new Error(`没有找到 ${key} 的第 ${index} 条待办（index 必须来自 list_todos，先用 list_todos 查看）`);
+        }
+        controller.deleteTodo(key, index);
+        return { message: `已删除待办（${key} #${index}）：${item.text}`, date: key };
+      },
+    },
+  };
+
   /** 光标跳到当前笔记的最后一行并滚到可视区（长笔记不用滚轮翻到底）。 */
   const gotoDocEnd = useCallback(() => {
     const view = viewRef.current;
@@ -10565,6 +10987,7 @@ export default function App() {
         setShowSettings(true);
       }}
       onBackgroundDone={() => setAiUnread(true)}
+      domainTools={agentDomains}
       weekInfo={(mondayISO) => {
         const monday = moment(mondayISO, "YYYY-MM-DD", true).startOf("isoWeek");
         const weekKey = isoWeekKey(monday);

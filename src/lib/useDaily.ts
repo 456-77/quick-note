@@ -54,6 +54,8 @@ export interface DailyController {
   /** 今天的日期串。 */
   today: string;
   todos: TodoMap;
+  /** 读取最新待办映射（agent 同一轮连续工具调用时不受 React 渲染时序影响）。 */
+  getTodos: () => TodoMap;
   /** 当前选中的日期（待办列表与统计的对象）。 */
   selectedDate: string;
   /** 日记目录下的 `.md`（直接子文件，不递归）。 */
@@ -81,6 +83,12 @@ export interface DailyController {
   deleteTodo: (dateStr: string, index: number) => void;
   /** 修改某条待办的文字（对齐插件的 updateTodoText；打上新的修改时间）。 */
   updateTodoText: (dateStr: string, index: number, text: string) => void;
+  /** 原子修改文字和/或完成状态（0.40.9 agent 工具用：一次 mutate/落盘/同步通知）。 */
+  updateTodo: (
+    dateStr: string,
+    index: number,
+    patch: { text?: string; done?: boolean },
+  ) => void;
   /** 把源日期未完成的待办顺延到目标日期；返回顺延了几项。 */
   moveTodo: (fromDate: string, toDate: string) => number;
   /** 把目标日期之前**所有**日期的未完成待办一次顺延过来；返回顺延了几项。 */
@@ -370,6 +378,25 @@ export function useDaily(options: {
     [mutateTodos],
   );
 
+  /** 一次写入文字与完成状态：避免连续两次 mutate 互相覆盖或触发两次落盘。 */
+  const updateTodo = useCallback(
+    (dateStr: string, index: number, patch: { text?: string; done?: boolean }) => {
+      const trimmed = patch.text !== undefined ? patch.text.trim() : undefined;
+      if (patch.text !== undefined && !trimmed) return;
+      if (trimmed === undefined && patch.done === undefined) return;
+      mutateTodos(dateStr, (items) =>
+        items.map((item, position) => {
+          if (position !== index || item.deleted) return item;
+          const nextText = trimmed !== undefined ? trimmed : item.text;
+          const nextDone = patch.done !== undefined ? patch.done : item.done;
+          if (nextText === item.text && nextDone === item.done) return item;
+          return { ...item, text: nextText, done: nextDone, updatedAt: Date.now() };
+        }),
+      );
+    },
+    [mutateTodos],
+  );
+
   const moveTodo = useCallback(
     (fromDate: string, toDate: string) => {
       const current = stateRef.current;
@@ -539,6 +566,7 @@ export function useDaily(options: {
   );
 
   const reload = useCallback(() => setReloadToken((value) => value + 1), []);
+  const getTodos = useCallback((): TodoMap => stateRef.current?.todos ?? {}, []);
 
   return {
     ready: state !== null,
@@ -546,6 +574,7 @@ export function useDaily(options: {
     dateFormat,
     today,
     todos: state?.todos ?? {},
+    getTodos,
     selectedDate,
     folderFiles,
     dateSet,
@@ -562,6 +591,7 @@ export function useDaily(options: {
     toggleTodo,
     deleteTodo,
     updateTodoText,
+    updateTodo,
     moveTodo,
     carryAllPendingTo,
     handleVaultChange,

@@ -29,6 +29,7 @@ import { listEntries } from "../lib/api";
 import { clipText } from "../lib/ai/paths";
 import type {
   AgentContext,
+  AgentDomainRuntime,
   AgentEvent,
   FileChange,
   ConfirmDecision,
@@ -103,6 +104,8 @@ export interface AiChatPanelProps {
   /** 面板不可见时后台完成一轮（0.39.55，12-10 用户反馈「收起 agent 面板，
    *  后台执行完后这里展示一个红点」）。 */
   onBackgroundDone?: () => void;
+  /** 业务领域工具运行时（0.40.9）：语句库 / 工时记录 / 标签 / 单词本 / 待办。 */
+  domainTools?: Partial<AgentDomainRuntime>;
 }
 
 type ToolStatus = "running" | "waiting" | "ok" | "denied" | "error";
@@ -772,6 +775,7 @@ export default function AiChatPanel({
   onOpenSettings,
   weekInfo,
   onBackgroundDone,
+  domainTools,
 }: AiChatPanelProps) {
   const [store, setStore] = useState<{ vault: string | null; sessions: Session[]; activeId: string }>(
     () => ({ vault, ...loadSessions(vault) }),
@@ -1580,6 +1584,7 @@ export default function AiChatPanel({
         vaultName,
         currentPath,
         weekInfo,
+        domains: domainTools,
         getContext: getAgentContext,
         isOpenPath,
         openNote,

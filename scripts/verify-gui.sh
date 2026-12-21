@@ -362,6 +362,11 @@ echo "=== 25aa/39 12-21 功能栏摆放：右键图标设置放左/右边栏，�
 node --experimental-strip-types --no-warnings scripts/gui-1223-tab-placement.mjs 9558
 
 echo
+echo "=== 25ab/39 12-22 AI agent 业务领域工具：语句库/工时记录/标签/单词本/待办 17 个工具 27 次调用（mock agent 完全访问，结果+磁盘+无备份核对） ==="
+# 自起实例 + mock 网关（独立 UDF+端口+临时仓库），结束时自清理并恢复账户级单词本/同步状态。
+node --experimental-strip-types --no-warnings scripts/gui-1225-ai-domain-tools.mjs 9559
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432
