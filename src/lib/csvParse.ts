@@ -44,7 +44,7 @@ export function decodeCsvBytes(bytes: Uint8Array): string {
 }
 
 /** 首个逻辑行里引号外的分隔符计数最多的那个（默认逗号）。 */
-function detectDelimiter(text: string): string {
+export function detectDelimiter(text: string): string {
   const counts: Record<string, number> = { ",": 0, "\t": 0, ";": 0 };
   let inQuotes = false;
   for (let i = 0; i < text.length; i += 1) {
@@ -133,6 +133,53 @@ export function parseCsvRows(input: string, delimiter?: string): string[][] {
     rows.pop();
   }
   return rows;
+}
+
+/** 一个 CSV 字段的序列化：只在需要时加引号（RFC 4180 最小引号）。 */
+function quoteCsvField(field: string, delimiter: string): string {
+  const needsQuote =
+    field.includes(delimiter) ||
+    field.includes('"') ||
+    /[\r\n]/.test(field) ||
+    // 首尾空白不加引号会被部分解析器裁掉，保真起见也加引号
+    /^\s|\s$/.test(field);
+  if (!needsQuote) return field;
+  return `"${field.replace(/"/g, '""')}"`;
+}
+
+/** 二维字符串 → CSV 文本（用指定分隔符与行尾；不写 BOM，BOM 由调用方按原件保留）。 */
+export function serializeCsvRows(rows: string[][], delimiter: string, newline: string): string {
+  return rows.map((row) => row.map((field) => quoteCsvField(field, delimiter)).join(delimiter)).join(newline);
+}
+
+/**
+ * 编辑 CSV 文本里的一个单元格并返回整份新文本（0.40.10，12-22 用户反馈「csv
+ * 文件为什么只能预览无法编辑，功能应该向 excel 对齐呀」）。
+ *
+ * - 全量解析（不套 20000×80 预览截断）：预览窗口外的行/列原样保留；
+ * - 原文件的分隔符（, / Tab / ;）与行尾（CRLF / LF / CR）保持不变；
+ * - 原文件末尾有换行就保留、没有就不加（避免每次编辑偷偷多一行空行）；
+ * - 输入框 BOM 已被 decodeCsvBytes 去掉，调用方写回时按原件补；
+ * - 值没变（或解析后同值）返回原字符串（调用方据此跳过写盘）。
+ */
+export function updateCsvCellText(
+  original: string,
+  rowIndex: number,
+  colIndex: number,
+  value: string,
+): string {
+  if (rowIndex < 0 || colIndex < 0) return original;
+  const delimiter = detectDelimiter(original);
+  const newline = /\r\n|\n|\r/.exec(original)?.[0] ?? "\n";
+  const trailingNewline = /(?:\r\n|\n|\r)$/.test(original);
+  const rows = parseCsvRows(original, delimiter);
+  while (rows.length <= rowIndex) rows.push([]);
+  const target = rows[rowIndex];
+  while (target.length <= colIndex) target.push("");
+  if ((target[colIndex] ?? "") === value) return original;
+  target[colIndex] = value;
+  const body = serializeCsvRows(rows, delimiter, newline);
+  return trailingNewline ? body + newline : body;
 }
 
 /** CSV 文本 → 与 xlsx 预览一致的 ParsedSheet（单张表）。 */

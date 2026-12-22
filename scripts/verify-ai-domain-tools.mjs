@@ -35,7 +35,19 @@ const NEW_WRITE_TOOLS = [
 const NEW_TOOLS = [...NEW_READ_TOOLS, ...NEW_WRITE_TOOLS];
 
 // ---- 契约存在性：17 个新工具齐全，读/写确认策略正确 ----
-assert(catalog.tools.length === 34, `工具总数为 34（原 17 + 新 17，实际 ${catalog.tools.length}）`);
+assert(catalog.tools.length === 35, `工具总数为 35（原 17 + 0.40.9 新 17 + 0.40.10 save_attachment，实际 ${catalog.tools.length}）`);
+const saveAttachmentDef = defs.get("save_attachment");
+assert(!!saveAttachmentDef, "0.40.10 save_attachment 工具存在");
+assert(
+  saveAttachmentDef?.sideEffect === "write" && saveAttachmentDef?.confirm === "always",
+  "save_attachment 是写工具必须确认",
+);
+assert(
+  saveAttachmentDef?.parameters?.additionalProperties === false &&
+    Array.isArray(saveAttachmentDef?.parameters?.required) &&
+    saveAttachmentDef.parameters.required.length === 0,
+  "save_attachment 参数 schema：attachment/path 均可选",
+);
 for (const name of NEW_READ_TOOLS) {
   const def = defs.get(name);
   assert(!!def, `新读工具存在：${name}`);

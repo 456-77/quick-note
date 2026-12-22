@@ -8496,6 +8496,94 @@ html.qn-mobile .ai-msg-tools {
   border-radius: 8px;
   background: var(--surface);
 }
+/* 0.40.10（12-22 用户反馈「点击聊天中的附件要支持预览」）：可点击预览的卡片 */
+.ai-attach-card.is-previewable {
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.ai-attach-card.is-previewable:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+.ai-attach-card.is-previewable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* 文本附件预览弹窗（0.40.10）：居中卡片 + 等宽正文滚动区；层级高于设置/菜单、
+   低于全局图片灯箱（9999） */
+.ai-textpreview-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 960;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.55);
+}
+.ai-textpreview {
+  display: flex;
+  flex-direction: column;
+  width: min(860px, calc(100vw - 32px));
+  max-height: min(78vh, 720px);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+.ai-textpreview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.ai-textpreview-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.ai-textpreview-meta {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.ai-textpreview-btn {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ai-textpreview-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.ai-textpreview-body {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--surface-2);
+}
 .ai-attach-icon {
   display: inline-flex;
   flex: none;
@@ -17892,7 +17980,11 @@ html.qn-mobile .sidebar-resizer {
   margin: 6px 0;
   border: 1px solid var(--border-soft);
   border-radius: 10px;
-  background: var(--surface);
+  /* 0.40.10（12-22 用户反馈「工时记录这个页面行内容背景怎么是深色的，鼠标聚焦后
+     又变成透明背景了，改成一直是透明」）：卡片不再铺实心 surface（深色主题下
+     像一块块黑砖挡背景图），默认透明、hover 仅留半透明高亮——与 Inbox 的
+     .cm-row 一致。 */
+  background: transparent;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
@@ -18042,6 +18134,42 @@ html.qn-mobile .sidebar-resizer {
   font-size: 12px;
   color: var(--text-dim);
 }
+/* 0.40.10（12-22 用户反馈「这里的输入框怎么是原生的，改成配合本软件风格的输入框」）：
+   原先只挂了 settings-text 类，但 .settings-text 只在设置面板里有样式，弹窗里
+   直接露出浏览器原生 input。统一成设置页同款表面/描边/焦点环。 */
+.wl-date-input,
+.wl-hours-input,
+.wl-item-hours-input {
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
+.wl-date-input::placeholder,
+.wl-hours-input::placeholder,
+.wl-item-hours-input::placeholder {
+  color: var(--text-faint);
+}
+.wl-date-input:focus,
+.wl-hours-input:focus,
+.wl-item-hours-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+/* 数字框不显示原生上下箭头（与设置页输入框视觉统一） */
+.wl-hours-input::-webkit-inner-spin-button,
+.wl-hours-input::-webkit-outer-spin-button,
+.wl-item-hours-input::-webkit-inner-spin-button,
+.wl-item-hours-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
 .wl-date-input {
   width: 120px;
 }
@@ -18082,6 +18210,7 @@ html.qn-mobile .sidebar-resizer {
 .wl-item-hours-input {
   width: 70px;
   text-align: center;
+  padding: 0 4px;
 }
 .wl-item-remove {
   color: var(--text-faint);
@@ -18093,12 +18222,24 @@ html.qn-mobile .sidebar-resizer {
   min-width: 0;
   margin-top: 0;
   min-height: 46px;
-  padding: 5px 8px;
+  padding: 7px 9px;
   font-size: 12.5px;
   line-height: 1.5;
-  border-radius: 6px;
-  background: var(--input-bg, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
   resize: vertical;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
+.wl-editor-dialog .wl-item-textarea::placeholder {
+  color: var(--text-faint);
+}
+.wl-editor-dialog .wl-item-textarea:focus {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .wl-editor-error {
   padding: 6px 9px;

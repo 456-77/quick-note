@@ -306,12 +306,16 @@ pub fn check_hotkey_conflicts(
                 let _ = manager.unregister(parsed);
                 out.push(HotkeyCheck { combo: trimmed, status: "free".into() });
             }
-            Err(e) => {
-                let already = format!("{e}").to_lowercase().contains("already registered");
-                out.push(HotkeyCheck {
-                    combo: trimmed,
-                    status: if already { "own".into() } else { "occupied".into() },
-                });
+            Err(_) => {
+                // RegisterHotKey 失败都算「被其他程序占用」。特别注意
+                // ERROR_HOTKEY_ALREADY_REGISTERED（global-hotkey 的 Display 是
+                // "HotKey already registered: ..."）：它恰恰表示**系统里已有别的
+                // 程序**（如微信的 Ctrl+Alt+W）注册了这个组合——本程序自己的全局
+                // 热键（截图键）在 own 集合里已提前返回 own，走不到这里。
+                // 0.40.10（12-22 用户反馈「检测系统占用功能失效了，工时记录快捷键
+                // 其实被微信占用了，却没有检测出来」）：旧实现把 already registered
+                // 当成 own，正好把所有被其他程序占用的组合全放过了。
+                out.push(HotkeyCheck { combo: trimmed, status: "occupied".into() });
             }
         }
     }

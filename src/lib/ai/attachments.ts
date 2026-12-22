@@ -2,8 +2,9 @@
  * 聊天附件：文件选择/粘贴后的读取与展示辅助（纯函数部分可单测）。
  *
  * 附件不落仓库：图片以 base64 直接进入本轮多模态消息，文本内联进用户消息，
- * 二进制只保留元数据（模型读不了字节，卡片仍展示）。会话历史只持久化元数据，
- * 避免把 base64 塞进 localStorage。
+ * 二进制保留 base64 供 0.40.10 起的缓存预览与 save_attachment 工具落盘（模型
+ * 读不了二进制字节，卡片只展示元数据）。会话历史只持久化元数据 + 应用配置
+ * 目录的缓存引用（attachmentStore.ts），避免把 base64 塞进 localStorage。
  */
 
 export type AttachmentKind = "image" | "text" | "binary";
@@ -14,6 +15,13 @@ export interface AttachmentMeta {
   mime: string;
   size: number;
   kind: AttachmentKind;
+  /**
+   * 0.40.10（12-22 用户反馈「点击聊天中的附件要支持预览」/「给 agent 添加将聊天
+   * 附件保存成仓库文件工具」）：附件内容在应用配置目录里的缓存引用
+   * （`attachmentStore.ts` 的 `ai-att-*.txt`）。会话历史只存它，不存 base64
+   * （大图会把 1.5MB 的 localStorage 会话配额撑爆）；历史旧数据没有这个字段。
+   */
+  ref?: string;
 }
 
 /** 输入区里的完整附件（图片带 base64，文本带正文）。 */
@@ -140,7 +148,10 @@ export async function fileToAttachment(file: File, id: number): Promise<ChatAtta
     const text = new TextDecoder().decode(buffer).slice(0, MAX_TEXT_CHARS);
     return { id, name: file.name, mime, size: file.size, kind: "text", text };
   }
-  return { id, name: file.name, mime, size: file.size, kind: "binary" };
+  // 0.40.10：二进制附件也保留 base64——发送时写入应用配置目录缓存（点击预览
+  // 的文本/图片外，agent 的 save_attachment 工具也要能把 PDF/Word/压缩包等
+  // 原样存成仓库文件）。请求体只带元数据，不会把二进制塞给模型。
+  return { id, name: file.name, mime, size: file.size, kind: "binary", base64: arrayBufferToBase64(buffer) };
 }
 
 /** 消息正文里对附件的文字说明（图片正文走 image_url，不在文本里重复）。 */

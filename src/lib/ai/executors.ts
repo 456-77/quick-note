@@ -17,9 +17,11 @@ import {
   readNoteOptional,
   runShellCommand,
   searchVault,
+  writeAttachment,
   writeNote,
 } from "../api";
 import { aiRecognizeImage } from "../aiVision";
+import { encodeBase64 } from "../formatJson";
 import { extractPdfText } from "../pdfText";
 import { getSettings } from "../settings";
 import {
@@ -48,7 +50,8 @@ import {
 } from "./images";
 import { clipText, normalizeVaultPath, splitNotePath } from "./paths";
 import { describeDomainToolCall, runDomainTool } from "./domainExecutors";
-import type { ToolDef, ToolResult, ToolRuntime } from "./types";
+import { readChatAttachment } from "./attachmentStore";
+import type { AgentChatAttachment, ToolDef, ToolResult, ToolRuntime } from "./types";
 import { buildBingQueries, parseBingRss, type WebSearchHit } from "./webSearch";
 import { enqueueVaultWrite, releasePath, tryAcquirePath } from "./writeGateway";
 
@@ -121,6 +124,11 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
       return `记住：${String(args.text ?? "").slice(0, 120)}`;
     case "forget":
       return `忘记：${String(args.text ?? "").slice(0, 120)}`;
+    case "save_attachment": {
+      const picked = String(args.attachment ?? "").trim();
+      const target = String(args.path ?? "").trim();
+      return `保存聊天附件${picked ? `「${picked}」` : ""}${target ? ` 到 ${target}` : "到仓库"}`;
+    }
     default:
       return describeDomainToolCall(name, args) ?? name;
   }
@@ -392,6 +400,109 @@ async function createNoteTool(args: Record<string, unknown>, runtime: ToolRuntim
       created,
     ),
     fileChanges: [{ path: created, kind: "create", added: countTextLines(content), removed: 0 }],
+  };
+}
+
+/**
+ * save_attachment（0.40.10，12-22 用户需求「给 agent 添加将聊天附件保存成仓库
+ * 文件工具」）：把用户在对话里发送的附件（图片/文本/二进制）落成仓库文件。
+ * 附件内容来自发送时写入应用配置目录的缓存（attachmentStore.ts）；写盘复用
+ * writeAttachment（自动建目录、重名加序号不覆盖、原子写）。
+ */
+async function saveChatAttachment(
+  args: Record<string, unknown>,
+  runtime: ToolRuntime,
+): Promise<ToolResult> {
+  const vault = requireVault(runtime);
+  const list = runtime.chatAttachments ?? [];
+  if (list.length === 0) {
+    return errorResult(
+      "保存附件失败",
+      "当前对话没有可保存的聊天附件（请让用户在输入区添加图片/文件并发送后再试）",
+    );
+  }
+  const wanted = asString(args.attachment)?.trim() ?? "";
+  let picked: AgentChatAttachment | undefined;
+  if (wanted !== "") {
+    const ordinal = /^\d+$/.test(wanted) ? Number(wanted) : NaN;
+    if (Number.isInteger(ordinal) && ordinal >= 1 && ordinal <= list.length) {
+      picked = list[ordinal - 1];
+    } else {
+      for (let index = list.length - 1; index >= 0; index -= 1) {
+        if (list[index].name === wanted) {
+          picked = list[index];
+          break;
+        }
+      }
+      if (!picked) {
+        picked = [...list].reverse().find((item) => item.name.toLowerCase() === wanted.toLowerCase());
+      }
+    }
+  } else {
+    picked = list[list.length - 1];
+  }
+  if (!picked) {
+    const names = [...new Set(list.map((item) => item.name))].join("、");
+    return errorResult(
+      "保存附件失败",
+      `没有找到附件「${wanted}」。当前对话的附件：${names}（可用附件名或 1-${list.length} 的序号选择）`,
+    );
+  }
+  const stored = await readChatAttachment(picked.ref, picked.kind);
+  const dataBase64 =
+    picked.kind === "text" ? encodeBase64(stored?.text ?? "") : stored?.base64 ?? "";
+  if (!stored || dataBase64 === "") {
+    return errorResult(
+      "保存附件失败",
+      `附件「${picked.name}」没有可用的缓存内容（可能缓存已清理或写入失败），请让用户重新发送这个附件`,
+    );
+  }
+  const rawPath = asString(args.path)?.trim() ?? "";
+  const defaultFolder = (runtime.attachmentFolder ?? "attachments")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+|\/+$/g, "");
+  let folder = defaultFolder;
+  let filename = picked.name;
+  if (rawPath !== "") {
+    const slashNormalized = rawPath.replace(/\\/g, "/");
+    const directoryOnly = slashNormalized.endsWith("/");
+    const cleaned = normalizeVaultPath(slashNormalized);
+    if (!cleaned) return errorResult("保存附件失败", "path 必须是仓库内的相对路径");
+    if (directoryOnly) {
+      folder = cleaned;
+    } else {
+      const slash = cleaned.lastIndexOf("/");
+      if (slash >= 0) {
+        folder = cleaned.slice(0, slash);
+        filename = cleaned.slice(slash + 1);
+      } else {
+        // 只给文件名：放进默认附件目录（与不传 path 一致）
+        filename = cleaned;
+      }
+    }
+  }
+  if (!filename) filename = picked.name;
+  const saved = await enqueueVaultWrite(() => writeAttachment(vault, folder, filename, dataBase64));
+  const requestedPath = folder ? `${folder}/${filename}` : filename;
+  const renamed = saved !== requestedPath;
+  const bytes = base64ByteLength(dataBase64);
+  const data =
+    `已把聊天附件「${picked.name}」保存为仓库文件 ${saved}（${bytes} 字节）` +
+    (renamed ? `；目标 ${requestedPath} 已存在，自动改名为 ${saved}` : "") +
+    "。";
+  const lines = picked.kind === "text" ? countTextLines(stored.text ?? "") : undefined;
+  return {
+    ...okResult(`已保存附件到 ${saved}`, data, saved),
+    fileChanges: [
+      {
+        path: saved,
+        kind: "create",
+        added: lines ?? 0,
+        removed: 0,
+        ...(lines === undefined ? { approximate: true } : {}),
+      },
+    ],
   };
 }
 
@@ -822,6 +933,8 @@ async function runTool(def: ToolDef, args: Record<string, unknown>, runtime: Too
       return remember(args, runtime);
     case "forget":
       return forget(args, runtime);
+    case "save_attachment":
+      return saveChatAttachment(args, runtime);
     default: {
       // 0.40.9 业务领域工具（语句库 / 工时记录 / 标签 / 单词本 / 待办）
       const domainResult = await runDomainTool(def, args, runtime);

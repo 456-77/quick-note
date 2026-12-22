@@ -637,6 +637,24 @@
         "required": ["index"],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "save_attachment",
+      "description": "把用户在本对话里发送的聊天附件（图片 / 文本 / 二进制文件）保存为当前仓库里的文件。attachment 可选：附件名称（或 1 基序号），省略=最近一次发送的附件；path 可选：目标仓库相对路径（如 attachments/图片.png；以 / 结尾视为目录、沿用原文件名；目录不存在会自动创建；重名自动加序号不覆盖）。用户要求把上传的图片/文件存到仓库（例如「保存到 attachments/ 目录下」）时必须调用本工具，不要只口头描述。",
+      "owner": "ts",
+      "sideEffect": "write",
+      "confirm": "always",
+      "maxOutputChars": 4000,
+      "timeoutMs": 30000,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "attachment": { "type": "string", "description": "可选：要保存的附件名（或 1 基序号）；省略=最近一个附件" },
+          "path": { "type": "string", "description": "可选：目标仓库相对路径（含文件名，或目录以 / 结尾）；省略=默认附件目录 + 原文件名" }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
     }
   ]
 }

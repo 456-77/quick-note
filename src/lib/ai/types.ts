@@ -222,6 +222,18 @@ export interface AgentDomainRuntime {
   };
 }
 
+/**
+ * 会话里出现过的聊天附件（0.40.10 `save_attachment` 工具用）。
+ * `ref` 指向应用配置目录里的内容缓存（`attachmentStore.ts`）。
+ */
+export interface AgentChatAttachment {
+  name: string;
+  mime: string;
+  size: number;
+  kind: "image" | "text" | "binary";
+  ref?: string;
+}
+
 /** 工具执行器需要的宿主能力；App 组装，执行器只读调用。 */
 export interface ToolRuntime {
   vault: string | null;
@@ -229,6 +241,13 @@ export interface ToolRuntime {
   currentPath: string | null;
   /** 业务领域工具运行时（0.40.9）；旧调用方不传时领域工具返回未接入错误。 */
   domains?: Partial<AgentDomainRuntime>;
+  /**
+   * 本对话里用户发送过的聊天附件（0.40.10 save_attachment 用；按发送顺序，
+   * 最近的在最后——不传时工具返回「当前对话没有可保存的附件」）。
+   */
+  chatAttachments?: AgentChatAttachment[];
+  /** 默认附件目录（库内配置 pastedImageFolder；省略时用 attachments）。 */
+  attachmentFolder?: string;
   /**
    * 周记素材通道（read_week_diaries 工具，0.39.46）：给「周一日期」
    * （YYYY-MM-DD）返回周标识、该周日记路径与周记文件路径；正文读取复用

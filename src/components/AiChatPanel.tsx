@@ -22,10 +22,16 @@ import {
   type AttachmentMeta,
   type ChatAttachment,
 } from "../lib/ai/attachments";
+import {
+  makeAttachmentRef,
+  readChatAttachment,
+  storeChatAttachment,
+} from "../lib/ai/attachmentStore";
 import type { AgentContentPart } from "../lib/ai/engine";
 import { runAgent } from "../lib/ai/engine";
 import { summarizeChanges } from "../lib/ai/changes";
 import { listEntries } from "../lib/api";
+import { openLightbox } from "../lib/lightbox";
 import { clipText } from "../lib/ai/paths";
 import type {
   AgentContext,
@@ -106,6 +112,8 @@ export interface AiChatPanelProps {
   onBackgroundDone?: () => void;
   /** 业务领域工具运行时（0.40.9）：语句库 / 工时记录 / 标签 / 单词本 / 待办。 */
   domainTools?: Partial<AgentDomainRuntime>;
+  /** 默认附件保存目录（库内配置 pastedImageFolder；save_attachment 工具不传 path 时用）。 */
+  attachmentFolder?: string;
 }
 
 type ToolStatus = "running" | "waiting" | "ok" | "denied" | "error";
@@ -310,7 +318,8 @@ function normalizeAttachmentMeta(value: unknown): AttachmentMeta | null {
   }
   const kind = raw.kind;
   if (kind !== "image" && kind !== "text" && kind !== "binary") return null;
-  return { name: raw.name, mime: raw.mime, size: raw.size, kind };
+  const ref = typeof raw.ref === "string" && raw.ref.trim() !== "" ? raw.ref.trim() : undefined;
+  return { name: raw.name, mime: raw.mime, size: raw.size, kind, ref };
 }
 
 /** 归一化一条文件变更（历史数据容错；0.39.61）。 */
@@ -690,20 +699,45 @@ function ToolCard({ block }: { block: ToolBlock }) {  const [open, setOpen] = us
   );
 }
 
-/** 附件卡片：ZCode 风格的文件名 + 类型标签；composer 里带移除按钮。 */
+/** 附件卡片：ZCode 风格的文件名 + 类型标签；composer 里带移除按钮。
+ *  0.40.10（12-22 用户反馈「点击聊天中的附件要支持预览」）：传 onPreview 时
+ *  卡片可点击/可键盘聚焦，点一下打开预览（图片走灯箱、文本走文本预览弹窗）。 */
 function AttachmentCard({
   attachment,
   onRemove,
+  onPreview,
 }: {
   attachment: AttachmentMeta;
   onRemove?: () => void;
+  onPreview?: () => void;
 }) {
   const Icon =
     attachment.kind === "image" ? IconImage : attachment.kind === "text" ? IconFileText : IconPaperclip;
   return (
     <div
-      className="ai-attach-card"
-      title={`${attachment.name}\n${attachment.mime} · ${formatBytes(attachment.size)}`}
+      className={`ai-attach-card${onPreview ? " is-previewable" : ""}`}
+      role={onPreview ? "button" : undefined}
+      tabIndex={onPreview ? 0 : undefined}
+      title={`${attachment.name}\n${attachment.mime} · ${formatBytes(attachment.size)}${
+        onPreview ? "\n点击预览" : ""
+      }`}
+      onClick={
+        onPreview
+          ? (event) => {
+              event.stopPropagation();
+              onPreview();
+            }
+          : undefined
+      }
+      onKeyDown={
+        onPreview
+          ? (event) => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              onPreview();
+            }
+          : undefined
+      }
     >
       <span className="ai-attach-icon">
         <Icon size={15} />
@@ -718,7 +752,10 @@ function AttachmentCard({
           className="ai-attach-remove"
           title="移除附件"
           aria-label="移除附件"
-          onClick={onRemove}
+          onClick={(event) => {
+            event.stopPropagation();
+            onRemove();
+          }}
         >
           ×
         </button>
@@ -776,6 +813,7 @@ export default function AiChatPanel({
   weekInfo,
   onBackgroundDone,
   domainTools,
+  attachmentFolder,
 }: AiChatPanelProps) {
   const [store, setStore] = useState<{ vault: string | null; sessions: Session[]; activeId: string }>(
     () => ({ vault, ...loadSessions(vault) }),
@@ -900,6 +938,11 @@ export default function AiChatPanel({
   /** 输入区的附件（图片带 base64，文本带正文；发送后清空）。 */
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const attachmentSeq = useRef(0);
+  /**
+   * 0.40.10（12-22 用户反馈「点击聊天中的附件要支持预览」）：文本附件点开后的
+   * 预览弹窗（图片附件走全局灯箱 openLightbox）。
+   */
+  const [textPreview, setTextPreview] = useState<{ name: string; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   /** 历史对话重命名（0.39.55，12-10 用户反馈「对话添加重命名功能」）。 */
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -1411,6 +1454,68 @@ export default function AiChatPanel({
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
+  // 文本附件预览弹窗：Esc 只关弹窗（捕获阶段先于 App 的分层 Esc 链）
+  useEffect(() => {
+    if (!textPreview) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setTextPreview(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [textPreview]);
+
+  /** 面板内轻提示（走 App 的全局 qn-notice 浮条）。 */
+  const notice = (message: string, kind: "ok" | "error" = "ok") => {
+    window.dispatchEvent(new CustomEvent("qn-notice", { detail: { message, kind } }));
+  };
+
+  /** 历史消息里的附件卡片：按缓存引用取回内容再预览（0.40.10）。 */
+  const previewStoredAttachment = async (attachment: AttachmentMeta) => {
+    if (attachment.kind === "binary") {
+      notice("二进制附件不支持预览");
+      return;
+    }
+    const content = await readChatAttachment(attachment.ref, attachment.kind);
+    if (!content) {
+      notice(
+        attachment.ref
+          ? "附件缓存已丢失，无法预览（可让 agent 重新保存到仓库）"
+          : "这条消息的附件没有缓存内容（0.40.10 之前发送的历史附件无法预览）",
+        "error",
+      );
+      return;
+    }
+    if (attachment.kind === "image") {
+      if (!content.base64) {
+        notice("附件内容为空，无法预览", "error");
+        return;
+      }
+      openLightbox(`data:${attachment.mime};base64,${content.base64}`, attachment.name);
+    } else {
+      setTextPreview({ name: attachment.name, text: content.text ?? "" });
+    }
+  };
+
+  /** 输入区里的附件卡片：内容本来就在内存里，直接预览（0.40.10）。 */
+  const previewLiveAttachment = (attachment: ChatAttachment) => {
+    if (attachment.kind === "binary") {
+      notice("二进制附件不支持预览");
+      return;
+    }
+    if (attachment.kind === "image") {
+      if (!attachment.base64) {
+        notice("附件内容为空，无法预览", "error");
+        return;
+      }
+      openLightbox(`data:${attachment.mime};base64,${attachment.base64}`, attachment.name);
+    } else {
+      setTextPreview({ name: attachment.name, text: attachment.text ?? "" });
+    }
+  };
+
   /** 会话自己的模型配置（0.39.55「底部选项互不干扰」）：会话选过模型就用它，
    *  否则沿用全局激活供应商/模型。 */
   const configForSession = useCallback((target: Session | undefined) => {
@@ -1492,7 +1597,20 @@ export default function AiChatPanel({
         : undefined;
     const picked = pickedRefs;
     const attachedFiles = attachments;
-    const attachmentMeta = attachedFiles.map(({ name, mime, size, kind }) => ({ name, mime, size, kind }));
+    // 0.40.10（12-22 用户反馈）：附件内容缓存到应用配置目录（ai-att-*.txt），
+    // 会话历史只存 meta + ref——点击聊天附件预览与 agent 的 save_attachment 工具
+    // 都靠它跨轮/重启取回内容；写入失败不影响本轮对话（预览时提示缓存丢失）。
+    const attachmentRefs = attachedFiles.map(() => makeAttachmentRef());
+    const storeAttachmentsPromise = Promise.all(
+      attachedFiles.map((file, index) => storeChatAttachment(attachmentRefs[index], file)),
+    ).catch(() => {});
+    const attachmentMeta = attachedFiles.map(({ name, mime, size, kind }, index) => ({
+      name,
+      mime,
+      size,
+      kind,
+      ref: attachmentRefs[index],
+    }));
     const attachmentBlock = attachmentPromptBlock(attachedFiles);
     const display = text || "请查看这些附件。";
     // 发送新问题必定回到会话底部（之前若上滑看历史，问了新问题也要看到新回复）
@@ -1579,12 +1697,21 @@ export default function AiChatPanel({
       const userContent: string | AgentContentPart[] =
         imageParts.length > 0 ? [{ type: "text", text: enriched }, ...imageParts] : enriched;
 
+      await storeAttachmentsPromise;
+
       const runtime: ToolRuntime = {
         vault,
         vaultName,
         currentPath,
         weekInfo,
         domains: domainTools,
+        // 0.40.10 save_attachment 工具：本对话（含本轮）用户发过的附件清单；
+        // 内容在缓存文件里（attachmentStore.ts），执行器按 ref 读回再落仓库。
+        chatAttachments: [
+          ...baseTurns.flatMap((turn) => (turn.role === "user" ? turn.attachments ?? [] : [])),
+          ...attachmentMeta,
+        ],
+        attachmentFolder,
         getContext: getAgentContext,
         isOpenPath,
         openNote,
@@ -2324,6 +2451,7 @@ export default function AiChatPanel({
                         <AttachmentCard
                           key={`${attachment.name}-${attachmentIndex}`}
                           attachment={attachment}
+                          onPreview={() => void previewStoredAttachment(attachment)}
                         />
                       ))}
                     </div>
@@ -2696,6 +2824,7 @@ export default function AiChatPanel({
                 <AttachmentCard
                   key={attachment.id}
                   attachment={attachment}
+                  onPreview={() => previewLiveAttachment(attachment)}
                   onRemove={() =>
                     setAttachments((prev) => prev.filter((item) => item.id !== attachment.id))
                   }
@@ -2951,6 +3080,47 @@ export default function AiChatPanel({
           </div>
         </div>
       </div>
+      {/* 0.40.10 文本附件预览弹窗（图片附件走全局灯箱） */}
+      {textPreview && (
+        <div className="ai-textpreview-backdrop" onClick={() => setTextPreview(null)}>
+          <div
+            className="ai-textpreview"
+            role="dialog"
+            aria-label={`附件预览：${textPreview.name}`}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="ai-textpreview-head">
+              <span className="ai-textpreview-name" title={textPreview.name}>
+                {textPreview.name}
+              </span>
+              <span className="ai-textpreview-meta">
+                {textPreview.text.split(/\r?\n/).length} 行 · {textPreview.text.length} 字符
+              </span>
+              <span className="spacer" />
+              <button
+                type="button"
+                className="ai-textpreview-btn"
+                onClick={() => {
+                  void navigator.clipboard
+                    .writeText(textPreview.text)
+                    .then(() => notice("已复制附件内容"))
+                    .catch(() => notice("复制失败：剪贴板不可用", "error"));
+                }}
+              >
+                复制
+              </button>
+              <button
+                type="button"
+                className="ai-textpreview-btn"
+                onClick={() => setTextPreview(null)}
+              >
+                关闭
+              </button>
+            </div>
+            <pre className="ai-textpreview-body">{textPreview.text}</pre>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

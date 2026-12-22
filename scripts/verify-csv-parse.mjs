@@ -2,7 +2,7 @@
 //
 // 用法：node --experimental-strip-types scripts/verify-csv-parse.mjs
 
-import { csvToParsedSheet, decodeCsvBytes, parseCsvRows } from "../src/lib/csvParse.ts";
+import { csvToParsedSheet, decodeCsvBytes, parseCsvRows, updateCsvCellText } from "../src/lib/csvParse.ts";
 import { fileKindOf, isOpenable, PREVIEW_EXTS } from "../src/lib/fileTypes.ts";
 
 let failures = 0;
@@ -78,6 +78,39 @@ check(PREVIEW_EXTS.has("csv"), "PREVIEW_EXTS 含 csv");
 check(fileKindOf("report.csv") === "spreadsheet", "fileKindOf(csv) = spreadsheet");
 check(fileKindOf("DATA.CSV") === "spreadsheet", "扩展名大小写不敏感");
 check(isOpenable("report.csv") === true, "csv 可打开");
+
+// --- updateCsvCellText（0.40.10 CSV 单元格编辑：保留分隔符/行尾/尾随换行，RFC4180 引号往返）
+const csvSrc = "id,name,remark\r\n1,苹果,\r\n2,香蕉,好\r\n";
+check(
+  updateCsvCellText(csvSrc, 1, 1, "橘子") === "id,name,remark\r\n1,橘子,\r\n2,香蕉,好\r\n",
+  "编辑单元格保留 CRLF 与尾随换行",
+  JSON.stringify(updateCsvCellText(csvSrc, 1, 1, "橘子")),
+);
+eq(
+  parseCsvRows(updateCsvCellText("a,b\n1,2\n", 1, 1, 'x,y"z\nw')),
+  [["a", "b"], ["1", 'x,y"z\nw']],
+  "编辑值含分隔符/引号/换行：引号转义往返",
+);
+check(updateCsvCellText(csvSrc, 0, 1, "name") === csvSrc, "值未变返回原字符串（不触发无谓写盘）");
+check(
+  updateCsvCellText("a;b\n1;2\n", 1, 1, "3;4") === 'a;b\n1;"3;4"\n',
+  "分号分隔符保留 + 新值含分号加引号",
+);
+check(updateCsvCellText("a\tb\n1\t2\n", 1, 0, "3") === "a\tb\n3\t2\n", "Tab 分隔符保留");
+check(updateCsvCellText("a,b\n1,2", 1, 1, "3") === "a,b\n1,3", "原文件无尾随换行则不补");
+check(
+  updateCsvCellText("a,b\n1,2\n", 2, 2, "z") === "a,b\n1,2\n,,z\n",
+  "超出当前行/列时自动补齐",
+);
+// 整篇写回编辑不丢其余行
+const longCsv = ["h1,h2", ...Array.from({ length: 30 }, (_, i) => `${i},v${i}`)].join("\n") + "\n";
+const longEdited = updateCsvCellText(longCsv, 0, 0, "标题");
+check(
+  longEdited.split("\n").length === 32 &&
+    longEdited.endsWith("29,v29\n") &&
+    longEdited.startsWith("标题,h2\n"),
+  "编辑表头不丢其余行",
+);
 
 console.log(failures === 0 ? "\nCSV 预览解析验证通过 ✓" : `\n失败 ${failures} 项`);
 process.exit(failures === 0 ? 0 : 1);

@@ -26,10 +26,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { readBinary, readNote, screenshotOcr } from "../lib/api";
+import { readBinary, readNote, screenshotOcr, writeNote } from "../lib/api";
 import { aiConfigured, aiRecognizeImage } from "../lib/aiVision";
 import { extOf, fileKindOf } from "../lib/fileTypes";
-import { csvToParsedSheet, decodeCsvBytes } from "../lib/csvParse";
+import { csvToParsedSheet, decodeCsvBytes, updateCsvCellText } from "../lib/csvParse";
 import { isMobile } from "../lib/platform";
 import type { ParsedSheet } from "../lib/xlsxWorkerHost";
 import SpreadsheetPreview from "./SpreadsheetPreview";
@@ -331,6 +331,35 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
         // calamine 的解析窗口起点可能不是 A1：渲染层相对下标 → 绝对坐标
         const absRow = (target.startRow ?? 0) + rowIndex;
         const absCol = (target.startCol ?? 0) + col;
+        if (extOf(path) === "csv") {
+          // 0.40.10（12-22 用户反馈「csv 文件为什么只能预览无法编辑，功能应该
+          // 向 excel 对齐呀」）：CSV 没有 xlsx 那种可外科手术写的 zip/XML 结构——
+          // 每次编辑重读整份文件（BOM/编码/分隔符/行尾都按原件保留），只改目标
+          // 单元格后整篇序列化写回（writeNote 字节级直写、不改行尾）。
+          const data = await readBinary(vault, path);
+          const bytes = base64ToBytes(data.base64);
+          const hasBom =
+            bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+          const text = decodeCsvBytes(bytes);
+          const next = updateCsvCellText(text, absRow, absCol, value);
+          if (next !== text) await writeNote(vault, path, next, hasBom);
+          if (sheetEditScopeRef.current !== scope) return;
+          setSheets((prev) =>
+            (prev ?? []).map((sheet) =>
+              sheet.name !== sheetName
+                ? sheet
+                : {
+                    ...sheet,
+                    rows: sheet.rows.map((line, r) =>
+                      r !== rowIndex
+                        ? line
+                        : line.map((cell, c) => (c === col ? value : cell)),
+                    ),
+                  },
+            ),
+          );
+          return;
+        }
         const { editXlsxCell } = await import("../lib/xlsxWorkerHost");
         const result = await editXlsxCell(vault, path, sheetName, absRow, absCol, value);
         if (sheetEditScopeRef.current !== scope) return;
@@ -2043,9 +2072,10 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
           <SpreadsheetPreview
             sheets={sheets}
             cacheKey={`${vault}::${path}`}
-            /* 0.39.19 单元格编辑：只对 zip+XML 的新式工作簿开放（.xls 是二进制
-               OLE，外科手术式写入不适用）；写盘失败会以 toast 呈现 */
-            editable={/\.(xlsx|xlsm)$/i.test(path)}
+            /* 0.39.19 单元格编辑：xlsx/xlsm（zip+XML 外科手术式写入）与 CSV
+               （0.40.10 整篇重写，见 handleSheetEdit）；.xls 是二进制 OLE 不开放。
+               写盘失败会以 toast 呈现 */
+            editable={/\.(xlsx|xlsm|csv)$/i.test(path)}
             onEditCell={handleSheetEdit}
           />
         )}

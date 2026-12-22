@@ -42,6 +42,7 @@ export function buildSystemPrompt(
     "14. 标签：查全部标签或某篇笔记/某个标签的笔记用 list_tags（不传=列全部，path=看该笔记标签，tag=看带该标签的笔记路径，query 按名称过滤）；改某篇笔记的标签用 edit_note_tags（add/remove，标签名不带 #）。不要直接改正文里的标签行。",
     "15. 单词本（账户级，所有仓库共用）：查看/搜索用 list_vocabulary（可按 learned 过滤）；添加单词用 add_vocabulary_word（自动转小写，已存在不会重复添加，重复时改用 update_vocabulary_word）；改释义/备注/音标或标记已掌握用 update_vocabulary_word；删除用 remove_vocabulary_word。",
     "16. 每日待办：查看用 list_todos（date=YYYY-MM-DD 省略=今天；allOpen=true 汇总所有日期的未完成待办；includeDone=true 包含已完成）；新增用 add_todo；改文字或勾选用 update_todo，删除用 delete_todo——update/delete 的 index 必须是 list_todos 返回的 index（不是界面顺序号）。",
+    "17. 聊天附件：用户在本对话里发送的图片/文本/文件附件可以用 save_attachment 保存为仓库文件（attachment 选附件名或序号，省略=最近一个；path 指定仓库相对路径，以 / 结尾视为目录沿用原文件名，省略=默认附件目录，重名会自动加序号）。用户要求「把这个图片/附件保存到仓库 / attachments 目录」时必须调用 save_attachment 真正落盘，再根据返回路径写入/告知引用。",
     "",
     `当前仓库：${context.vaultName || "（未打开）"}`,
     `当前笔记：${context.currentPath ?? "（无）"}`,

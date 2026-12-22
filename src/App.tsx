@@ -2565,7 +2565,7 @@ export default function App() {
       // target 必须 instanceof Element：合成事件派发在 document 上时 target 是
       // Document，没有 closest 方法（批测的 TouchEvent 直接派发到 document）
       const target = e.target;
-      if (target instanceof Element && target.closest(".m-sheet, .settings-panel, .palette-overlay, .vault-home-page, .quick-capture, .update-dialog, .context-menu, .menu-backdrop, .qn-lightbox, .qn-mermaid-overlay, .file-preview")) {
+      if (target instanceof Element && target.closest(".m-sheet, .settings-panel, .palette-overlay, .vault-home-page, .quick-capture, .update-dialog, .context-menu, .menu-backdrop, .qn-lightbox, .qn-mermaid-overlay, .file-preview, .ai-textpreview-backdrop")) {
         sx = t.clientX;
         sy = t.clientY;
         return;
@@ -10376,7 +10376,7 @@ export default function App() {
       // 0.39.20 分层让位：灯箱是视觉最顶层，它开着时 Esc 由它自己消费
       // （lightbox.ts 捕获阶段已 stopImmediatePropagation，这里是兜底）；
       // 快速笔记弹窗的图片预览浮层同理（它自己的捕获处理器负责关）
-      if (document.querySelector(".qn-lightbox, .quick-capture-imgview")) return;
+      if (document.querySelector(".qn-lightbox, .quick-capture-imgview, .ai-textpreview-backdrop")) return;
       const active = document.activeElement as HTMLElement | null;
       if (active?.closest(".create-row")) return;
       if (tabMenu) {
@@ -10988,6 +10988,8 @@ export default function App() {
       }}
       onBackgroundDone={() => setAiUnread(true)}
       domainTools={agentDomains}
+      /* 0.40.10 save_attachment 工具默认保存目录：与粘贴附件共用库内配置 */
+      attachmentFolder={daily.settings.pastedImageFolder}
       weekInfo={(mondayISO) => {
         const monday = moment(mondayISO, "YYYY-MM-DD", true).startOf("isoWeek");
         const weekKey = isoWeekKey(monday);
