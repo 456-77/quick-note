@@ -34,7 +34,9 @@ import {
 import type { ClassLibrary } from "../lib/javaEntity";
 import { tokenizeJava } from "../lib/javaEntity";
 import { normalizeTagName } from "../lib/tags";
-import { IconCalendar, IconListTree, IconRefresh, IconTag, IconX } from "./icons";
+import { keywordMatchRanges, stepKeywordHit } from "../lib/codeSearch";
+import DrawerResizer, { useDrawerWidth } from "./DrawerResizer";
+import { IconCalendar, IconListTree, IconRefresh, IconSearch, IconTag, IconX } from "./icons";
 
 export type LibraryKind = "ddl" | "java";
 
@@ -109,25 +111,84 @@ function fmtRowTime(time: string | undefined, today: string): string {
 /**
  * 抽屉里的语句块：tokenizeSql/tokenizeJava 上色（与 DDL 悬浮卡同一组
  * qn-sql-* 类）；token 之间的空隙按原文穿插普通文本，`pre` 保留换行与缩进。
+ *
+ * 0.40.11（12-22 下午用户需求「添加关键字搜索功能」）：在原有 token 上色之上叠
+ * 关键字高亮——按 keywordMatchRanges 算好的原文区间切分 token/普通文本，命中
+ * 包 <mark class="lib-code-hit">，当前命中再带 is-current 并滚动到可视区。
  */
-function HighlightedCode({ code, lang }: { code: string; lang: "sql" | "java" }) {
+function HighlightedCode({
+  code,
+  lang,
+  query = "",
+  activeHit = 0,
+}: {
+  code: string;
+  lang: "sql" | "java";
+  query?: string;
+  activeHit?: number;
+}) {
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const hits = useMemo(() => keywordMatchRanges(code, query), [code, query]);
   const nodes = useMemo(() => {
     const tokens = lang === "java" ? tokenizeJava(code) : tokenizeSql(code);
     const out: ReactNode[] = [];
+    let keySeed = 0;
+    const pushPiece = (from: number, to: number, cls: string | null) => {
+      if (from >= to) return;
+      const pieces: ReactNode[] = [];
+      let cursor = from;
+      while (cursor < to) {
+        const hitIndex = hits.findIndex((hit) => hit.to > cursor && hit.from < to);
+        if (hitIndex < 0) {
+          pieces.push(code.slice(cursor, to));
+          break;
+        }
+        const hit = hits[hitIndex];
+        const start = Math.max(cursor, hit.from);
+        if (start > cursor) pieces.push(code.slice(cursor, start));
+        const end = Math.min(to, hit.to);
+        pieces.push(
+          <mark
+            key={`h${keySeed++}`}
+            className={`lib-code-hit${hitIndex === activeHit ? " is-current" : ""}`}
+            data-hit={hitIndex}
+          >
+            {code.slice(start, end)}
+          </mark>,
+        );
+        cursor = end;
+      }
+      if (cls) {
+        out.push(
+          <span key={`t${keySeed++}`} className={cls}>
+            {pieces}
+          </span>,
+        );
+      } else {
+        out.push(...pieces);
+      }
+    };
     let cursor = 0;
-    tokens.forEach((token, index) => {
-      if (token.from > cursor) out.push(code.slice(cursor, token.from));
-      out.push(
-        <span key={index} className={`qn-sql-${token.cls}`}>
-          {token.text}
-        </span>,
-      );
-      cursor = token.from + token.text.length;
-    });
-    if (cursor < code.length) out.push(code.slice(cursor));
+    for (const token of tokens) {
+      if (token.from > cursor) pushPiece(cursor, token.from, null);
+      const tokenEnd = token.from + token.text.length;
+      pushPiece(token.from, tokenEnd, `qn-sql-${token.cls}`);
+      cursor = Math.max(cursor, tokenEnd);
+    }
+    if (cursor < code.length) pushPiece(cursor, code.length, null);
     return out;
-  }, [code, lang]);
-  return <pre className="lib-drawer-code">{nodes}</pre>;
+  }, [code, lang, hits, activeHit]);
+  useEffect(() => {
+    const host = preRef.current;
+    if (!host) return;
+    const mark = host.querySelector<HTMLElement>(".lib-code-hit.is-current");
+    mark?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeHit, query, code]);
+  return (
+    <pre ref={preRef} className="lib-drawer-code">
+      {nodes}
+    </pre>
+  );
 }
 
 type Toast = { text: string; kind: "ok" | "error" } | null;
@@ -181,6 +242,14 @@ export default function LibraryManagerDialog({
 }) {
   const [query, setQuery] = useState("");
   const [libFilter, setLibFilter] = useState<LibraryKind>("ddl");
+  /** 0.40.11（12-22 下午用户反馈「语句库进行搜索时，默认搜索表加实体，点击这个
+   *  按钮进行切换」）：搜索态下的范围——默认 all（表 + 实体一起搜），点分段切换。 */
+  const [searchKind, setSearchKind] = useState<"all" | LibraryKind>("all");
+  /** 抽屉里语句块的关键字搜索（0.40.11「添加关键字搜索功能」）。 */
+  const [codeQuery, setCodeQuery] = useState("");
+  const [codeHit, setCodeHit] = useState(0);
+  /** 抽屉可拖动改宽（0.40.11「这个支持拖动修改宽度」），按页面独立持久化。 */
+  const drawerWidth = useDrawerWidth("quicknote.ui.libraryDrawerWidth", 420);
   const [tagSel, setTagSel] = useState<Set<string>>(new Set());
   const [dateRange, setDateRange] = useState<DateRange>("any");
   const [sort, setSort] = useState<SortKey>("newest");
@@ -296,13 +365,19 @@ export default function LibraryManagerDialog({
   // 选定的数据表内的表名」）。有查询词时扩大到两库，清空回到分段浏览；标签/日期
   // 筛选继续在结果集上生效。
   const searching = query.trim() !== "";
-  const searchBase = useMemo(() => (searching ? rows : scoped), [rows, scoped, searching]);
+  const searchBase = useMemo(() => {
+    if (!searching) return scoped;
+    // 搜索默认同时搜数据表 + Java 实体；点分段按钮切到某一类（searchKind）
+    if (!includeJava || searchKind === "all") return rows;
+    return rows.filter((row) => row.kind === searchKind);
+  }, [rows, scoped, searching, includeJava, searchKind]);
 
   /** 标签聚合（筛选弹层用；多标签行在每个标签下各计一次）。 */
   const tagCounts = useMemo(() => {
     const counts = new Map<string, number>();
     let untagged = 0;
-    for (const row of scoped) {
+    // 计数口径跟随当前结果范围（浏览=当前分段；搜索=搜索范围内的表/实体）
+    for (const row of searchBase) {
       if (row.tags.length === 0) untagged += 1;
       for (const tag of row.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
@@ -310,7 +385,7 @@ export default function LibraryManagerDialog({
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "zh"));
     return { tags, untagged };
-  }, [scoped]);
+  }, [searchBase]);
 
   // 12-16 用户反馈「语句库中搜索是只搜索标题不搜索内容的吗」：此前只在名称/标签/
   // 段落/comment/ddl 第一行里搜（firstLine(row.ddl)），字段名/类型/源码正文都搜不到
@@ -395,9 +470,11 @@ export default function LibraryManagerDialog({
   useEffect(() => {
     if (drawerKey && !drawerRow) setDrawerKey(null);
   }, [drawerKey, drawerRow]);
-  // 换一条语句时清空抽屉里的标签草稿
+  // 换一条语句时清空抽屉里的标签草稿与语句内搜索
   useEffect(() => {
     setDrawerTagDraft("");
+    setCodeQuery("");
+    setCodeHit(0);
   }, [drawerKey]);
 
   const rowById = (id: string | null) => (id ? rows.find((row) => rowIdOf(row) === id) ?? null : null);
@@ -692,6 +769,15 @@ export default function LibraryManagerDialog({
     (tag) => !tagSearch.trim() || tag.name.toLowerCase().includes(tagSearch.trim().toLowerCase()),
   );
 
+  // 抽屉内语句关键字搜索的命中列表（当前命中循环取模，查询/语句变化时重置）
+  const codeHits = drawerRow ? keywordMatchRanges(drawerRow.ddl, codeQuery) : [];
+  const activeCodeHit =
+    codeHits.length > 0 ? ((codeHit % codeHits.length) + codeHits.length) % codeHits.length : 0;
+  const stepCodeHit = (step: 1 | -1) => {
+    if (codeHits.length === 0) return;
+    setCodeHit((prev) => stepKeywordHit(prev % codeHits.length, codeHits.length, step));
+  };
+
   return (
     <div className="cm-root lib-page">
       {/* ------------------------------------------------------------ 页头 */}
@@ -715,7 +801,12 @@ export default function LibraryManagerDialog({
           className="cm-search"
           value={query}
           placeholder="搜索表名 / 类名 / 标签…"
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value;
+            // 从空查询进入搜索：默认范围重置为「全部」（表 + 实体一起搜）
+            if (next.trim() !== "" && query.trim() === "") setSearchKind("all");
+            setQuery(next);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.preventDefault();
@@ -787,13 +878,41 @@ export default function LibraryManagerDialog({
       </div>
 
       {/* -------------------------------------------------------- 分段切换 */}
+      {/* 0.40.11（12-22 下午用户反馈「语句库进行搜索时，默认搜索表加实体，点击这个
+          按钮进行切换」）：搜索态多一个「全部」分段（默认）；点数据表/Java 实体只搜
+          该类，且切换时保留查询词（此前 switchLib 会清空查询）。非搜索态照旧是
+          浏览分段（切换时清查询/筛选）。 */}
       <div className="cm-seg" role="tablist" aria-label="语句库类型">
+        {searching && includeJava && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={searchKind === "all"}
+            className={`cm-seg-btn${searchKind === "all" ? " is-on" : ""}`}
+            title="同时搜索数据表与 Java 实体"
+            onClick={() => setSearchKind("all")}
+          >
+            全部
+            <span className="cm-seg-count">{tables.size + classes.size}</span>
+          </button>
+        )}
         <button
           type="button"
           role="tab"
-          aria-selected={activeLib === "ddl"}
-          className={`cm-seg-btn${activeLib === "ddl" ? " is-on" : ""}`}
-          onClick={() => switchLib("ddl")}
+          aria-selected={searching ? searchKind === "ddl" || !includeJava : activeLib === "ddl"}
+          className={`cm-seg-btn${
+            (searching ? searchKind === "ddl" || !includeJava : activeLib === "ddl") ? " is-on" : ""
+          }`}
+          onClick={() => {
+            if (searching) {
+              if (includeJava) {
+                setSearchKind("ddl");
+                setLibFilter("ddl");
+              }
+              return;
+            }
+            switchLib("ddl");
+          }}
         >
           数据表
           <span className="cm-seg-count">{tables.size}</span>
@@ -802,9 +921,16 @@ export default function LibraryManagerDialog({
           <button
             type="button"
             role="tab"
-            aria-selected={activeLib === "java"}
-            className={`cm-seg-btn${activeLib === "java" ? " is-on" : ""}`}
-            onClick={() => switchLib("java")}
+            aria-selected={searching ? searchKind === "java" : activeLib === "java"}
+            className={`cm-seg-btn${(searching ? searchKind === "java" : activeLib === "java") ? " is-on" : ""}`}
+            onClick={() => {
+              if (searching) {
+                setSearchKind("java");
+                setLibFilter("java");
+                return;
+              }
+              switchLib("java");
+            }}
           >
             Java 实体
             <span className="cm-seg-count">{classes.size}</span>
@@ -1054,7 +1180,13 @@ export default function LibraryManagerDialog({
                     key={id}
                     className={`cm-row${sel.has(id) ? " is-sel" : ""}`}
                     onClick={() => {
-                      if (!menuOpen && !tagEditing) setDrawerKey(id);
+                      if (menuOpen || tagEditing) return;
+                      // 0.40.11（12-22 下午用户反馈「鼠标长按选中内容时，不要打开右侧
+                      // 抽屉，因为我只需要复制名字」）：拖选文本后浏览器仍会派发 click，
+                      // 有非空选区时不打开详情抽屉，让选区留在原地供复制。
+                      const selected = window.getSelection()?.toString() ?? "";
+                      if (selected.trim() !== "") return;
+                      setDrawerKey(id);
                     }}
                   >
                     <input
@@ -1279,7 +1411,16 @@ export default function LibraryManagerDialog({
       {drawerRow && (
         <>
           <div className="cm-drawer-backdrop" onClick={() => setDrawerKey(null)} />
-          <aside className="cm-drawer">
+          <aside className="cm-drawer" style={{ width: drawerWidth.width }}>
+            {/* 0.40.11（12-22 下午用户反馈「这个支持拖动修改宽度」）：左缘拖宽手柄 */}
+            <DrawerResizer
+              width={drawerWidth.width}
+              min={drawerWidth.min}
+              max={drawerWidth.max}
+              defaultWidth={drawerWidth.defaultWidth}
+              onChange={drawerWidth.onChange}
+              onCommit={drawerWidth.onCommit}
+            />
             <div className="cm-drawer-head">
               <span className="cm-drawer-title">
                 {drawerRow.kind === "ddl" ? "数据表" : "实体类"}：{drawerRow.name}
@@ -1358,9 +1499,66 @@ export default function LibraryManagerDialog({
               </div>
               <div className="cm-field">
                 <div className="cm-field-label">语句（关键字高亮）</div>
+                {/* 0.40.11（12-22 下午用户反馈「添加关键字搜索功能」）：抽屉内按关键字
+                    在语句里搜索并高亮（Enter/↓ 下一处、Shift+Enter/↑ 上一处，Esc 清空） */}
+                <div className="lib-code-search">
+                  <IconSearch size={12} />
+                  <input
+                    type="text"
+                    className="lib-code-search-input"
+                    value={codeQuery}
+                    placeholder="在语句中搜索关键字…"
+                    spellCheck={false}
+                    onChange={(event) => {
+                      setCodeQuery(event.target.value);
+                      setCodeHit(0);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        stepCodeHit(event.shiftKey ? -1 : 1);
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (codeQuery) {
+                          setCodeQuery("");
+                          setCodeHit(0);
+                        } else {
+                          event.currentTarget.blur();
+                        }
+                      }
+                    }}
+                  />
+                  {codeQuery.trim() !== "" && (
+                    <span className={`lib-code-search-count${codeHits.length === 0 ? " is-none" : ""}`}>
+                      {codeHits.length === 0 ? "无匹配" : `${activeCodeHit + 1}/${codeHits.length}`}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="lib-code-search-btn"
+                    title="上一处（Shift+Enter）"
+                    disabled={codeHits.length === 0}
+                    onClick={() => stepCodeHit(-1)}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    className="lib-code-search-btn"
+                    title="下一处（Enter）"
+                    disabled={codeHits.length === 0}
+                    onClick={() => stepCodeHit(1)}
+                  >
+                    ↓
+                  </button>
+                </div>
                 <HighlightedCode
                   code={drawerRow.ddl}
                   lang={drawerRow.kind === "ddl" ? "sql" : "java"}
+                  query={codeQuery}
+                  activeHit={activeCodeHit}
                 />
               </div>
             </div>

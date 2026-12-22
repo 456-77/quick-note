@@ -11406,6 +11406,40 @@ button.cm-tag:hover {
   animation: cmSlide 0.2s ease;
 }
 
+/* 0.40.11（12-22 下午用户反馈「这个支持拖动修改宽度」）：详情抽屉左缘的拖宽手柄。
+   宽 6px 骑在左边框上（左侧 3px 悬空给命中区），平时透明、悬停/拖动时亮主题色线 */
+.cm-drawer-resizer {
+  position: absolute;
+  left: -3px;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+}
+.cm-drawer-resizer::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+.cm-drawer-resizer:hover::after,
+.cm-drawer-resizer:active::after {
+  background: var(--accent);
+}
+body.is-resizing-drawer {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+html.qn-mobile .cm-drawer-resizer {
+  display: none;
+}
+
 @keyframes cmSlide {
   from {
     transform: translateX(24px);
@@ -11712,6 +11746,82 @@ button.cm-tag:hover {
   color: var(--text);
   white-space: pre;
   tab-size: 2;
+}
+
+/* 0.40.11（12-22 下午用户反馈「添加关键字搜索功能」）：抽屉里语句块的关键字
+   搜索条 + 命中高亮（当前命中更亮，滚动到可视区） */
+.lib-code-search {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+  color: var(--text-faint);
+}
+.lib-code-search input {
+  flex: 1;
+  min-width: 0;
+}
+.lib-code-search .lib-code-search-input {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.lib-code-search .lib-code-search-input::placeholder {
+  color: var(--text-faint);
+}
+.lib-code-search .lib-code-search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.lib-code-search-count {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lib-code-search-count.is-none {
+  color: var(--danger);
+}
+.lib-code-search-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lib-code-search-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.lib-code-search-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.lib-code-hit {
+  padding: 0;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: inherit;
+}
+.lib-code-hit.is-current {
+  background: var(--accent);
+  color: var(--accent-contrast, #fff);
 }
 
 .cm-toast.is-error {
@@ -18074,6 +18184,22 @@ html.qn-mobile .sidebar-resizer {
   word-break: break-word;
   overflow-wrap: anywhere;
 }
+/* 0.40.11 工时标签：条目正文末尾的 #标签 剥出来单独渲染成可点 chips */
+.wl-item-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: 6px;
+  vertical-align: middle;
+  white-space: normal;
+}
+.wl-item-tag {
+  border: 0;
+  cursor: pointer;
+  font-size: 10.5px;
+  line-height: 16px;
+  padding: 0 6px;
+}
 .wl-day .cm-row-tool {
   flex: none;
   margin-top: 0;
@@ -18198,6 +18324,42 @@ html.qn-mobile .sidebar-resizer {
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   background: var(--surface-2);
+}
+.wl-editor-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wl-editor-item-main .wl-item-textarea {
+  flex: none;
+  width: 100%;
+}
+.wl-item-tags-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.wl-item-tag-input {
+  width: 140px;
+  padding: 2px 9px;
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+.wl-item-tag-input::placeholder {
+  color: var(--text-faint);
+}
+.wl-item-tag-input:focus {
+  border-style: solid;
+  border-color: var(--accent);
 }
 .wl-editor-item-side {
   flex: none;

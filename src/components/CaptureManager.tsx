@@ -36,6 +36,7 @@ import { isMobile } from "../lib/platform";
 import { normalizeTagName } from "../lib/tags";
 import { getSettings } from "../lib/settings";
 import { IconCalendar, IconFilter, IconFolder, IconListTree, IconRefresh, IconTag, IconX } from "./icons";
+import DrawerResizer, { useDrawerWidth } from "./DrawerResizer";
 
 /** 「无标签」筛选项的内部键（不是真标签名）。 */
 const NO_TAG = "__none__";
@@ -956,6 +957,8 @@ export default function CaptureManager({
   // ------------------------------------------------------------- 抽屉与编辑
 
   const [drawerKey, setDrawerKey] = useState<string | null>(null);
+  /** 速记详情抽屉可拖动改宽（0.40.11 与语句库/工时记录同款）。 */
+  const drawerWidth = useDrawerWidth("quicknote.ui.inboxDrawerWidth", 340);
   /** 打开着 ⋯ 操作菜单的行（row key）。 */
   const [rowMenu, setRowMenu] = useState<string | null>(null);
   /** 「移动到」目标选择器（popover === "target"）的内部状态。 */
@@ -1862,7 +1865,12 @@ export default function CaptureManager({
                     leaving.has(key) ? " is-leaving" : ""
                   }`}
                   onClick={() => {
-                    if (!editing) setDrawerKey(key);
+                    if (editing) return;
+                    // 0.40.11（12-22 下午用户反馈「鼠标长按选中内容时，不要打开右侧
+                    // 抽屉，因为我只需要复制名字」）：拖选文本后不打开详情抽屉
+                    const selected = window.getSelection()?.toString() ?? "";
+                    if (selected.trim() !== "") return;
+                    setDrawerKey(key);
                   }}
                 >
                   <input
@@ -2173,7 +2181,15 @@ export default function CaptureManager({
       {drawerEntry && (
         <>
           <div className="cm-drawer-backdrop" onClick={() => setDrawerKey(null)} />
-          <aside className="cm-drawer">
+          <aside className="cm-drawer" style={{ width: drawerWidth.width }}>
+            <DrawerResizer
+              width={drawerWidth.width}
+              min={drawerWidth.min}
+              max={drawerWidth.max}
+              defaultWidth={drawerWidth.defaultWidth}
+              onChange={drawerWidth.onChange}
+              onCommit={drawerWidth.onCommit}
+            />
             <div className="cm-drawer-head">
               <span className="cm-drawer-title">速记详情</span>
               <span className="cm-spacer" />

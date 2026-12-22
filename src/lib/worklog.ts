@@ -375,6 +375,94 @@ export function worklogSearchText(day: WorklogDay): string {
   return parts.join("\n").toLowerCase();
 }
 
+/* ------------------------------------------------------------ 工时标签（0.40.11）
+ * 0.40.10 12-22 下午用户需求「工时的话，因为都是打在…上的，所以添加标签。查看的话
+ * 可以通过标签分类查看」：标签就是条目正文里的 `#标签`（与笔记标签同一套 Obsidian
+ * 兼容语法，`<br>` 分行后行首/空白后的 `#` 才算），不改 Markdown 表格结构——
+ * 工时记录.md 在 Obsidian 里也能直接按标签检索。
+ * 添加标签时追加到条目正文末尾（`... #海亮 #国寿`），列表/抽屉展示时把标签从正文
+ * 里剥出来单独渲染成 chips，点击即可按标签筛选（查看器按「标签分类」过滤天）。
+ */
+
+/** 条目正文里的标签名（不含 #，按出现顺序去重；`<br>` 视为换行）。 */
+export function worklogTagsOfContent(content: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const line of content.split(/<br\s*\/?>/gi)) {
+    const pattern = /(?<![\S])#([\p{L}\p{N}_][\p{L}\p{N}_/-]*)/gu;
+    for (const match of line.matchAll(pattern)) {
+      const name = match[1];
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        out.push(name);
+      }
+    }
+  }
+  return out;
+}
+
+/** 规范化用户输入的标签名（去 # 与首尾空白；口径同 tags.ts::normalizeTagName）。 */
+export function normalizeWorklogTag(input: string): string | null {
+  const name = input.trim().replace(/^#+/, "").trim();
+  return /^[\p{L}\p{N}_][\p{L}\p{N}_/-]*$/u.test(name) ? name : null;
+}
+
+/** 条目正文去掉 `#标签` 后的纯内容（保留 `<br>` 与其余多行文本）。 */
+export function stripWorklogTags(content: string): string {
+  const parts = content.split(/(<br\s*\/?>)/i);
+  const cleaned = parts.map((part, index) => {
+    if (index % 2 === 1) return part; // <br> 分割符原样保留
+    return part
+      .replace(/(?<![\S])#[\p{L}\p{N}_][\p{L}\p{N}_/-]*/gu, "")
+      .replace(/[ \t]{2,}/g, " ")
+      .replace(/[ \t]+$/g, "")
+      .replace(/^[ \t]+/g, "");
+  });
+  // 标签被删后可能留下「空行」开头/结尾的 <br> 堆叠：只在两端去掉纯空白噪声
+  let joined = cleaned.join("");
+  joined = joined.replace(/^(?:<br\s*\/?>)+/i, "").replace(/(?:<br\s*\/?>)+$/i, "");
+  return joined.trim();
+}
+
+/** 组合条目正文与标签：正文（已剥标签的纯内容）+ 末尾 ` #tag1 #tag2`。 */
+export function composeWorklogContent(content: string, tags: string[]): string {
+  const base = content.trim();
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of tags) {
+    const name = normalizeWorklogTag(raw);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(name);
+  }
+  if (normalized.length === 0) return base;
+  const suffix = normalized.map((name) => `#${name}`).join(" ");
+  return base ? `${base} ${suffix}` : suffix;
+}
+
+/** 条目正文显示用文本：剥掉标签（标签另起 chips 展示）。没有标签时原样返回。 */
+export function worklogItemText(item: WorklogItem): string {
+  const tags = worklogTagsOfContent(item.content);
+  return tags.length === 0 ? item.content : stripWorklogTags(item.content);
+}
+
+/** 一天的标签集合（去重，按条目顺序；按标签分类查看/筛选用）。 */
+export function worklogDayTags(day: WorklogDay): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of day.items) {
+    for (const tag of worklogTagsOfContent(item.content)) {
+      if (!seen.has(tag)) {
+        seen.add(tag);
+        out.push(tag);
+      }
+    }
+  }
+  return out;
+}
+
 /** 排序辅助：按日期倒序（最新在前）；不可解析的日期排在后面并保持原顺序。 */
 export function sortWorklogDays<T extends WorklogDay>(days: T[], order: "newest" | "oldest"): T[] {
   const keyed = days.map((day, index) => ({ day, index, key: worklogSortKey(day.date) }));

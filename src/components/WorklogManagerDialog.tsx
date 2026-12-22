@@ -12,16 +12,23 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { IconListTree, IconRefresh, IconX } from "./icons";
+import { IconListTree, IconRefresh, IconTag, IconX } from "./icons";
+import DrawerResizer, { useDrawerWidth } from "./DrawerResizer";
 import {
+  composeWorklogContent,
+  normalizeWorklogTag,
   parseWorklogNote,
   sortWorklogDays,
+  stripWorklogTags,
   sumWorklogHours,
   todayWorklogLabel,
   worklogContentToLines,
   worklogDayHours,
+  worklogDayTags,
+  worklogItemText,
   worklogLinesToContent,
   worklogSearchText,
+  worklogTagsOfContent,
   worklogWeekday,
   type WorklogDay,
   type WorklogItem,
@@ -29,6 +36,8 @@ import {
 
 type SortKey = "newest" | "oldest" | "note";
 type Toast = { text: string; kind: "ok" | "error" } | null;
+/** 「无标签」筛选的哨兵值（与语句库同口径）。 */
+const NO_TAG = "\u0000none";
 
 const SORT_LABELS: Record<SortKey, string> = {
   newest: "最新在前",
@@ -67,7 +76,11 @@ function dayCopyText(day: WorklogDay): string {
 
 interface EditItemDraft {
   hours: string;
+  /** 正文（已剥离 #标签，编辑时只改工作内容；标签单独用 chips 管理）。 */
   content: string;
+  tags: string[];
+  /** 条目标签输入框草稿（Enter/逗号/失焦提交）。 */
+  tagDraft: string;
 }
 
 interface EditorState {
@@ -109,7 +122,9 @@ export default function WorklogManagerDialog({
 }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("newest");
-  const [popover, setPopover] = useState<"sort" | "more" | null>(null);
+  const [popover, setPopover] = useState<"sort" | "more" | "tags" | null>(null);
+  const [tagSel, setTagSel] = useState<Set<string>>(new Set());
+  const [tagSearch, setTagSearch] = useState("");
   const [rowMenu, setRowMenu] = useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
   const [drawerDate, setDrawerDate] = useState<string | null>(null);
@@ -119,22 +134,62 @@ export default function WorklogManagerDialog({
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editDate, setEditDate] = useState("");
   const [editHours, setEditHours] = useState("");
-  const [editItems, setEditItems] = useState<EditItemDraft[]>([{ hours: "", content: "" }]);
+  const [editItems, setEditItems] = useState<EditItemDraft[]>([
+    { hours: "", content: "", tags: [], tagDraft: "" },
+  ]);
   const [editError, setEditError] = useState<string | null>(null);
+  /** 详情抽屉可拖动改宽（0.40.11 与语句库同款，独立持久化）。 */
+  const drawerWidth = useDrawerWidth("quicknote.ui.worklogDrawerWidth", 420);
 
   const parsed = useMemo(() => parseWorklogNote(content ?? ""), [content]);
   const days = parsed.days;
   const totalHours = useMemo(() => sumWorklogHours(days), [days]);
 
+  /** 标签聚合（按天计数：一天里多个条目带同一标签只算一次）。 */
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    let untagged = 0;
+    for (const day of days) {
+      const tags = worklogDayTags(day);
+      if (tags.length === 0) untagged += 1;
+      for (const tag of tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    const tags = [...counts.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "zh"));
+    return { tags, untagged };
+  }, [days]);
+  const tagList = tagCounts.tags.filter(
+    (tag) => !tagSearch.trim() || tag.name.toLowerCase().includes(tagSearch.trim().toLowerCase()),
+  );
+
+  const toggleTagFilter = (tag: string) => {
+    setTagSel((prev) => {
+      const next = new Set(prev);
+      if (next.has(tag)) next.delete(tag);
+      else next.add(tag);
+      return next;
+    });
+  };
+
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const filtered = needle
-      ? days.filter((day) => worklogSearchText(day).includes(needle))
-      : days;
+    let filtered = days;
+    if (tagSel.size > 0) {
+      filtered = filtered.filter((day) => {
+        const tags = worklogDayTags(day);
+        return [...tagSel].some((tag) =>
+          tag === NO_TAG ? tags.length === 0 : tags.includes(tag),
+        );
+      });
+    }
+    if (needle) {
+      filtered = filtered.filter((day) => worklogSearchText(day).includes(needle));
+    }
     if (sort === "newest") return sortWorklogDays(filtered, "newest");
     if (sort === "oldest") return sortWorklogDays(filtered, "oldest");
     return filtered;
-  }, [days, query, sort]);
+  }, [days, query, sort, tagSel]);
 
   const drawerDay = drawerDate ? days.find((day) => day.date === drawerDate) ?? null : null;
 
@@ -186,7 +241,7 @@ export default function WorklogManagerDialog({
     setEditor({ mode: "add", index: null });
     setEditDate(todayWorklogLabel());
     setEditHours("");
-    setEditItems([{ hours: "", content: "" }]);
+    setEditItems([{ hours: "", content: "", tags: [], tagDraft: "" }]);
     setEditError(null);
     setPopover(null);
     setRowMenu(null);
@@ -200,9 +255,11 @@ export default function WorklogManagerDialog({
       day.items.length > 0
         ? day.items.map((item) => ({
             hours: item.hours != null ? String(item.hours) : "",
-            content: worklogContentToLines(item.content),
+            content: worklogContentToLines(stripWorklogTags(item.content)),
+            tags: worklogTagsOfContent(item.content),
+            tagDraft: "",
           }))
-        : [{ hours: "", content: "" }],
+        : [{ hours: "", content: "", tags: [], tagDraft: "" }],
     );
     setEditError(null);
     setPopover(null);
@@ -248,10 +305,16 @@ export default function WorklogManagerDialog({
         }
         itemHours = value;
       }
-      if (contentText === "" && itemHoursText === "") continue;
+      // 标签：chips + 输入框里尚未提交的草稿（点保存时输入框失焦可能还没合并进来）
+      const rowTags = [...row.tags];
+      const pendingTag = normalizeWorklogTag(row.tagDraft);
+      if (pendingTag && !rowTags.some((tag) => tag.toLowerCase() === pendingTag.toLowerCase())) {
+        rowTags.push(pendingTag);
+      }
+      if (contentText === "" && itemHoursText === "" && rowTags.length === 0) continue;
       items.push({
         hours: itemHours,
-        content: worklogLinesToContent(contentText),
+        content: composeWorklogContent(worklogLinesToContent(contentText), rowTags),
       });
     }
     const nextDay: WorklogDay = { date, hours, items };
@@ -270,6 +333,35 @@ export default function WorklogManagerDialog({
       setEditError(error instanceof Error ? error.message : String(error));
     }
   }
+
+  /** 编辑弹窗里给第 index 个条目加标签（Enter/逗号/失焦提交；不合法给提示）。 */
+  const addItemTag = (index: number, raw: string) => {
+    const tag = normalizeWorklogTag(raw);
+    if (!tag) {
+      if (raw.trim() !== "") setEditError("标签名不合法（不能含空格；可用中文/字母/数字/_/-/斜杠）");
+      return;
+    }
+    setEditError(null);
+    setEditItems((prev) =>
+      prev.map((row, i) =>
+        i === index
+          ? {
+              ...row,
+              tags: row.tags.some((t) => t.toLowerCase() === tag.toLowerCase())
+                ? row.tags
+                : [...row.tags, tag],
+              tagDraft: "",
+            }
+          : row,
+      ),
+    );
+  };
+
+  const removeItemTag = (index: number, tag: string) => {
+    setEditItems((prev) =>
+      prev.map((row, i) => (i === index ? { ...row, tags: row.tags.filter((t) => t !== tag) } : row)),
+    );
+  };
 
   async function deleteDay(day: WorklogDay) {
     if (busy) return;
@@ -348,7 +440,7 @@ export default function WorklogManagerDialog({
           type="text"
           className="cm-search"
           value={query}
-          placeholder="搜索日期 / 工时 / 工作内容…"
+          placeholder="搜索日期 / 工时 / 标签 / 工作内容…"
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
@@ -421,6 +513,59 @@ export default function WorklogManagerDialog({
         <div className="cm-tool">
           <button
             type="button"
+            className={`cm-tool-btn${tagSel.size > 0 ? " is-on" : ""}`}
+            title="按标签筛选工时记录（标签写在条目正文里，如 #海亮 #国寿）"
+            onClick={() => {
+              setTagSearch("");
+              setPopover(popover === "tags" ? null : "tags");
+            }}
+          >
+            <IconTag size={12} /> 标签
+          </button>
+          {popover === "tags" && (
+            <div className="cm-pop">
+              <input
+                type="text"
+                className="cm-pop-search"
+                value={tagSearch}
+                placeholder="搜索标签…"
+                onChange={(event) => setTagSearch(event.target.value)}
+              />
+              <div className="cm-pop-list">
+                {tagList.map((tag) => (
+                  <label key={tag.name} className="cm-pop-row">
+                    <input
+                      type="checkbox"
+                      checked={tagSel.has(tag.name)}
+                      onChange={() => toggleTagFilter(tag.name)}
+                    />
+                    <span className="cm-pop-row-name">#{tag.name}</span>
+                    <span className="cm-spacer" />
+                    <span className="cm-pop-row-count">{tag.count}</span>
+                  </label>
+                ))}
+                {tagCounts.untagged > 0 && (
+                  <label className="cm-pop-row">
+                    <input
+                      type="checkbox"
+                      checked={tagSel.has(NO_TAG)}
+                      onChange={() => toggleTagFilter(NO_TAG)}
+                    />
+                    <span className="cm-pop-row-name">无标签</span>
+                    <span className="cm-spacer" />
+                    <span className="cm-pop-row-count">{tagCounts.untagged}</span>
+                  </label>
+                )}
+                {tagList.length === 0 && tagCounts.untagged === 0 && (
+                  <div className="cm-pop-empty">还没有标签（编辑工时条目即可添加）</div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+        <div className="cm-tool">
+          <button
+            type="button"
             className={`cm-tool-btn${sort !== "newest" ? " is-on" : ""}`}
             onClick={() => setPopover(popover === "sort" ? null : "sort")}
           >
@@ -444,12 +589,26 @@ export default function WorklogManagerDialog({
             </div>
           )}
         </div>
+        {[...tagSel].map((tag) => (
+          <button
+            key={tag}
+            type="button"
+            className="cm-chip"
+            title="移除这个筛选"
+            onClick={() => toggleTagFilter(tag)}
+          >
+            {tag === NO_TAG ? "无标签" : `#${tag}`}
+            <IconX size={10} />
+          </button>
+        ))}
         <button
           type="button"
           className="cm-btn cm-btn-ghost"
           onClick={() => {
             setQuery("");
             setSort("newest");
+            setTagSel(new Set());
+            setTagSearch("");
           }}
         >
           重置筛选
@@ -543,11 +702,14 @@ export default function WorklogManagerDialog({
                 key={key}
                 className="wl-day"
                 onClick={() => {
-                  if (!menuOpen) {
-                    setDrawerDate(day.date);
-                    setDrawerConfirmDelete(false);
-                    setConfirmDelete(null);
-                  }
+                  if (menuOpen) return;
+                  // 0.40.11（12-22 下午用户反馈「鼠标长按选中内容时，不要打开右侧
+                  // 抽屉，因为我只需要复制名字」）：拖选文本后不打开详情抽屉
+                  const selected = window.getSelection()?.toString() ?? "";
+                  if (selected.trim() !== "") return;
+                  setDrawerDate(day.date);
+                  setDrawerConfirmDelete(false);
+                  setConfirmDelete(null);
                 }}
               >
                 <div className="wl-day-date">
@@ -576,21 +738,42 @@ export default function WorklogManagerDialog({
                     {day.items.length === 0 ? (
                       <span className="wl-day-noitems">（无内容）</span>
                     ) : (
-                      day.items.map((item, itemIndex) => (
-                        <div key={itemIndex} className="wl-item">
-                          {item.hours != null && (
-                            <span
-                              className="wl-item-hours"
-                              title={`条目工时 ${fmtHours(item.hours)}h`}
-                            >
-                              {fmtHours(item.hours)}h
+                      day.items.map((item, itemIndex) => {
+                        const itemTags = worklogTagsOfContent(item.content);
+                        return (
+                          <div key={itemIndex} className="wl-item">
+                            {item.hours != null && (
+                              <span
+                                className="wl-item-hours"
+                                title={`条目工时 ${fmtHours(item.hours)}h`}
+                              >
+                                {fmtHours(item.hours)}h
+                              </span>
+                            )}
+                            <span className="wl-item-text">
+                              <ContentLines content={worklogItemText(item)} />
+                              {itemTags.length > 0 && (
+                                <span className="wl-item-tags">
+                                  {itemTags.map((tag) => (
+                                    <button
+                                      key={tag}
+                                      type="button"
+                                      className="cm-tag wl-item-tag"
+                                      title={`按标签 #${tag} 筛选`}
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        toggleTagFilter(tag);
+                                      }}
+                                    >
+                                      #{tag}
+                                    </button>
+                                  ))}
+                                </span>
+                              )}
                             </span>
-                          )}
-                          <span className="wl-item-text">
-                            <ContentLines content={item.content} />
-                          </span>
-                        </div>
-                      ))
+                          </div>
+                        );
+                      })
                     )}
                   </div>
                 </div>
@@ -706,7 +889,16 @@ export default function WorklogManagerDialog({
               setDrawerConfirmDelete(false);
             }}
           />
-          <aside className="cm-drawer wl-drawer">
+          <aside className="cm-drawer wl-drawer" style={{ width: drawerWidth.width }}>
+            {/* 0.40.11（12-22 下午用户反馈「这个支持拖动修改宽度」）：与语句库同款 */}
+            <DrawerResizer
+              width={drawerWidth.width}
+              min={drawerWidth.min}
+              max={drawerWidth.max}
+              defaultWidth={drawerWidth.defaultWidth}
+              onChange={drawerWidth.onChange}
+              onCommit={drawerWidth.onCommit}
+            />
             <div className="cm-drawer-head">
               <span className="cm-drawer-title">
                 工时记录 · {drawerDay.date || "未填日期"}
@@ -740,16 +932,38 @@ export default function WorklogManagerDialog({
                   <div className="cm-field-value cm-field-dim">这一天还没有工作内容</div>
                 ) : (
                   <div className="wl-drawer-items">
-                    {drawerDay.items.map((item, index) => (
-                      <div key={index} className="wl-drawer-item">
-                        <div className="wl-drawer-item-head">
-                          {item.hours != null ? `${fmtHours(item.hours)} 小时` : "未标注工时"}
+                    {drawerDay.items.map((item, index) => {
+                      const itemTags = worklogTagsOfContent(item.content);
+                      return (
+                        <div key={index} className="wl-drawer-item">
+                          <div className="wl-drawer-item-head">
+                            {item.hours != null ? `${fmtHours(item.hours)} 小时` : "未标注工时"}
+                          </div>
+                          <div className="wl-drawer-item-text">
+                            <ContentLines content={worklogItemText(item)} />
+                            {itemTags.length > 0 && (
+                              <span className="wl-item-tags">
+                                {itemTags.map((tag) => (
+                                  <button
+                                    key={tag}
+                                    type="button"
+                                    className="cm-tag wl-item-tag"
+                                    title={`按标签 #${tag} 筛选`}
+                                    onClick={() => {
+                                      toggleTagFilter(tag);
+                                      setDrawerDate(null);
+                                      setDrawerConfirmDelete(false);
+                                    }}
+                                  >
+                                    #{tag}
+                                  </button>
+                                ))}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div className="wl-drawer-item-text">
-                          <ContentLines content={item.content} />
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -886,7 +1100,7 @@ export default function WorklogManagerDialog({
                         onClick={() =>
                           setEditItems((prev) =>
                             prev.length === 1
-                              ? [{ hours: "", content: "" }]
+                              ? [{ hours: "", content: "", tags: [], tagDraft: "" }]
                               : prev.filter((_, i) => i !== index),
                           )
                         }
@@ -894,25 +1108,84 @@ export default function WorklogManagerDialog({
                         <IconX size={12} />
                       </button>
                     </div>
-                    <textarea
-                      className="wl-item-textarea"
-                      rows={Math.min(8, Math.max(2, item.content.split("\n").length))}
-                      value={item.content}
-                      placeholder="工作内容（可多行；每行会以 &lt;br&gt; 保存在同一格）"
-                      onChange={(event) =>
-                        setEditItems((prev) =>
-                          prev.map((row, i) =>
-                            i === index ? { ...row, content: event.target.value } : row,
-                          ),
-                        )
-                      }
-                    />
+                    <div className="wl-editor-item-main">
+                      <textarea
+                        className="wl-item-textarea"
+                        rows={Math.min(8, Math.max(2, item.content.split("\n").length))}
+                        value={item.content}
+                        placeholder="工作内容（可多行；每行会以 &lt;br&gt; 保存在同一格）"
+                        onChange={(event) =>
+                          setEditItems((prev) =>
+                            prev.map((row, i) =>
+                              i === index ? { ...row, content: event.target.value } : row,
+                            ),
+                          )
+                        }
+                      />
+                      {/* 0.40.11（12-22 下午用户需求「工时…添加标签…通过标签分类查看」）：
+                          条目标签 chips + 输入（Enter/逗号/失焦提交），存为正文末尾 #标签 */}
+                      <div className="wl-item-tags-edit">
+                        {item.tags.map((tag) => (
+                          <span key={tag} className="cm-tag">
+                            #{tag}
+                            <button
+                              type="button"
+                              className="cm-tag-x"
+                              title={`移除标签 #${tag}`}
+                              onClick={() => removeItemTag(index, tag)}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                        <input
+                          type="text"
+                          className="wl-item-tag-input"
+                          value={item.tagDraft}
+                          placeholder="＋ 标签（Enter 添加）"
+                          title="输入标签名（不含 #），Enter / 逗号 / 失焦添加"
+                          onChange={(event) =>
+                            setEditItems((prev) =>
+                              prev.map((row, i) =>
+                                i === index ? { ...row, tagDraft: event.target.value } : row,
+                              ),
+                            )
+                          }
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape") {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              setEditItems((prev) =>
+                                prev.map((row, i) =>
+                                  i === index ? { ...row, tagDraft: "" } : row,
+                                ),
+                              );
+                              return;
+                            }
+                            if (event.key === "Enter" || event.key === "," || event.key === "，") {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              addItemTag(index, event.currentTarget.value);
+                            }
+                          }}
+                          onBlur={(event) => {
+                            const raw = event.currentTarget.value;
+                            if (raw.trim() !== "") addItemTag(index, raw);
+                          }}
+                        />
+                      </div>
+                    </div>
                   </div>
                 ))}
                 <button
                   type="button"
                   className="cm-btn"
-                  onClick={() => setEditItems((prev) => [...prev, { hours: "", content: "" }])}
+                  onClick={() =>
+                    setEditItems((prev) => [
+                      ...prev,
+                      { hours: "", content: "", tags: [], tagDraft: "" },
+                    ])
+                  }
                 >
                   ＋ 添加条目
                 </button>

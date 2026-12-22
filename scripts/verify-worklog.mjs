@@ -7,20 +7,26 @@
 
 import {
   buildWorklogTableLines,
+  composeWorklogContent,
   createWorklogNote,
   formatWorklogItem,
+  normalizeWorklogTag,
   parseWorklogDateLabel,
   parseWorklogItem,
   parseWorklogNote,
   replaceWorklogTable,
   sortWorklogDays,
+  stripWorklogTags,
   sumWorklogHours,
   todayWorklogLabel,
   worklogContentToLines,
   worklogDayHours,
+  worklogDayTags,
+  worklogItemText,
   worklogLinesToContent,
   worklogSearchText,
   worklogSortKey,
+  worklogTagsOfContent,
   worklogWeekday,
 } from "../src/lib/worklog.ts";
 
@@ -194,6 +200,99 @@ console.log("\n工时记录：文本换算");
   check(worklogLinesToContent("a\nb\r\nc") === "a<br>b<br>c", "多行转回 <br>");
   check(worklogContentToLines(worklogLinesToContent("行1\n行2")) === "行1\n行2", "换行换算往返");
   check(buildWorklogTableLines([]).length === 2, "空表格生成表头+分隔行");
+}
+
+console.log("\n工时记录：标签（0.40.11）");
+
+{
+  check(
+    JSON.stringify(worklogTagsOfContent("国寿：<br>1. 熟悉环境 #海亮 #国寿")) ===
+      JSON.stringify(["海亮", "国寿"]),
+    "提取正文里的 #标签（按出现顺序去重）",
+    JSON.stringify(worklogTagsOfContent("国寿：<br>1. 熟悉环境 #海亮 #国寿")),
+  );
+  check(
+    JSON.stringify(worklogTagsOfContent("4：国寿：<br>#海亮 学习")) === JSON.stringify(["海亮"]),
+    "<br> 后行首的 #标签 也算（按行扫描）",
+  );
+  check(
+    worklogTagsOfContent("国寿：#海亮").length === 0,
+    "紧贴非空白的 # 不算标签（与笔记标签规则一致）",
+  );
+  check(normalizeWorklogTag("#海亮 ") === "海亮", "normalizeWorklogTag 去 # 与空白");
+  check(normalizeWorklogTag("a b") === null, "normalizeWorklogTag 拒绝空格");
+  check(normalizeWorklogTag("127736") === "127736", "正常数字标签允许（同 tags 口径）");
+
+  const composed = composeWorklogContent("国寿：<br>1. 熟悉环境", ["海亮", "#国寿", "海亮"]);
+  check(
+    composed === "国寿：<br>1. 熟悉环境 #海亮 #国寿",
+    "composeWorklogContent：去重规范化并追加到正文末尾",
+    composed,
+  );
+  check(
+    JSON.stringify(worklogTagsOfContent(composed)) === JSON.stringify(["海亮", "国寿"]),
+    "compose → 提取 往返",
+  );
+  check(
+    stripWorklogTags("国寿：<br>1. 熟悉环境 #海亮 #国寿") === "国寿：<br>1. 熟悉环境",
+    "stripWorklogTags 剥掉标签保留内容与 <br>",
+    stripWorklogTags("国寿：<br>1. 熟悉环境 #海亮 #国寿"),
+  );
+  check(
+    worklogItemText({ hours: 4, content: "国寿：<br>1. x #海亮" }) === "国寿：<br>1. x",
+    "worklogItemText 显示文本不带标签",
+  );
+  check(
+    worklogItemText({ hours: 4, content: "没有标签的内容" }) === "没有标签的内容",
+    "无标签条目原样返回",
+  );
+  check(
+    composeWorklogContent("", ["海亮"]) === "#海亮" && composeWorklogContent("纯内容", []) === "纯内容",
+    "标签-only / 纯内容两种极端",
+  );
+
+  const taggedDay = {
+    date: "12.22",
+    hours: 6,
+    items: [
+      { hours: 4, content: composeWorklogContent("国寿：<br>1. x", ["海亮", "国寿"]) },
+      { hours: 2, content: composeWorklogContent("学习", ["学习", "海亮"]) },
+    ],
+  };
+  check(
+    JSON.stringify(worklogDayTags(taggedDay)) === JSON.stringify(["海亮", "国寿", "学习"]),
+    "worklogDayTags 跨条目去重合并",
+    JSON.stringify(worklogDayTags(taggedDay)),
+  );
+  check(
+    worklogSearchText(taggedDay).includes("海亮") && worklogSearchText(taggedDay).includes("国寿"),
+    "搜索文本包含标签名",
+  );
+
+  const table = buildWorklogTableLines([taggedDay]);
+  const parsedBack = parseWorklogNote(replaceWorklogTable("", [taggedDay])).days[0];
+  check(parsedBack.items.length === 2, "带标签的表格写回→解析条目数一致");
+  check(
+    JSON.stringify(worklogDayTags(parsedBack)) === JSON.stringify(["海亮", "国寿", "学习"]),
+    "带标签的表格写回→解析后标签保持一致",
+    JSON.stringify(worklogDayTags(parsedBack)),
+  );
+  check(
+    parsedBack.items[0].content === "国寿：<br>1. x #海亮 #国寿",
+    "标签随表格内容单元格落盘（Obsidian 兼容）",
+    parsedBack.items[0].content,
+  );
+  check(table.length === 4, "表头+分隔+2 数据行", String(table.length));
+
+  // 只有标签没有正文的条目也能显示 / 写回
+  const tagOnly = parseWorklogNote(replaceWorklogTable("", [
+    { date: "12.23", hours: 1, items: [{ hours: 1, content: composeWorklogContent("", ["海亮"]) }] },
+  ])).days[0];
+  check(
+    tagOnly.items[0].content === "#海亮" && worklogItemText(tagOnly.items[0]) === "",
+    "标签-only 条目：正文为空、标签保留",
+    JSON.stringify(tagOnly.items[0]),
+  );
 }
 
 console.log(failures === 0 ? "\n工时记录纯逻辑验证通过 ✓" : `\n失败 ${failures} 项`);
