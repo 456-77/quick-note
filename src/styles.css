@@ -1554,6 +1554,8 @@ div.tree-item:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  padding: 16px;
+  text-align: center;
   color: var(--text-dim);
   /* 不透明底：曾经出现过空状态与上一篇笔记内容叠加透出的怪相——
      这层只在"确实没有任何打开的标签"时渲染，且必须完全遮住底层编辑器 */
@@ -1584,21 +1586,75 @@ div.tree-item:focus-visible {
 
 .editor-empty p {
   margin: 0 0 14px;
+  max-width: min(100%, 320px);
   font-size: 13px;
+  line-height: 1.5;
 }
 
 .editor-empty-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
+  max-width: 100%;
   pointer-events: auto;
+}
+
+/* 0.40.12（12-23 反馈「这三个元素背景颜色怎么不一致，都改成透明」）：新建笔记 /
+   今日日记挂了 .btn（有 surface 底），全局搜索是 .btn-ghost（透明）——统一成
+   同一套透明幽灵按钮，hover 才浮出 hover 底 */
+.editor-empty .editor-empty-actions .btn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.editor-empty .editor-empty-actions .btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: transparent;
+  color: var(--text);
 }
 
 .editor-empty-keys {
   display: flex;
-  gap: 16px;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 16px;
+  max-width: 100%;
   margin-top: 22px;
   font-size: 11.5px;
   color: var(--text-faint);
+}
+
+.editor-empty-keys span {
+  white-space: nowrap;
+}
+
+/* 窄窗响应式（12-23 反馈「同时优化响应式布局」）：此前按钮被 flex 压成逐字
+   竖排、键位提示也竖着断行。窄于 560px 时按钮纵向铺开、提示折行不乱断字 */
+@media (max-width: 560px) {
+  .editor-empty h2 {
+    font-size: 19px;
+  }
+  .editor-empty p {
+    max-width: 240px;
+    font-size: 12px;
+    margin-bottom: 10px;
+  }
+  .editor-empty-actions {
+    flex-direction: column;
+    align-items: stretch;
+    width: min(220px, 100%);
+    gap: 6px;
+  }
+  .editor-empty .editor-empty-actions .btn {
+    justify-content: center;
+    padding: 8px 12px;
+  }
+  .editor-empty-keys {
+    margin-top: 16px;
+  }
 }
 
 /* 预览窗格：PDF/Word/Excel 的只读查看，覆盖编辑区（编辑器保持挂载） */
@@ -4641,6 +4697,78 @@ html.qn-alt-held .cm-line {
   overflow: auto;
 }
 
+/* 0.40.12（12-23 反馈「目录添加搜索功能」）：目录面板顶部的关键词过滤框
+   （sticky 吸顶，滚动标题列表时保持可用） */
+.outline-search {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 8px;
+  padding: 5px 9px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text-faint);
+  flex: none;
+  transition: box-shadow 0.15s ease, background 0.15s ease;
+}
+.outline-search:focus-within {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.outline-search input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+.outline-search input::placeholder {
+  color: var(--text-faint);
+}
+.outline-search-clear {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.outline-search-clear:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.outline-search-count {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+.outline-hit {
+  border-radius: 3px;
+  padding: 0 1px;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: inherit;
+}
+
+html.qn-bg-on .outline-search {
+  background: color-mix(in srgb, var(--surface-2) var(--qn-veil-card, 76%), transparent);
+}
+html.qn-bg-on .outline-search:focus-within {
+  background: color-mix(in srgb, var(--surface) var(--qn-veil-card, 76%), transparent);
+}
+
 .outline-empty {
   padding: 16px 14px;
   font-size: 12px;
@@ -5199,8 +5327,35 @@ html.qn-alt-held .cm-line {
   padding: 0 9px;
 }
 
+/* 0.40.12（12-23 反馈「这些输入框换成软件风格」）：数字输入框此前没被覆盖，
+   露出浏览器原生 number 框（轮换间隔 / 标签扫描行数 / 自动归档天数统一到设置
+   页输入框样式，隐藏原生上下箭头） */
+.settings-row input[type="number"] {
+  width: 96px;
+  flex: none;
+  font: inherit;
+  font-size: 12.5px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
+  appearance: textfield;
+  -moz-appearance: textfield;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.settings-row input[type="number"]::-webkit-inner-spin-button,
+.settings-row input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 .settings-row input[type="text"]::placeholder,
 .settings-row input[type="password"]::placeholder,
+.settings-row input[type="number"]::placeholder,
 .settings-row textarea::placeholder {
   color: var(--text-faint);
 }
@@ -5212,6 +5367,7 @@ html.qn-alt-held .cm-line {
 }
 
 .settings-row input[type="password"]:focus,
+.settings-row input[type="number"]:focus,
 .settings-row textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
@@ -17770,6 +17926,42 @@ html.qn-mobile .sidebar-resizer {
 .ai-provider-field textarea {
   width: 100%;
 }
+
+/* 0.40.12（12-23 反馈「这些输入框换成软件风格」）：AI 供应商卡片里的名称 /
+   Base URL / API Key / 附加请求头不在 .settings-row 下，此前露出浏览器原生输入框
+   ——统一成设置页输入框同款表面/描边/焦点环。 */
+.ai-provider-field input:not([type="checkbox"]),
+.ai-provider-field textarea {
+  min-width: 0;
+  font: inherit;
+  font-size: 12.5px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.ai-provider-field textarea {
+  height: auto;
+  line-height: 1.5;
+  padding: 7px 9px;
+  resize: vertical;
+}
+
+.ai-provider-field input:not([type="checkbox"])::placeholder,
+.ai-provider-field textarea::placeholder {
+  color: var(--text-faint);
+}
+
+.ai-provider-field input:not([type="checkbox"]):focus,
+.ai-provider-field textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
 .ai-provider-models-head {
   display: flex;
   align-items: center;
@@ -17786,8 +17978,23 @@ html.qn-mobile .sidebar-resizer {
 }
 .ai-model-adder input {
   width: 132px;
-  padding: 3px 6px;
-  font-size: 11px;
+  height: 28px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 11.5px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
+.ai-model-adder input::placeholder {
+  color: var(--text-faint);
+}
+.ai-model-adder input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .ai-provider-models {
   display: flex;

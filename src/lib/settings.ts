@@ -411,7 +411,13 @@ function load(): Settings {
   if (typeof localStorage === "undefined") return { ...DEFAULTS };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULTS };
+    if (!raw) {
+      // 0.40.12（12-23 反馈「打开笔记时=替换当前标签设置没有生效」）：首次启动
+      // localStorage 里还没有设置时也要跑一遍迁移——否则 openNoteModeMigrated
+      // 标记一直没落盘，用户之后把它改成 replace，下次启动 migrateOpenNoteMode
+      // 会把他当成 0.39.12 之前的老机器，默默翻回 newTab。
+      return migrateSettings({ ...DEFAULTS });
+    }
     return migrateSettings({ ...DEFAULTS, ...(JSON.parse(raw) as Partial<Settings>) });
   } catch {
     return { ...DEFAULTS };

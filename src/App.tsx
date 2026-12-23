@@ -3378,6 +3378,39 @@ export default function App() {
     const to = paneTabOrderRef.current[toSide];
     if (!to.includes(path)) to.push(path);
   }, []);
+  /**
+   * 替换模式下用 newPath 接管 oldPath 的显示位置（0.40.12，12-23 反馈「同一个
+   * 文件能够同时打开多个标签」）：旧实现直接 `order[idx] = newPath`，若 newPath
+   * 在前面的已关闭/已替换残留位置里还占着一项，顺序表就会出现重复条目，合并
+   * 渲染时同一标签被画两遍（关标签不清理、重复几次能叠出五六个同名标签）。
+   * 这里把 oldPath 的所有残留一并清掉、newPath 只保留接管的那一位。
+   */
+  const paneOrderReplace = useCallback(
+    (side: "main" | "split", oldPath: string, newPath: string) => {
+      const list = paneTabOrderRef.current[side];
+      const idx = list.indexOf(oldPath);
+      const next: string[] = [];
+      if (idx < 0) {
+        // 旧路径不在顺序表里：newPath 已存在就保持（不重复追加），否则补到末尾
+        for (const p of list) if (p !== newPath && !next.includes(p)) next.push(p);
+        next.push(newPath);
+      } else {
+        for (let i = 0; i < list.length; i += 1) {
+          const p = list[i];
+          if (i === idx) {
+            if (!next.includes(newPath)) next.push(newPath);
+            continue;
+          }
+          // 其它位置上的 newPath（历史残留/重复）与 oldPath 的重复项不再保留
+          if (p === newPath || p === oldPath || next.includes(p)) continue;
+          next.push(p);
+        }
+      }
+      list.length = 0;
+      list.push(...next);
+    },
+    [],
+  );
   /** 同栏内把 dragged 插到 target 之前（target 空/不在栏内=挪到末尾）。 */
   const paneOrderReorder = useCallback(
     (side: "main" | "split", dragged: string, target: string | null) => {
@@ -3402,6 +3435,8 @@ export default function App() {
       const items: { path: string; kind: "note" | "preview" }[] = [];
       const seen = new Set<string>();
       for (const p of paneTabOrderRef.current[side]) {
+        // 0.40.12：顺序表历史残留可能含重复路径——先去重，否则同一标签会被渲染多次
+        if (seen.has(p)) continue;
         if (mdSet.has(p)) {
           items.push({ path: p, kind: "note" });
           seen.add(p);
@@ -6310,10 +6345,7 @@ export default function App() {
           // 0.39.12：合并显示顺序记一笔（新标签落整条标签栏最右；替换模式接管
           // 被顶标签的坑位，不追加到末尾）
           if (replaceCurrent && previousPath) {
-            const order = paneTabOrderRef.current.split;
-            const idx = order.indexOf(previousPath);
-            if (idx >= 0) order[idx] = note.path;
-            else paneOrderTouch("split", note.path);
+            paneOrderReplace("split", previousPath, note.path);
           } else paneOrderTouch("split", note.path);
           splitActiveRef.current = note.path;
           setSplitActiveTab(note.path);
@@ -6366,10 +6398,7 @@ export default function App() {
         // 0.39.12：合并显示顺序记一笔（新标签落整条标签栏最右；替换模式接管
         // 被顶标签的坑位）
         if (replaceCurrent && previousPath) {
-          const order = paneTabOrderRef.current.main;
-          const idx = order.indexOf(previousPath);
-          if (idx >= 0) order[idx] = note.path;
-          else paneOrderTouch("main", note.path);
+          paneOrderReplace("main", previousPath, note.path);
         } else paneOrderTouch("main", note.path);
         tabActivatedAt.current.set(note.path, Date.now());
         // 0.39.59：与 activateTab 同口径，按文档锚点恢复阅读位置
@@ -6387,7 +6416,7 @@ export default function App() {
         setError(String(e));
       }
     },
-    [vault, saveNow, handleDocChanged, mode, activateTab, createSplitState, reassignLeftActiveAfterMove, paneOrderTouch],
+    [vault, saveNow, handleDocChanged, mode, activateTab, createSplitState, reassignLeftActiveAfterMove, paneOrderTouch, paneOrderReplace],
   );
 
   /**
@@ -6893,9 +6922,13 @@ export default function App() {
       // 0.39.12：合并显示顺序跟着换键，否则改名的标签掉到清单末尾（自愈补尾）
       for (const side of ["main", "split"] as const) {
         const list = paneTabOrderRef.current[side];
+        const next: string[] = [];
         for (let i = 0; i < list.length; i += 1) {
-          if (affected(list[i])) list[i] = remap(list[i]);
+          const mapped = affected(list[i]) ? remap(list[i]) : list[i];
+          if (!next.includes(mapped)) next.push(mapped);
         }
+        list.length = 0;
+        list.push(...next);
       }
       // 固定标签跟着换键，否则固定状态指向不存在的旧路径
       setPinnedTabs((prev) => prev.map((p) => (affected(p) ? remap(p) : p)));

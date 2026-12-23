@@ -10,10 +10,11 @@
  * 切开，行号才能和编辑器对上（CRLF/CR 文件也不例外）。
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { outlineInlineSpans, outlineOf, type OutlineEntry } from "../lib/outline";
 import { isMarkdownPath } from "../lib/fileTypes";
 import type { PdfToc } from "./FilePreview";
+import { IconSearch, IconX } from "./icons";
 
 /** 文档源：全文 + 换行符（行号口径与编辑器一致）。null = 没有可显示的文档。 */
 export interface OutlineDoc {
@@ -50,6 +51,13 @@ export default function OutlinePanel({ getDoc, revision, activeKey, onJump, onMo
   const [dropHint, setDropHint] = useState<{ line: number; place: "before" | "after" } | null>(null);
   /** 刚结束一次拖动：抑制随后的 click 跳转（部分浏览器会补发 click）。 */
   const dragEndedAtRef = useRef(0);
+  /** 目录搜索关键词（0.40.12，12-23 反馈「目录添加搜索功能」）：按标题文本过滤。 */
+  const [query, setQuery] = useState("");
+  // 切笔记 / 切 PDF 时清空搜索（搜索词只属于当前目录）
+  useEffect(() => {
+    setQuery("");
+  }, [activeKey, pdfToc]);
+  const keyword = query.trim().toLowerCase();
   const entries = useMemo<OutlineEntry[]>(() => {
     const doc = getDoc();
     if (!doc || !activeKey) return [];
@@ -61,6 +69,14 @@ export default function OutlinePanel({ getDoc, revision, activeKey, onJump, onMo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [getDoc, activeKey, revision]);
 
+  // 搜索过滤后的可见条目（保留原层级与行号，点击仍跳原行）
+  const visibleEntries = useMemo(() => {
+    if (!keyword) return entries;
+    return entries.filter((entry) =>
+      (entry.text || "（无标题文字）").toLowerCase().includes(keyword),
+    );
+  }, [entries, keyword]);
+
   // 当前标题 = 光标之前最近的那个标题（光标在两个标题之间时属于上面那个）
   const activeIndex = useMemo(() => {
     if (cursorLine < 0) return -1;
@@ -71,15 +87,74 @@ export default function OutlinePanel({ getDoc, revision, activeKey, onJump, onMo
     }
     return current;
   }, [entries, cursorLine]);
+  const activeLine = activeIndex >= 0 ? entries[activeIndex]?.line ?? -1 : -1;
 
   // 高亮项滚动到面板可见范围（长文档里当前标题跑出面板时跟着走）
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (activeIndex < 0) return;
+    if (activeLine < 0) return;
     const list = listRef.current;
-    const item = list?.querySelectorAll(".outline-item")[activeIndex] as HTMLElement | undefined;
+    const item = list?.querySelector(`.outline-item[data-line="${activeLine}"]`) as
+      | HTMLElement
+      | undefined;
     item?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex]);
+  }, [activeLine, visibleEntries]);
+
+  /** 把命中关键词的片段包成 <mark>（大小写不敏感、不处理重叠）。 */
+  const markText = (text: string, kw: string): ReactNode => {
+    if (!kw) return text;
+    const lower = text.toLowerCase();
+    if (!lower.includes(kw)) return text;
+    const nodes: ReactNode[] = [];
+    let cursor = 0;
+    let hit = lower.indexOf(kw, cursor);
+    let key = 0;
+    while (hit >= 0) {
+      if (hit > cursor) nodes.push(text.slice(cursor, hit));
+      nodes.push(
+        <mark key={`hit-${key++}`} className="outline-hit">
+          {text.slice(hit, hit + kw.length)}
+        </mark>,
+      );
+      cursor = hit + kw.length;
+      hit = lower.indexOf(kw, cursor);
+    }
+    if (cursor < text.length) nodes.push(text.slice(cursor));
+    return nodes;
+  };
+
+  const searchBox = (count: number | null) => (
+    <div className="outline-search">
+      <IconSearch size={12} />
+      <input
+        type="text"
+        value={query}
+        placeholder="搜索目录…"
+        aria-label="搜索目录"
+        spellCheck={false}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && query) {
+            event.preventDefault();
+            event.stopPropagation();
+            setQuery("");
+          }
+        }}
+      />
+      {query && (
+        <button
+          type="button"
+          className="outline-search-clear"
+          aria-label="清除搜索"
+          title="清除搜索"
+          onClick={() => setQuery("")}
+        >
+          <IconX size={11} />
+        </button>
+      )}
+      {keyword && count !== null && <span className="outline-search-count">{count}</span>}
+    </div>
+  );
 
   if (!activeKey && !pdfToc) {
     return <div className="outline"><div className="outline-empty">没有打开的笔记</div></div>;
@@ -93,25 +168,35 @@ export default function OutlinePanel({ getDoc, revision, activeKey, onJump, onMo
         </div>
       );
     }
+    const pdfEntries = keyword
+      ? pdfToc.entries.filter((entry) => (entry.title || "（无标题）").toLowerCase().includes(keyword))
+      : pdfToc.entries;
     return (
       <div className="outline">
-        <div className="outline-list outline-pdf-list">
-          {pdfToc.entries.map((entry, index) => (
-            <button
-              type="button"
-              key={`${entry.page}-${index}`}
-              className={`outline-item${entry.page < 0 ? " is-disabled" : ""}`}
-              style={{ paddingLeft: 8 + entry.depth * 12 }}
-              title={entry.page >= 0 ? `跳到第 ${entry.page + 1} 页` : "无法解析目标页"}
-              onClick={() => {
-                if (entry.page >= 0) pdfToc.jump(entry.page);
-              }}
-            >
-              <span className="outline-text">{entry.title || "（无标题）"}</span>
-              {entry.page >= 0 && <span className="outline-page">{entry.page + 1}</span>}
-            </button>
-          ))}
-        </div>
+        {searchBox(pdfEntries.length)}
+        {pdfEntries.length === 0 ? (
+          <div className="outline-empty">没有匹配的目录项。</div>
+        ) : (
+          <div className="outline-list outline-pdf-list">
+            {pdfEntries.map((entry, index) => (
+              <button
+                type="button"
+                key={`${entry.page}-${index}`}
+                className={`outline-item${entry.page < 0 ? " is-disabled" : ""}`}
+                style={{ paddingLeft: 8 + entry.depth * 12 }}
+                title={entry.page >= 0 ? `跳到第 ${entry.page + 1} 页` : "无法解析目标页"}
+                onClick={() => {
+                  if (entry.page >= 0) pdfToc.jump(entry.page);
+                }}
+              >
+                <span className="outline-text">
+                  {markText(entry.title || "（无标题）", keyword)}
+                </span>
+                {entry.page >= 0 && <span className="outline-page">{entry.page + 1}</span>}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -125,12 +210,17 @@ export default function OutlinePanel({ getDoc, revision, activeKey, onJump, onMo
 
   return (
     <div className="outline">
+      {searchBox(visibleEntries.length)}
+      {keyword && visibleEntries.length === 0 ? (
+        <div className="outline-empty">没有匹配的标题。</div>
+      ) : (
       <div className="outline-list" ref={listRef}>
-        {entries.map((entry, index) => (
+        {visibleEntries.map((entry, index) => (
           <button
             type="button"
             key={`${entry.line}-${index}`}
-            className={`outline-item outline-h${entry.level}${index === activeIndex ? " is-active" : ""}${
+            data-line={entry.line}
+            className={`outline-item outline-h${entry.level}${entry.line === activeLine ? " is-active" : ""}${
               dragLine === entry.line ? " is-drag-source" : ""
             }${
               dropHint?.line === entry.line
@@ -220,7 +310,7 @@ export default function OutlinePanel({ getDoc, revision, activeKey, onJump, onMo
               {/* 标题里的行内标记渲染出来（0.27）：**加粗** 等不再以原文示人 */}
               {outlineInlineSpans(entry.text || "（无标题文字）").map((span, i) =>
                 span.code ? (
-                  <code key={i} className="outline-inline-code">{span.text}</code>
+                  <code key={i} className="outline-inline-code">{markText(span.text, keyword)}</code>
                 ) : (
                   <span
                     key={i}
@@ -232,7 +322,7 @@ export default function OutlinePanel({ getDoc, revision, activeKey, onJump, onMo
                       .filter(Boolean)
                       .join(" ")}
                   >
-                    {span.text}
+                    {markText(span.text, keyword)}
                   </span>
                 ),
               )}
@@ -240,6 +330,7 @@ export default function OutlinePanel({ getDoc, revision, activeKey, onJump, onMo
           </button>
         ))}
       </div>
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { normalizeOcrText } from "./ocrText.ts";
 
 /** 仓库内的一个条目：目录或文件。 */
 export interface EntryMeta {
@@ -459,9 +460,13 @@ export interface ScreenCapture {
 /** 抓取整个虚拟屏幕为 PNG（base64）。 */
 export const screenshotCapture = () => invoke<ScreenCapture>("screenshot_capture");
 
-/** 对一段 PNG（base64）做 OCR，返回识别出的纯文本。 */
+/**
+ * 对一段 PNG（base64）做 OCR，返回识别出的纯文本。
+ * 0.40.12（12-23 反馈「识别图片时中文之间会有空格」）：WinRT OCR 按词拼空格，
+ * 中文被拆成单字后输出满屏空格——统一在出口规范化（图片预览/灯箱/截图弹窗共用）。
+ */
 export const screenshotOcr = (imageBase64: string) =>
-  invoke<string>("screenshot_ocr", { imageBase64 });
+  invoke<string>("screenshot_ocr", { imageBase64 }).then(normalizeOcrText);
 
 /**
  * 注册/更换全局截图快捷键（空串 = 取消注册）。

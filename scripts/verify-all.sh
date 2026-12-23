@@ -183,7 +183,11 @@ echo "=== 18o/26 语句库关键字搜索 + 抽屉宽度夹取（0.40.11） ==="
 node --experimental-strip-types --no-warnings scripts/verify-library-tools.mjs
 
 echo
-echo "=== 26/26 比对基线：确认文件未被改动 ==="
+echo "=== 18p/27 OCR 中文空格规范化（0.40.12） ==="
+node --experimental-strip-types --no-warnings scripts/verify-ocr-text.mjs
+
+echo
+echo "=== 27/27 比对基线：确认文件未被改动 ==="
 bash scripts/verify-roundtrip.sh check "$VAULT"
 
 echo
