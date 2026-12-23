@@ -245,6 +245,12 @@ export interface Settings {
    * - off：不提供联网能力（不注入工具，提示词要求不编造最新信息）。
    */
   aiWebMode: "tool" | "native" | "off";
+  /**
+   * agent 单轮对话的工具调用上限（0.40.13，12-23 反馈「agent 单轮对话工具调用
+   * 30 上限还是太少了，不限置或者在 AI 设置中自定义上限」）：0 = 不限制（默认），
+   * 正整数 = 超过该步数后停下并提示回复「继续」（每一步 = 一次模型响应，可含多个工具调用）。
+   */
+  aiAgentMaxSteps: number;
   /** 附加请求头（0.39.24：部分网关要求自定义头，如 opencode 的
    *  `x-opencode-session: <任意会话串>`）。每行一条 `Key: Value`。 */
   aiExtraHeaders: string;
@@ -393,6 +399,7 @@ export const DEFAULTS: Settings = {
   aiModel: "",
   aiModelList: [],
   aiWebMode: "tool",
+  aiAgentMaxSteps: 0,
   aiExtraHeaders: "",
   aiProviders: [],
   aiActive: null,
@@ -438,10 +445,19 @@ function migrateSettings(merged: Settings): Settings {
   const archiveDays = Number.isFinite(rawArchive)
     ? Math.min(3650, Math.max(0, Math.trunc(rawArchive)))
     : 0;
+  const rawSteps = Number(merged.aiAgentMaxSteps);
+  const maxSteps = Number.isFinite(rawSteps) ? Math.min(10000, Math.max(0, Math.trunc(rawSteps))) : 0;
   const normalized =
-    headLines === merged.tagScanHeadLines && archiveDays === merged.captureAutoArchiveDays
+    headLines === merged.tagScanHeadLines &&
+    archiveDays === merged.captureAutoArchiveDays &&
+    maxSteps === merged.aiAgentMaxSteps
       ? merged
-      : { ...merged, tagScanHeadLines: headLines, captureAutoArchiveDays: archiveDays };
+      : {
+          ...merged,
+          tagScanHeadLines: headLines,
+          captureAutoArchiveDays: archiveDays,
+          aiAgentMaxSteps: maxSteps,
+        };
   return migrateQuicknoteDir(migrateAiProviderLegacy(migrateOpenNoteMode(normalized)));
 }
 

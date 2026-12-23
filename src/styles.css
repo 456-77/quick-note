@@ -17919,8 +17919,46 @@ html.qn-mobile .sidebar-resizer {
   font-size: 11.5px;
   color: var(--text-dim);
 }
-.ai-provider-field > span {
+.ai-provider-field > span:first-child {
   padding-top: 6px;
+}
+/* 0.40.13（12-23 需求「添加一个换明文显示的图标，这样就能够复制 apikey 了」）：
+   API Key 输入框右侧的眼睛钮（明文/隐藏切换） */
+.ai-provider-key-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  width: 100%;
+}
+.ai-provider-key-wrap input {
+  width: 100%;
+  padding-right: 34px;
+}
+.ai-key-eye {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.ai-key-eye:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.ai-key-eye[aria-pressed="true"] {
+  color: var(--accent);
 }
 .ai-provider-field input,
 .ai-provider-field textarea {

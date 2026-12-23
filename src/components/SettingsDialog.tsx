@@ -38,6 +38,8 @@ import {
   IconCalendarPlus,
   IconCheck,
   IconChevronDown,
+  IconEye,
+  IconEyeOff,
   IconLibrary,
   IconListTree,
   IconChevronLeft,
@@ -614,6 +616,8 @@ export default function SettingsDialog({
    */
   const [aiProviderBusy, setAiProviderBusy] = useState<Record<string, boolean>>({});
   const [aiProviderMsg, setAiProviderMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
+  /** API Key 明文显示开关（0.40.13，12-23 需求「添加一个换明文显示的图标，这样就能够复制 apikey 了」）。 */
+  const [aiKeyVisible, setAiKeyVisible] = useState<Record<string, boolean>>({});
   const aiProviderFingerprintRef = useRef<Record<string, string>>({});
   /**
    * 移动端二级结构：true = 分类列表页，false = 分类详情页。
@@ -2660,13 +2664,33 @@ export default function SettingsDialog({
                   </label>
                   <label className="ai-provider-field">
                     <span>API Key</span>
-                    <input
-                      type="password"
-                      className="settings-text"
-                      value={provider.apiKey}
-                      placeholder="粘贴 API Key（只存本机）"
-                      onChange={(event) => updateProvider(provider.id, { apiKey: event.target.value })}
-                    />
+                    <span className="ai-provider-key-wrap">
+                      <input
+                        type={aiKeyVisible[provider.id] ? "text" : "password"}
+                        className="settings-text"
+                        value={provider.apiKey}
+                        placeholder="粘贴 API Key（只存本机）"
+                        autoComplete="off"
+                        spellCheck={false}
+                        onChange={(event) => updateProvider(provider.id, { apiKey: event.target.value })}
+                      />
+                      <button
+                        type="button"
+                        className="ai-key-eye"
+                        title={aiKeyVisible[provider.id] ? "隐藏 API Key" : "显示明文 API Key"}
+                        aria-label={aiKeyVisible[provider.id] ? "隐藏 API Key" : "显示明文 API Key"}
+                        aria-pressed={aiKeyVisible[provider.id] === true}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() =>
+                          setAiKeyVisible((prev) => ({
+                            ...prev,
+                            [provider.id]: !(prev[provider.id] ?? false),
+                          }))
+                        }
+                      >
+                        {aiKeyVisible[provider.id] ? <IconEyeOff size={14} /> : <IconEye size={14} />}
+                      </button>
+                    </span>
                   </label>
                   <label className="ai-provider-field">
                     <span>附加请求头</span>
@@ -2789,6 +2813,28 @@ export default function SettingsDialog({
                 </button>
               ))}
             </span>
+          </Row>
+          <Row
+            label="单轮工具调用上限"
+            desc="一轮对话中最多执行多少步工具调用；0 = 不限制（默认）。超过上限时会先停下并提示你回复「继续」。"
+            tip="0.40.13（12-23 反馈「agent 单轮对话工具调用 30 上限还是太少了」）：旧版固定 30 步，现改为可配置、默认不限制。每一步 = 一次模型响应，可包含多个工具调用。"
+            keywords="agent 工具 调用 步数 上限 轮数 循环 不限制 max steps"
+          >
+            <input
+              type="number"
+              min={0}
+              max={10000}
+              step={1}
+              value={settings.aiAgentMaxSteps ?? 0}
+              onChange={(event) =>
+                saveWithFlash({
+                  aiAgentMaxSteps: Math.min(
+                    10000,
+                    Math.max(0, Math.trunc(Number(event.target.value) || 0)),
+                  ),
+                })
+              }
+            />
           </Row>
           <Row
             label="识图系统提示词"

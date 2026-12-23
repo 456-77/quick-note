@@ -413,6 +413,111 @@ try {
     "AI 附加请求头 textarea 同款软件风格",
     JSON.stringify(ta),
   );
+  // 0.40.13（14:00 需求）：API Key 明文/隐藏切换眼睛图标
+  const keyBefore = await evaluate(
+    ws,
+    `(() => {
+      const field = [...document.querySelectorAll('.ai-provider-field')].find(f => (f.querySelector('span')?.textContent || '').trim() === 'API Key');
+      const input = field?.querySelector('input');
+      const btn = field?.querySelector('.ai-key-eye');
+      if (!input || !btn) return null;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'sk-test-123456');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return { type: input.type, title: btn.title, aria: btn.getAttribute('aria-label') };
+    })()`,
+  );
+  check(
+    !!keyBefore && keyBefore.type === "password" && (keyBefore.title || "").includes("显示明文"),
+    "API Key 默认密文显示并带明文切换图标",
+    JSON.stringify(keyBefore),
+  );
+  await evaluate(ws, `document.querySelector('.ai-key-eye')?.click(); true`);
+  await sleep(180);
+  const keyShown = await evaluate(
+    ws,
+    `(() => {
+      const field = [...document.querySelectorAll('.ai-provider-field')].find(f => (f.querySelector('span')?.textContent || '').trim() === 'API Key');
+      const input = field?.querySelector('input');
+      const btn = field?.querySelector('.ai-key-eye');
+      return { type: input?.type, value: input?.value, title: btn?.title, pressed: btn?.getAttribute('aria-pressed') };
+    })()`,
+  );
+  check(
+    keyShown?.type === "text" && keyShown?.value === "sk-test-123456" && keyShown?.pressed === "true",
+    "点眼睛图标切换为明文（可选中复制 API Key）",
+    JSON.stringify(keyShown),
+  );
+  check(
+    (keyShown?.title || "").includes("隐藏"),
+    "明文态图标提示切换为「隐藏 API Key」",
+    JSON.stringify(keyShown),
+  );
+  await evaluate(ws, `document.querySelector('.ai-key-eye')?.click(); true`);
+  await sleep(180);
+  const keyHidden = await evaluate(
+    ws,
+    `(() => {
+      const field = [...document.querySelectorAll('.ai-provider-field')].find(f => (f.querySelector('span')?.textContent || '').trim() === 'API Key');
+      const input = field?.querySelector('input');
+      const btn = field?.querySelector('.ai-key-eye');
+      return { type: input?.type, value: input?.value, pressed: btn?.getAttribute('aria-pressed') };
+    })()`,
+  );
+  check(
+    keyHidden?.type === "password" && keyHidden?.value === "sk-test-123456" && keyHidden?.pressed === "false",
+    "再点一次隐藏回密文（API Key 值不丢）",
+    JSON.stringify(keyHidden),
+  );
+  // 0.40.13（16:02 需求）：AI 设置「单轮工具调用上限」可自定义（0 = 不限制）
+  const stepsInfo = await evaluate(
+    ws,
+    `(() => {
+      const row = [...document.querySelectorAll('.settings-row')].find(r => (r.querySelector('span')?.textContent || '').trim() === '单轮工具调用上限');
+      const el = row?.querySelector('input[type="number"]');
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      return { value: el.value, h: Math.round(el.getBoundingClientRect().height), radius: cs.borderTopLeftRadius, border: cs.borderTopStyle };
+    })()`,
+  );
+  check(
+    !!stepsInfo && stepsInfo.value === "0" && stepsInfo.h === 32 && stepsInfo.radius === "8px" && stepsInfo.border === "solid",
+    "AI 设置新增「单轮工具调用上限」（默认 0 = 不限制，数字框软件风格）",
+    JSON.stringify(stepsInfo),
+  );
+  await evaluate(
+    ws,
+    `(() => {
+      const row = [...document.querySelectorAll('.settings-row')].find(r => (r.querySelector('span')?.textContent || '').trim() === '单轮工具调用上限');
+      const el = row?.querySelector('input[type="number"]');
+      if (!el) return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '50');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`,
+  );
+  await sleep(200);
+  const stepsSaved = await evaluate(
+    ws,
+    `JSON.parse(localStorage.getItem('quicknote.settings') ?? '{}').aiAgentMaxSteps`,
+  );
+  check(stepsSaved === 50, "自定义上限 50 写入设置 aiAgentMaxSteps", String(stepsSaved));
+  await evaluate(
+    ws,
+    `(() => {
+      const row = [...document.querySelectorAll('.settings-row')].find(r => (r.querySelector('span')?.textContent || '').trim() === '单轮工具调用上限');
+      const el = row?.querySelector('input[type="number"]');
+      if (!el) return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '0');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`,
+  );
+  await sleep(150);
+  const stepsReset = await evaluate(
+    ws,
+    `JSON.parse(localStorage.getItem('quicknote.settings') ?? '{}').aiAgentMaxSteps`,
+  );
+  check(stepsReset === 0, "上限改回 0（不限制）生效", String(stepsReset));
   // 数字输入框：外观 → 轮换间隔；通用 → 标签扫描行数 / 自动归档天数
   await evaluate(
     ws,

@@ -12,6 +12,7 @@ import {
   mimeFromImageUrl,
 } from "../src/lib/ai/images.ts";
 import { buildBingQueries, parseBingRss } from "../src/lib/ai/webSearch.ts";
+import { normalizeAgentMaxSteps } from "../src/lib/ai/agentLimits.ts";
 import {
   activeModelContextWindow,
   activeModelVision,
@@ -469,6 +470,19 @@ assert(countTextLines("a\n\n") === 2, "末尾空行保留（a + 空行）");
   assert(byPath.get("gone.md")?.kind === "delete", "快照：消失=删除");
   assert(!byPath.has("same.md"), "快照：未变化文件不列出");
   assert(diff.every((item) => item.approximate === true), "快照出来的变更标记 approximate");
+}
+
+// 0.40.13：agent 单轮工具调用上限可配置（0 = 不限制默认；非法值回落 0；夹 10000）
+{
+  assert(normalizeAgentMaxSteps(undefined) === 0, "上限：缺省 0 = 不限制");
+  assert(normalizeAgentMaxSteps(0) === 0, "上限：0 = 不限制");
+  assert(normalizeAgentMaxSteps(-5) === 0, "上限：负数回落不限制");
+  assert(normalizeAgentMaxSteps("abc") === 0, "上限：非数字回落不限制");
+  assert(normalizeAgentMaxSteps(NaN) === 0 && normalizeAgentMaxSteps(Infinity) === 0, "上限：NaN/Infinity 回落不限制");
+  assert(normalizeAgentMaxSteps(30) === 30, "上限：正整数原样生效");
+  assert(normalizeAgentMaxSteps("120") === 120, "上限：数字字符串解析");
+  assert(normalizeAgentMaxSteps(3.9) === 3, "上限：小数向下取整");
+  assert(normalizeAgentMaxSteps(99999) === 10000, "上限：超大值夹 10000");
 }
 
 if (failed > 0) {

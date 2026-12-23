@@ -17,6 +17,7 @@ import { streamText } from "@xsai/stream-text";
 import { rawTool } from "@xsai/tool";
 import { aiConfig, parseExtraHeaders, type AiVisionConfig } from "../aiVision";
 import { getSettings } from "../settings";
+import { normalizeAgentMaxSteps } from "./agentLimits";
 import { mapXsaiEvent, type EventMapperState } from "./events";
 import { describeToolCall, executeTool } from "./executors";
 import { memoryForPrompt, resolveMemoryPath } from "./memory";
@@ -56,12 +57,12 @@ export interface RunAgentOptions {
   config?: AiVisionConfig;
 }
 
-/** 工具循环上限：防止模型反复调用同一工具（第 N 步只出工具调用时不会再执行，留 2 步余量）。 */
-// 0.39.43 用户反馈「这个执行着执行着为什么会自己停止下来？」：旧值 10 步对
-// 连续命令类任务（agent 反复 run_command 排查）太紧，一轮里超过 10 个工具调用
-// 就被 stopWhen 掐断，最后一个工具卡片永远停在「执行中」。提到 30 步，并在
-// 收尾时把未执行的工具补一条失败结果（见 runOnce）。
-const MAX_STEPS = 30;
+/**
+ * 单轮工具调用步数上限（0.40.13，12-23 反馈「agent 单轮对话工具调用 30 上限还是
+ * 太少了，不限置或者在 ai 设置中自定义上限」）：读设置 aiAgentMaxSteps，0 = 不
+ * 限制（默认；0.39.43 曾固定 30 步）；>0 时达到该步数后由 xsAI 的 stopWhen 收尾，
+ * 未执行的工具补失败结果并提示回复「继续」。每次 run 现读设置，改完立即生效。
+ */
 
 /** 达到步数上限/中途结束时，未收到结果的工具调用补一条说明（UI 卡片不再挂着）。 */
 function settlePendingTools(
@@ -227,6 +228,8 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
   // native 改为**保留 web_search 兜底**，由提示词让模型优先自带联网；只有
   // 「关闭」才真正移除工具。
   const webMode = getSettings().aiWebMode ?? "tool";
+  /** 单轮工具调用步数上限：0 = 不限制（0.40.13 起默认；旧版固定 30 步）。 */
+  const maxSteps = normalizeAgentMaxSteps(getSettings().aiAgentMaxSteps);
   const memory = await loadAgentMemory(options.runtime.vault);
   /**
    * 本轮的改动汇总（0.39.61）：编辑器工具给精确行数、run_command 用快照对比
@@ -281,7 +284,7 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
       toolChoice: "auto",
       parallelToolCalls: false,
       temperature: 0.3,
-      stopWhen: stepCountAtLeast(MAX_STEPS),
+      stopWhen: maxSteps > 0 ? stepCountAtLeast(maxSteps) : undefined,
       // OpenAI 兼容流式默认不返回 usage；显式要求后 step.done 里带 input/output
       streamOptions: { includeUsage: true },
       abortSignal: options.signal,
