@@ -12,12 +12,12 @@
 
 import "./polyfills";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
-import { stepCountAtLeast, type Message } from "@xsai/shared-chat";
+import { type Message } from "@xsai/shared-chat";
 import { streamText } from "@xsai/stream-text";
 import { rawTool } from "@xsai/tool";
 import { aiConfig, parseExtraHeaders, type AiVisionConfig } from "../aiVision";
 import { getSettings } from "../settings";
-import { normalizeAgentMaxSteps } from "./agentLimits";
+import { agentStopWhen, normalizeAgentMaxSteps } from "./agentLimits";
 import { mapXsaiEvent, type EventMapperState } from "./events";
 import { describeToolCall, executeTool } from "./executors";
 import { memoryForPrompt, resolveMemoryPath } from "./memory";
@@ -284,7 +284,9 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
       toolChoice: "auto",
       parallelToolCalls: false,
       temperature: 0.3,
-      stopWhen: maxSteps > 0 ? stepCountAtLeast(maxSteps) : undefined,
+      // 0.40.14：传 undefined 会被 xsAI 当成默认「1 步即停」（工具不执行）——
+      // agentStopWhen 恒返回判定函数，0 = 不限制（恒 false）由无工具调用自然结束。
+      stopWhen: agentStopWhen(maxSteps),
       // OpenAI 兼容流式默认不返回 usage；显式要求后 step.done 里带 input/output
       streamOptions: { includeUsage: true },
       abortSignal: options.signal,
@@ -353,12 +355,18 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
     // stopWhen 达到步数上限（或流提前结束）时，最后一批工具调用不会被执行：
     // 0.39.43 用户反馈「执行着执行着为什么自己停止下来」——补失败结果 + 可见提示
     if (pendingTools.size > 0) {
+      // 0.40.14：0 = 不限制时流提前结束（非上限）不该说成「达到上限」
+      const hitLimit = maxSteps > 0;
       settlePendingTools(
         pendingTools,
         options.onEvent,
-        "本轮工具调用达到上限，该调用未执行；可以继续发消息让我接着做。",
+        hitLimit
+          ? "本轮工具调用达到上限，该调用未执行；可以继续发消息让我接着做。"
+          : "本轮提前结束，该调用未执行；可以继续发消息让我接着做。",
       );
-      const hint = "\n\n（本轮工具调用达到上限，先停在这里；直接说「继续」我会接着做。）";
+      const hint = hitLimit
+        ? "\n\n（本轮工具调用达到上限，先停在这里；直接说「继续」我会接着做。）"
+        : "\n\n（本轮提前结束，先停在这里；直接说「继续」我会接着做。）";
       text += hint;
       options.onEvent({ type: "text.delta", delta: hint });
       sawText = true;

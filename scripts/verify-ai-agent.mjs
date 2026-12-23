@@ -12,7 +12,7 @@ import {
   mimeFromImageUrl,
 } from "../src/lib/ai/images.ts";
 import { buildBingQueries, parseBingRss } from "../src/lib/ai/webSearch.ts";
-import { normalizeAgentMaxSteps } from "../src/lib/ai/agentLimits.ts";
+import { agentStopWhen, normalizeAgentMaxSteps } from "../src/lib/ai/agentLimits.ts";
 import {
   activeModelContextWindow,
   activeModelVision,
@@ -483,6 +483,18 @@ assert(countTextLines("a\n\n") === 2, "末尾空行保留（a + 空行）");
   assert(normalizeAgentMaxSteps("120") === 120, "上限：数字字符串解析");
   assert(normalizeAgentMaxSteps(3.9) === 3, "上限：小数向下取整");
   assert(normalizeAgentMaxSteps(99999) === 10000, "上限：超大值夹 10000");
+  // 0.40.14：0 = 不限制时必须传「恒不停」的 stopWhen（xsAI 缺省会按 1 步即停）
+  const unlimitedStop = agentStopWhen(0);
+  assert(typeof unlimitedStop === "function", "stopWhen(0) 返回函数（不能传 undefined）");
+  assert(
+    unlimitedStop({ steps: [1] }) === false && unlimitedStop({ steps: new Array(200).fill(1) }) === false,
+    "0 = 不限制：任意步都不触发 stopWhen",
+  );
+  assert(agentStopWhen(undefined)({ steps: [1] }) === false, "上限缺省等同不限制（第一步不会停）");
+  assert(agentStopWhen(-3)({ steps: new Array(99).fill(1) }) === false, "负数上限按不限制");
+  const limitedStop = agentStopWhen(3);
+  assert(limitedStop({ steps: [1, 2] }) === false, "上限 3：第 2 步前不停");
+  assert(limitedStop({ steps: [1, 2, 3] }) === true, "上限 3：第 3 步停（口径同 xsAI stepCountAtLeast）");
 }
 
 if (failed > 0) {

@@ -559,7 +559,8 @@ try {
   );
   const todoOpen = resultAt(25);
   check(
-    todoOpen.includes("## 2026-12-22（今天）") &&
+    // 日期无关断言：「（今天）」后缀只在运行当天等于 12-22 时出现
+    todoOpen.includes("## 2026-12-22") &&
       todoOpen.includes("#1 Agent待办B") &&
       todoOpen.includes("## 2026-12-21") &&
       todoOpen.includes("#0 昨日任务"),
