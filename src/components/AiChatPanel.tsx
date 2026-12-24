@@ -29,6 +29,12 @@ import {
 } from "../lib/ai/attachmentStore";
 import type { AgentContentPart } from "../lib/ai/engine";
 import { runAgent } from "../lib/ai/engine";
+import {
+  AGENT_MODE_LABEL,
+  AGENT_MODE_OPTIONS,
+  normalizeAgentMode,
+  type AgentMode,
+} from "../lib/ai/agentMode";
 import { summarizeChanges } from "../lib/ai/changes";
 import { listEntries } from "../lib/api";
 import { openLightbox } from "../lib/lightbox";
@@ -179,6 +185,9 @@ type Session = {
   autoApprove?: boolean;
   /** 该会话自己的模型选择（同上「互不干扰」）：未设置时沿用全局激活模型。 */
   model?: { providerId: string; modelId: string };
+  /** 该会话自己的对话模式（0.40.15，12-24 需求「agent添加模式：简单提问题，agent」）：
+   *  "agent" 带工具与系统提示；"chat" 简单提问（纯问答）；未设置时按 agent。 */
+  mode?: AgentMode;
 };
 
 /** 本次输入附带的选中文本（不落进历史消息的 display，只并进 content）。 */
@@ -420,6 +429,7 @@ function normalizeSession(value: unknown): Session | null {
     titleLocked: raw.titleLocked === true ? true : undefined,
     usage,
     autoApprove: raw.autoApprove === true ? true : undefined,
+    mode: raw.mode === "chat" ? "chat" : raw.mode === "agent" ? "agent" : undefined,
     model:
       raw.model &&
       typeof raw.model === "object" &&
@@ -887,6 +897,8 @@ export default function AiChatPanel({
    * 每个会话记自己的选择，切换会话时底部显示的是那个对话的模型。
    */
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  /** 对话模式菜单（0.40.15，12-24 需求「agent添加模式：简单提问题，agent」）。 */
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
   /** 模型下拉搜索词（12-15 需求「切换模型添加搜索选项」；打开菜单时清空）。 */
   const [modelQuery, setModelQuery] = useState("");
   /** 按供应商分组的模型列表（0.39.47 多厂商；空 id = 迁移前的旧单供应商）。 */
@@ -1623,6 +1635,7 @@ export default function AiChatPanel({
     setEditingTurnIndex(null);
     // 新的一轮从折叠态开始（index 键会整体错位，旧展开状态没有意义）
     setOpenToolTurns(new Set());
+    setModeMenuOpen(false);
 
     // 先乐观上屏（用户消息 + assistant 占位），读引用文件的几十毫秒不阻塞观感；
     // 编辑重发时 turns 从截断后的 baseTurns 重建（旧轮次与其回复一起丢弃）
@@ -1660,6 +1673,8 @@ export default function AiChatPanel({
       return next;
     });
     const autoApproveNow = session.autoApprove === true;
+    // 0.40.15：发送时快照当前会话的对话模式（运行中切换模式只影响下一轮）
+    const modeNow = normalizeAgentMode(session.mode);
     // 0.39.43 用户反馈「手机上模型输出结果时，不要自动唤起输入弹窗」：发送后
     // 就收起输入框焦点（手机键盘随之收起），输出期间不再顶着键盘看结果
     if (isMobile()) inputRef.current?.blur();
@@ -1748,6 +1763,7 @@ export default function AiChatPanel({
         messages: [...history, { role: "user", content: userContent }],
         runtime,
         config: cfgNow,
+        mode: modeNow,
         signal: run.abort.signal,
         onEvent: makeApplyEvent(run),
       });
@@ -1826,6 +1842,7 @@ export default function AiChatPanel({
   /** 新建对话：旧会话保留在历史里，绝不清空；旧会话在跑也继续跑（可并行）。 */
   const newChat = () => {
     setHistoryOpen(false);
+    setModeMenuOpen(false);
     setInput("");
     setChips([]);
     setAttachments([]);
@@ -1850,6 +1867,7 @@ export default function AiChatPanel({
     setStore((prev) => ({ ...prev, activeId: id }));
     activeIdRef.current = id;
     setHistoryOpen(false);
+    setModeMenuOpen(false);
     setInput("");
     setChips([]);
     setAttachments([]);
@@ -2130,7 +2148,17 @@ export default function AiChatPanel({
   const runningHere = session ? runningIds.has(session.id) : false;
   /** 当前会话的权限模式（完全访问与否跟着会话走）。 */
   const autoApprove = session?.autoApprove === true;
+  /** 当前会话的对话模式（0.40.15，12-24 需求）：agent = 带工具；chat = 简单提问。 */
+  const sessionMode: AgentMode = normalizeAgentMode(session?.mode);
+  const simpleChat = sessionMode === "chat";
   const sessionError = session ? sessionErrors[session.id] : undefined;
+
+  /** 切换当前会话的对话模式（跟着会话走，下一个问题生效）。 */
+  const pickSessionMode = (mode: AgentMode) => {
+    setModeMenuOpen(false);
+    if (!session) return;
+    patchSession(session.id, (current) => ({ ...current, mode }));
+  };
 
   return (
     <section
@@ -2840,7 +2868,9 @@ export default function AiChatPanel({
             value={input}
             placeholder={
               sessionCfg.baseUrl && sessionCfg.apiKey && sessionCfg.model
-                ? "提出后续修改要求"
+                ? simpleChat
+                  ? "简单提问…（不调用工具，直接问答）"
+                  : "提出后续修改要求"
                 : "发送任意消息开始配置模型…"
             }
             onPaste={handlePaste}
@@ -2928,27 +2958,76 @@ export default function AiChatPanel({
                 <span>选中文本</span>
               </button>
             )}
-            <button
-              type="button"
-              className={`ai-mode-chip${autoApprove ? " is-auto" : ""}`}
-              title={
-                autoApprove
-                  ? "完全访问：写工具不再逐次确认（点击切回确认模式）"
-                  : "写操作需确认（点击切换完全访问）"
-              }
-              onClick={() => {
-                if (!session) return;
-                // 0.39.55：权限模式跟着会话走（切换对话不串）
-                patchSession(session.id, (current) => ({
-                  ...current,
-                  autoApprove: current.autoApprove === true ? undefined : true,
-                }));
-              }}
-            >
-              <IconShield size={13} />
-              {autoApprove ? "完全访问" : "写操作需确认"}
-              <IconChevronDown size={11} />
-            </button>
+            {/* 0.40.15（12-24 需求「agent添加模式：简单提问题，agent」）：对话模式
+                选择——Agent（带工具与笔记上下文）/ 简单提问（纯问答、不调用工具） */}
+            <span className="ai-agent-mode-wrap">
+              <button
+                type="button"
+                className={`ai-mode-chip ai-agent-mode-chip${modeMenuOpen ? " is-open" : ""}${
+                  simpleChat ? " is-chat" : ""
+                }`}
+                title={`对话模式：${AGENT_MODE_LABEL[sessionMode]}（点击切换）`}
+                aria-haspopup="menu"
+                aria-expanded={modeMenuOpen}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setModeMenuOpen((value) => !value)}
+              >
+                {simpleChat ? <IconSparkles size={13} /> : <IconWrench size={13} />}
+                {AGENT_MODE_LABEL[sessionMode]}
+                <IconChevronDown size={11} />
+              </button>
+              {modeMenuOpen && (
+                <>
+                  <div className="ai-model-backdrop" onMouseDown={() => setModeMenuOpen(false)} />
+                  <div className="ai-agent-mode-menu" role="menu" aria-label="切换对话模式">
+                    <div className="ai-agent-mode-menu-head">对话模式</div>
+                    {AGENT_MODE_OPTIONS.map((option) => {
+                      const active = sessionMode === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          className={`ai-agent-mode-item${active ? " is-active" : ""}`}
+                          onClick={() => pickSessionMode(option.value)}
+                        >
+                          <span className="ai-agent-mode-item-label">
+                            {option.label}
+                            {active && <IconCheck size={12} />}
+                          </span>
+                          <span className="ai-agent-mode-item-desc">{option.desc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </span>
+            {/* 简单提问模式不执行任何工具：权限（写操作确认/完全访问）没有意义，隐藏 */}
+            {!simpleChat && (
+              <button
+                type="button"
+                className={`ai-mode-chip${autoApprove ? " is-auto" : ""}`}
+                title={
+                  autoApprove
+                    ? "完全访问：写工具不再逐次确认（点击切回确认模式）"
+                    : "写操作需确认（点击切换完全访问）"
+                }
+                onClick={() => {
+                  if (!session) return;
+                  // 0.39.55：权限模式跟着会话走（切换对话不串）
+                  patchSession(session.id, (current) => ({
+                    ...current,
+                    autoApprove: current.autoApprove === true ? undefined : true,
+                  }));
+                }}
+              >
+                <IconShield size={13} />
+                {autoApprove ? "完全访问" : "写操作需确认"}
+                <IconChevronDown size={11} />
+              </button>
+            )}
             <span className="spacer" />
             <span className="ai-model-wrap">
               <button

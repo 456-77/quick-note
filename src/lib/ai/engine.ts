@@ -17,6 +17,7 @@ import { streamText } from "@xsai/stream-text";
 import { rawTool } from "@xsai/tool";
 import { aiConfig, parseExtraHeaders, type AiVisionConfig } from "../aiVision";
 import { getSettings } from "../settings";
+import { normalizeAgentMode, type AgentMode } from "./agentMode";
 import { agentStopWhen, normalizeAgentMaxSteps } from "./agentLimits";
 import { mapXsaiEvent, type EventMapperState } from "./events";
 import { describeToolCall, executeTool } from "./executors";
@@ -55,6 +56,10 @@ export interface RunAgentOptions {
   /** 本轮的模型配置覆盖（0.39.55：每个对话可以选自己的模型，互不干扰）。
    *  省略时读全局激活配置。 */
   config?: AiVisionConfig;
+  /** 对话模式（0.40.15，12-24 需求「agent添加模式：简单提问题，agent」）：
+   *  "agent"（默认）= 系统提示 + 长期记忆 + 工具调用循环；
+   *  "chat" = 简单提问，不注入系统提示/记忆、不提供工具，纯流式问答。 */
+  mode?: AgentMode;
 }
 
 /**
@@ -222,6 +227,8 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
   // 设置里允许填完整 /chat/completions 地址（识图链路支持），xsAI 需要的是 API 根
   const baseURL = cfg.baseUrl.replace(/\/+$/, "").replace(/\/chat\/completions$/i, "");
   const headers = extraHeadersObject(cfg.extraHeaders);
+  /** 0.40.15：简单提问模式——不带系统提示/记忆/工具，只发对话历史 + 本轮消息。 */
+  const simple = normalizeAgentMode(options.mode) === "chat";
   // 0.39.43 用户需求「有些模型是自己支持 websearch」：AI 设置里选「模型自带」。
   // 0.39.48（12-04 用户反馈「模型自带的联网搜索功能为什么用不了」）：多数
   // OpenAI 兼容网关的模型并没有真正的内置联网，去掉工具后模型只能干瞪眼。
@@ -230,24 +237,30 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
   const webMode = getSettings().aiWebMode ?? "tool";
   /** 单轮工具调用步数上限：0 = 不限制（0.40.13 起默认；旧版固定 30 步）。 */
   const maxSteps = normalizeAgentMaxSteps(getSettings().aiAgentMaxSteps);
-  const memory = await loadAgentMemory(options.runtime.vault);
+  const memory = simple ? null : await loadAgentMemory(options.runtime.vault);
   /**
    * 本轮的改动汇总（0.39.61）：编辑器工具给精确行数、run_command 用快照对比
    * 找文件；同一路径多次修改累加，精确值优先于快照近似值。**不写任何备份文件。**
    */
   let collectedChanges: FileChange[] = [];
-  const tools = buildTools(
-    options.runtime,
-    options.onEvent,
-    { dropWebSearch: webMode === "off" },
-    (list) => {
-      collectedChanges = mergeFileChanges(collectedChanges, list);
-    },
-  );
-  const messages = [
-    { role: "system", content: buildSystemPrompt({ ...options.context, memory }, { webMode }) },
-    ...options.messages,
-  ] as Message[];
+  const tools = simple
+    ? undefined
+    : buildTools(
+        options.runtime,
+        options.onEvent,
+        { dropWebSearch: webMode === "off" },
+        (list) => {
+          collectedChanges = mergeFileChanges(collectedChanges, list);
+        },
+      );
+  const messages = (
+    simple
+      ? options.messages
+      : [
+          { role: "system", content: buildSystemPrompt({ ...options.context, memory }, { webMode }) },
+          ...options.messages,
+        ]
+  ) as Message[];
 
   /** 重试次数上限：网络抖动自动重试（0.39.54，12-10 用户反馈「参考 zcode 自动重试」；
    *  12-16 用户反馈「agent 对话报错 error sending request for url」：冷启动/代理首轮
@@ -272,7 +285,7 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
     const usage = emptyUsage();
     let realUsage = false;
 
-    const result = streamText({
+    const requestBase = {
       baseURL,
       apiKey: cfg.apiKey,
       model: cfg.model,
@@ -280,17 +293,26 @@ export async function runAgent(options: RunAgentOptions): Promise<{ text: string
       // 插件 fetch 的类型比 xsAI 的 Fetch 宽松（接受 URL/Request/string），运行时兼容
       fetch: tauriFetch as unknown as typeof globalThis.fetch,
       messages,
-      tools,
-      toolChoice: "auto",
-      parallelToolCalls: false,
       temperature: 0.3,
-      // 0.40.14：传 undefined 会被 xsAI 当成默认「1 步即停」（工具不执行）——
-      // agentStopWhen 恒返回判定函数，0 = 不限制（恒 false）由无工具调用自然结束。
-      stopWhen: agentStopWhen(maxSteps),
       // OpenAI 兼容流式默认不返回 usage；显式要求后 step.done 里带 input/output
       streamOptions: { includeUsage: true },
       abortSignal: options.signal,
-    });
+    };
+    // 0.40.15 简单提问模式：不传 tools/toolChoice/stopWhen——无工具时 xsAI 默认的
+    // stepCountAtLeast(1) 正好让一步流式问答自然结束（注意别显式传 stopWhen:
+    // undefined，0.40.14 的教训：xsAI 用 `??` 缺省，undefined 会被当成「1 步即停」，
+    // 无工具场景倒也没影响，但直接不传最干净）。
+    const result = simple
+      ? streamText(requestBase)
+      : streamText({
+          ...requestBase,
+          tools,
+          toolChoice: "auto",
+          parallelToolCalls: false,
+          // 0.40.14：传 undefined 会被 xsAI 当成默认「1 步即停」（工具不执行）——
+          // agentStopWhen 恒返回判定函数，0 = 不限制（恒 false）由无工具调用自然结束。
+          stopWhen: agentStopWhen(maxSteps),
+        });
 
     const reader = result.eventStream.getReader();
     // 只消费 eventStream；xsAI 同时喂 text/full/reasoning 三条流，没人读会一直

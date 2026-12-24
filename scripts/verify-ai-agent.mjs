@@ -14,6 +14,12 @@ import {
 import { buildBingQueries, parseBingRss } from "../src/lib/ai/webSearch.ts";
 import { agentStopWhen, normalizeAgentMaxSteps } from "../src/lib/ai/agentLimits.ts";
 import {
+  AGENT_MODE_LABEL,
+  AGENT_MODE_OPTIONS,
+  DEFAULT_AGENT_MODE,
+  normalizeAgentMode,
+} from "../src/lib/ai/agentMode.ts";
+import {
   activeModelContextWindow,
   activeModelVision,
   filterModelGroups,
@@ -495,6 +501,26 @@ assert(countTextLines("a\n\n") === 2, "末尾空行保留（a + 空行）");
   const limitedStop = agentStopWhen(3);
   assert(limitedStop({ steps: [1, 2] }) === false, "上限 3：第 2 步前不停");
   assert(limitedStop({ steps: [1, 2, 3] }) === true, "上限 3：第 3 步停（口径同 xsAI stepCountAtLeast）");
+}
+
+// 0.40.15：对话模式（12-24 需求「agent添加模式：简单提问题，agent」）
+{
+  assert(DEFAULT_AGENT_MODE === "agent", "模式：默认 agent（兼容旧会话）");
+  assert(normalizeAgentMode(undefined) === "agent", "模式：缺省按 agent");
+  assert(normalizeAgentMode("agent") === "agent", "模式：agent 原样");
+  assert(normalizeAgentMode("chat") === "chat", "模式：chat 原样");
+  assert(normalizeAgentMode("其他") === "agent" && normalizeAgentMode(null) === "agent", "模式：非法值回落 agent");
+  assert(AGENT_MODE_LABEL.agent === "Agent" && AGENT_MODE_LABEL.chat === "简单提问", "模式：菜单文案");
+  assert(
+    AGENT_MODE_OPTIONS.length === 2 &&
+      AGENT_MODE_OPTIONS[0].value === "agent" &&
+      AGENT_MODE_OPTIONS[1].value === "chat",
+    "模式：菜单两项顺序（agent 在前，简单提问在后）",
+  );
+  assert(
+    AGENT_MODE_OPTIONS.every((option) => option.label && option.desc), 
+    "模式：每项带名称与说明",
+  );
 }
 
 if (failed > 0) {

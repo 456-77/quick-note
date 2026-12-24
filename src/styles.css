@@ -8958,6 +8958,82 @@ html.qn-mobile .ai-msg-tools {
 .ai-mode-chip svg:last-child {
   opacity: 0.7;
 }
+/* 对话模式 chip + 菜单（0.40.15）：Agent（带工具）/ 简单提问（纯问答） */
+.ai-agent-mode-wrap {
+  /* static：菜单的绝对定位祖先=.ai-inputwrap（position:relative），同 .ai-model-wrap */
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.ai-agent-mode-chip.is-open {
+  background: var(--hover);
+  color: var(--text);
+}
+.ai-agent-mode-chip.is-chat,
+.ai-agent-mode-chip.is-chat:hover,
+.ai-agent-mode-chip.is-chat.is-open {
+  color: var(--accent);
+}
+.ai-agent-mode-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 41;
+  display: flex;
+  flex-direction: column;
+  width: min(280px, 100%);
+  min-width: 200px;
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+  animation: aiHistoryIn 0.14s ease;
+}
+.ai-agent-mode-menu-head {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.ai-agent-mode-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ai-agent-mode-item:hover {
+  background: var(--hover);
+}
+.ai-agent-mode-item.is-active {
+  background: var(--accent-soft);
+}
+.ai-agent-mode-item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.ai-agent-mode-item.is-active .ai-agent-mode-item-label {
+  color: var(--accent);
+}
+.ai-agent-mode-item-desc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-faint);
+}
 /* 模型 chip（0.39.40）：从纯文本改成下拉按钮——对话框里可切换模型 */
 .ai-model-wrap {
   /* static：菜单的绝对定位祖先改为 .ai-inputwrap（position:relative）——右缘

@@ -372,6 +372,11 @@ echo "=== 25ac/40 12-23 反馈批：设置迁移标记/替换模式同一文件�
 node --experimental-strip-types --no-warnings scripts/gui-1223-feedback.mjs 9560
 
 echo
+echo "=== 25ad/41 12-24 对话模式：Agent / 简单提问（默认 Agent；简单提问隐藏权限 chip、请求无 tools/无 system、多轮仅对话历史；Agent 带 system+全部工具；模式跟着会话走、落盘重载保留、新对话默认 Agent） ==="
+# 自起实例 + mock 网关（独立 UDF+端口+临时仓库），结束时自清理并恢复同步状态。
+node --experimental-strip-types --no-warnings scripts/gui-1224-simple-chat.mjs 9561
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432
