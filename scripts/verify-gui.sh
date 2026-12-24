@@ -382,6 +382,11 @@ echo "=== 25ae/42 12-24 下午反馈：语句库响应式页头（桌面单行�
 node --experimental-strip-types --no-warnings scripts/gui-1224-pm-feedback.mjs 9562
 
 echo
+echo "=== 25af/43 12-25 同步：切换仓库后同步状态还在读盘/损坏时点「立即同步」不再误报「请先选择仓库」——挂起请求、引擎就绪后自动补跑；状态文件损坏时超时给出真实原因 ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理并恢复同步状态。
+node --experimental-strip-types --no-warnings scripts/gui-1225-sync-switch.mjs 9563
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432

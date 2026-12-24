@@ -145,6 +145,15 @@ export function useSync(options: {
   /** 引擎与各项回调都要读到最新值，又不想到处重订阅，所以用 ref 镜像。 */
   const stateRef = useRef<SyncDeviceState>(state);
   const engineRef = useRef<SyncEngine | null>(null);
+  /** 0.40.17（12-25 用户反馈「切换了仓库然后切回来，手动点击同步报错请先选择
+   *  仓库」）：仓库已选但引擎还在异步重建（切仓库后状态还在读盘 / 改配置重建 /
+   *  重置）时点了「立即同步」的挂起请求——引擎建好后补跑一轮；超时（如状态文件
+   *  损坏被暂停）再给出真实原因。 */
+  const pendingSyncTimerRef = useRef<number | null>(null);
+  /** 挂起中的动作（引擎建好后补跑）：manual = 立即同步；reset = 重置并全量对账。 */
+  const pendingSyncActionRef = useRef<"manual" | "reset" | null>(null);
+  const stateErrorRef = useRef<string | null>(null);
+  stateErrorRef.current = stateError;
   const vaultRef = useRef<string | null>(null);
   const folderRef = useRef(folder);
   const todoSnapshotRef = useRef(todoSnapshot);
@@ -316,6 +325,13 @@ export function useSync(options: {
     // 切换/重读前把上一仓库的待落盘状态按各自键落干净（防抖窗口里的最后一次
     // 落盘不能丢，也不能等切换后写错仓库）。
     flushPendingSaves();
+    // 0.40.17：切走/重读时上一仓库挂起的「立即同步 / 重置对账」请求作废（意图属于
+    // 旧仓库，不能落到新仓库的引擎上）。
+    if (pendingSyncTimerRef.current !== null) {
+      window.clearTimeout(pendingSyncTimerRef.current);
+      pendingSyncTimerRef.current = null;
+      pendingSyncActionRef.current = null;
+    }
     vaultRef.current = vault;
     engineRef.current?.destroy();
     engineRef.current = null;
@@ -494,6 +510,15 @@ export function useSync(options: {
     engineRef.current = engine;
     engine.start();
     engine.beginStartupSync();
+    // 0.40.17：加载/重建期间用户点过「立即同步 / 重置对账」→ 引擎就绪后立刻补跑
+    if (pendingSyncTimerRef.current !== null) {
+      window.clearTimeout(pendingSyncTimerRef.current);
+      pendingSyncTimerRef.current = null;
+      const action = pendingSyncActionRef.current;
+      pendingSyncActionRef.current = null;
+      if (action === "reset") engine.resetCursorAndSync();
+      else void engine.syncNow("manual");
+    }
 
     return () => {
       engine.destroy();
@@ -684,20 +709,49 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
     );
   }, []);
 
-  const syncNow = useCallback(() => {
+  /** 0.40.17（12-25 用户反馈「切换了仓库然后切回来，手动点击同步报错请先选择
+   *  仓库」）：「立即同步 / 重置并全量对账」的统一入口。仓库已选、引擎还在异步
+   *  重建（切换仓库后同步状态还在读盘 / 改配置重建 / 刚重置）时不能误报「没选
+   *  仓库」——挂起这次请求，引擎建好后由引擎 effect 补跑一轮；超时仍没就绪
+   *  （例如状态文件损坏被暂停）再给出真实原因。 */
+  const requestSyncWhenReady = useCallback((action: "manual" | "reset") => {
     const engine = engineRef.current;
-    if (!engine) {
+    if (engine) {
+      if (action === "reset") engine.resetCursorAndSync();
+      else void engine.syncNow("manual");
+      return;
+    }
+    if (vaultRef.current === null) {
       noticeRef.current("云同步：请先选择仓库", "error");
       return;
     }
-    void engine.syncNow("manual");
+    pendingSyncActionRef.current = action;
+    if (pendingSyncTimerRef.current !== null) return; // 已有挂起请求，不重复计时
+    pendingSyncTimerRef.current = window.setTimeout(() => {
+      pendingSyncTimerRef.current = null;
+      const pending = pendingSyncActionRef.current;
+      pendingSyncActionRef.current = null;
+      const fresh = engineRef.current;
+      if (fresh) {
+        if (pending === "reset") fresh.resetCursorAndSync();
+        else void fresh.syncNow("manual");
+        return;
+      }
+      noticeRef.current(
+        stateErrorRef.current
+          ? `云同步：${stateErrorRef.current}`
+          : "云同步：当前仓库的同步状态尚未加载完成，请稍候再试",
+        "error",
+      );
+    }, 2500);
   }, []);
 
-  const resetCursorAndSync = useCallback(() => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    engine.resetCursorAndSync();
-  }, []);
+  const syncNow = useCallback(() => requestSyncWhenReady("manual"), [requestSyncWhenReady]);
+
+  const resetCursorAndSync = useCallback(
+    () => requestSyncWhenReady("reset"),
+    [requestSyncWhenReady],
+  );
 
   /**
    * 丢弃本机同步状态，从头再来（游标归零、哈希清空）。
