@@ -3483,17 +3483,26 @@ export default function App() {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   /** 速记管理视图（占据编辑区；命令面板 / Ctrl+Alt+M 打开，Esc 退出）。 */
   const [captureManagerOpen, setCaptureManagerOpen] = useState(false);
+  /** Inbox 模式下右侧面板选择的图标视图（0.40.16，12-24 用户反馈「这个 inbox
+   *  界面为什么不支持打开侧边栏」）：null = 今日整理（Inbox 默认右栏）；点右侧
+   *  图标后显示对应面板并保留 Inbox；进出 Inbox 重置。 */
+  const [inboxRightView, setInboxRightView] = useState<FeatureTabKey | null>(null);
+  useEffect(() => {
+    setInboxRightView(null);
+  }, [captureManagerOpen]);
   /**
    * AI 后台完成未读（0.39.55，12-10 用户反馈「收起 agent 面板，后台执行完后，
    * 这里展示一个红点。同时底部软件图标也展示一个红点」）：面板不可见时完成
    * 一轮 → 右缘 AI 图标红点 + Windows 任务栏 overlay；重新打开 AI 面板即清除。
    */
   const [aiUnread, setAiUnread] = useState(false);
-  const aiPanelVisible =
-    !captureManagerOpen &&
-    (isMobile() || tabSides.ai === "right"
-      ? !rightCollapsed && rightPanel === "ai"
-      : !leftCollapsed && leftView === "ai");
+  // 0.40.16：Inbox 打开时右栏也能切到 AI（inboxRightView==="ai"）；左侧摆放的
+  // AI 面板在 Inbox 下照常可用（左栏不再被 Inbox 隐藏）。
+  const aiPanelVisible = isMobile()
+    ? !captureManagerOpen && !rightCollapsed && rightPanel === "ai"
+    : tabSides.ai === "right"
+      ? !rightCollapsed && (captureManagerOpen ? inboxRightView === "ai" : rightPanel === "ai")
+      : !leftCollapsed && leftView === "ai";
   useEffect(() => {
     if (aiPanelVisible && aiUnread) setAiUnread(false);
   }, [aiPanelVisible, aiUnread]);
@@ -7408,10 +7417,17 @@ export default function App() {
       } catch {
         // 尽力而为
       }
-      const sourceActive = source === "left" ? leftView === key : rightPanel === key;
+      const sourceActive =
+        source === "left"
+          ? leftView === key
+          : captureManagerOpen
+            ? inboxRightView === key
+            : rightPanel === key;
       if (!sourceActive) return;
       const visibleOnSource =
-        source === "left" ? !leftCollapsed : !rightCollapsed && !captureManagerOpen;
+        source === "left"
+          ? !leftCollapsed
+          : !rightCollapsed && (!captureManagerOpen || inboxRightView === key);
       // 源侧切到同侧剩余的任意一项，避免停留在已不归属本侧的项上
       const fallback = tabsOnSide(next, source)[0] ?? (source === "left" ? "files" : "daily");
       if (source === "left") setLeftView(fallback);
@@ -7429,12 +7445,21 @@ export default function App() {
         setLeftView(key);
         setLeftCollapsed(false);
       } else {
-        setCaptureManagerOpen(false);
+        if (captureManagerOpen) setInboxRightView(key);
+        else setCaptureManagerOpen(false);
         changeRightPanel(key);
         setRightCollapsed(false);
       }
     },
-    [changeRightPanel, leftCollapsed, leftView, rightCollapsed, rightPanel, captureManagerOpen],
+    [
+      changeRightPanel,
+      leftCollapsed,
+      leftView,
+      rightCollapsed,
+      rightPanel,
+      captureManagerOpen,
+      inboxRightView,
+    ],
   );
 
   /** AI 面板「＋选中文本」：读取当前焦点窗格的选区（无选区/纯空白返回 null）。 */
@@ -10885,7 +10910,8 @@ export default function App() {
     const active =
       side === "left"
         ? !leftCollapsed && leftView === key
-        : !rightCollapsed && !captureManagerOpen && rightPanel === key;
+        : !rightCollapsed &&
+          (captureManagerOpen ? inboxRightView === key : rightPanel === key);
     const cls = isLeftOriginTab(key) ? "left-view-tab" : "sidebar-tab";
     return (
       <button
@@ -10903,11 +10929,19 @@ export default function App() {
             }
             return;
           }
-          // Inbox 占栏时点任意图标 = 退出 Inbox 并落到该功能项——不能因为
-          // rightPanel 恰好等于目标就当成「已激活」再收起
-          const wasInbox = captureManagerOpen;
-          if (wasInbox) setCaptureManagerOpen(false);
-          if (!wasInbox && !rightCollapsed && rightPanel === key) setRightCollapsed(true);
+          // 0.40.16（12-24 用户反馈「这个 inbox 界面为什么不支持打开侧边栏」）：
+          // Inbox 界面下右侧图标照常切换面板（保留 Inbox，不退出）；再点当前
+          // 图标 = 收起右栏。今日整理（inboxRightView=null）是 Inbox 的默认右栏。
+          if (captureManagerOpen) {
+            if (active) setRightCollapsed(true);
+            else {
+              setInboxRightView(key);
+              changeRightPanel(key);
+              setRightCollapsed(false);
+            }
+            return;
+          }
+          if (!rightCollapsed && rightPanel === key) setRightCollapsed(true);
           else {
             changeRightPanel(key);
             setRightCollapsed(false);
@@ -11045,11 +11079,13 @@ export default function App() {
   const renderTerminalPanel = (panelActive: boolean) => (
     <TerminalPanel active={panelActive} vault={vault} vaultName={vaultName ?? ""} />
   );
-  const terminalPanelVisible =
-    !captureManagerOpen &&
-    (isMobile() || tabSides.terminal === "right"
-      ? !rightCollapsed && rightPanel === "terminal"
-      : !leftCollapsed && leftView === "terminal");
+  // 0.40.16：Inbox 打开时右栏也能切到终端（inboxRightView==="terminal"）
+  const terminalPanelVisible = isMobile()
+    ? !captureManagerOpen && !rightCollapsed && rightPanel === "terminal"
+    : tabSides.terminal === "right"
+      ? !rightCollapsed &&
+        (captureManagerOpen ? inboxRightView === "terminal" : rightPanel === "terminal")
+      : !leftCollapsed && leftView === "terminal";
 
   /**
    * 左侧来源的导航面板内容（知识库/收藏/工作文件/草稿/最近/标签）。
@@ -14033,33 +14069,44 @@ export default function App() {
           }
         >
           {captureManagerOpen ? (
-            <div className="inbox-side">
-              <div className="inbox-side-title">今日整理</div>
-              <div className="inbox-side-stats">
-                <div className="inbox-side-stat">
-                  <span className="inbox-side-num">{inboxStats?.pending ?? 0}</span>
-                  <span className="inbox-side-label">待处理</span>
+            // 0.40.16（12-24 用户反馈「这个 inbox 界面为什么不支持打开侧边栏」）：
+            // Inbox 时右栏默认「今日整理」；点右侧图标切到对应面板（保留 Inbox），
+            // 移动端维持原行为（Inbox 整页时右抽屉仍显示今日整理）。
+            !isMobile() && inboxRightView ? (
+              isLeftOriginTab(inboxRightView) ? (
+                renderLeftOriginPanel(inboxRightView, "right")
+              ) : (
+                renderRightOriginPanel(inboxRightView)
+              )
+            ) : (
+              <div className="inbox-side">
+                <div className="inbox-side-title">今日整理</div>
+                <div className="inbox-side-stats">
+                  <div className="inbox-side-stat">
+                    <span className="inbox-side-num">{inboxStats?.pending ?? 0}</span>
+                    <span className="inbox-side-label">待处理</span>
+                  </div>
+                  <div className="inbox-side-stat">
+                    <span className="inbox-side-num">{inboxStats?.todayNew ?? 0}</span>
+                    <span className="inbox-side-label">今日新增</span>
+                  </div>
                 </div>
-                <div className="inbox-side-stat">
-                  <span className="inbox-side-num">{inboxStats?.todayNew ?? 0}</span>
-                  <span className="inbox-side-label">今日新增</span>
+                <div className="inbox-side-title">最近标签</div>
+                <div className="inbox-side-tags">
+                  {(inboxStats?.recentTags ?? []).map((tag) => (
+                    <span key={tag} className="cm-tag">
+                      #{tag}
+                    </span>
+                  ))}
+                  {(inboxStats?.recentTags ?? []).length === 0 && (
+                    <span className="inbox-side-hint">还没有带标签的速记</span>
+                  )}
+                </div>
+                <div className="inbox-side-hint">
+                  点右侧图标可切换面板（日历 / 目录 / 统计 / AI / 终端等）；关闭 Inbox（Esc 或 ✕）后照常可用。
                 </div>
               </div>
-              <div className="inbox-side-title">最近标签</div>
-              <div className="inbox-side-tags">
-                {(inboxStats?.recentTags ?? []).map((tag) => (
-                  <span key={tag} className="cm-tag">
-                    #{tag}
-                  </span>
-                ))}
-                {(inboxStats?.recentTags ?? []).length === 0 && (
-                  <span className="inbox-side-hint">还没有带标签的速记</span>
-                )}
-              </div>
-              <div className="inbox-side-hint">
-                日历 / 目录 / 统计 / AI / 终端在关闭 Inbox（Esc 或 ✕）后照常可用。
-              </div>
-            </div>
+            )
           ) : isMobile() ? (
             <>
               <div className="sidebar-tabs" role="tablist" aria-label="右侧面板">

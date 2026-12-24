@@ -377,6 +377,11 @@ echo "=== 25ad/41 12-24 对话模式：Agent / 简单提问（默认 Agent；简
 node --experimental-strip-types --no-warnings scripts/gui-1224-simple-chat.mjs 9561
 
 echo
+echo "=== 25ae/42 12-24 下午反馈：语句库响应式页头（桌面单行⋯/✕ 不换行；窄屏两行不溢出）+ Inbox 界面支持打开侧边栏（窄窗不再强制隐藏，左右图标条展开/收起，右图标切面板保留 Inbox） ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理并恢复同步状态。
+node --experimental-strip-types --no-warnings scripts/gui-1224-pm-feedback.mjs 9562
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432

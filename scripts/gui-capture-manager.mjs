@@ -339,7 +339,9 @@ try {
     ws,
     `(() => { const el = document.querySelector('.sidebar-left'); return el ? getComputedStyle(el).display !== 'none' : false; })()`,
   );
-  check(leftVisible && !rightVisible, "中等窗口：左栏保留、右栏隐藏（<1400）");
+  // 0.40.16（12-24 用户反馈「这个 inbox 界面为什么不支持打开侧边栏」）：Inbox
+  // 打开时不再按窗口宽度强制隐藏左右侧栏（旧的 <1000 / <1400 display:none 规则已移除）
+  check(leftVisible && rightVisible, "Inbox 打开时左右侧栏均可显示（不再被强制隐藏）");
   const batchCount = (await evaluate(ws, `document.querySelector('.cm-batch-count')?.textContent ?? ''`)) ?? "";
   check(batchCount.includes("已选择 1 条"), "批量栏显示已选择条数", batchCount);
 

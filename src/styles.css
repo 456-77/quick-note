@@ -11931,16 +11931,27 @@ html.qn-mobile .cm-drawer-resizer {
 }
 
 /* 0.39 二轮响应式（用户截图：宽窗挤进右栏时统计文字压住副标题）——页头允许
-   换行（标题行 / 搜索行），副标题超出即省略，搜索框可收缩 */
+   换行（标题行 / 搜索行），副标题超出即省略，搜索框可收缩。
+   0.40.16（12-24 用户反馈「优化语句库的响应式布局，这两个图标为什么要换行」）：
+   桌面保持单行——标题/副标题/统计可收缩省略、搜索框可收缩，右侧操作图标
+   （刷新 / ⋯ / ✕）永远不掉到第二行；窄屏（<=960）统一走全局两行布局。 */
 .lib-page .cm-head {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   row-gap: 8px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .lib-page .cm-head-titles {
-  flex: 1 1 240px;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
+}
+
+.lib-page .cm-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .lib-page .cm-subtitle {
@@ -11950,13 +11961,17 @@ html.qn-mobile .cm-drawer-resizer {
 }
 
 .lib-page .cm-head-stats {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lib-page .cm-search {
+  flex: 0 1 220px;
   width: 220px;
-  min-width: 140px;
-  flex-shrink: 1;
+  min-width: 120px;
 }
 
 /* 详情抽屉放宽（语句 pre 横向滚动，340px 太挤——用户截图实锤） */
@@ -12130,14 +12145,34 @@ html.qn-mobile .cm-drawer-resizer {
     width: auto;
     min-width: 0;
   }
+
+  /* 0.40.16：语句库页头在窄屏走同款两行布局（标题独占一行、搜索+按钮一行）——
+     .lib-page 的选择器特异性更高，单行规则要在这里显式覆盖回来 */
+  .lib-page .cm-head {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .lib-page .cm-head-titles {
+    flex: 1 1 100%;
+  }
+
+  .lib-page .cm-head > .cm-spacer {
+    display: none;
+  }
+
+  .lib-page .cm-search {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
 }
 
-/* ---------------- Inbox 响应式（三档：<1000 专注 / 1000-1399 双栏 / >=1400 三栏） ---------------- */
-
-.app.inbox-open .editor-pane {
-  /* Inbox 是主内容：空间不足先藏侧栏，不压列表 */
-  min-width: 700px;
-}
+/* ---------------- Inbox 模式侧边栏（0.40.16，12-24 用户反馈「这个 inbox 界面
+   为什么不支持打开侧边栏」） ----------------
+   不再按窗口宽度强制隐藏左右侧栏（旧的三档规则 <1000 / <1400 直接 display:none，
+   图标条点了也打不开）：跟普通编辑态一致——折叠状态决定是否显示，左右图标条
+   可随时展开/收起，宽度预算由 sidebarLayout 统一收缩。 */
 
 /* 笔记内容常驻挂载（编辑器 DOM 不卸载）；Inbox 打开时仅隐藏 */
 .editor-pane-notes {
@@ -12149,26 +12184,6 @@ html.qn-mobile .cm-drawer-resizer {
 
 .editor-pane-notes.is-hidden {
   display: none;
-}
-
-.app.inbox-open .sidebar-right {
-  display: none;
-}
-
-.app.inbox-open .sidebar-left {
-  display: none;
-}
-
-@media (min-width: 1000px) {
-  .app.inbox-open .sidebar-left {
-    display: flex;
-  }
-}
-
-@media (min-width: 1400px) {
-  .app.inbox-open .sidebar-right {
-    display: flex;
-  }
 }
 
 /* ---------------- 工具栏：图标按钮 + 批量模式 ---------------- */
