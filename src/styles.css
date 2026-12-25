@@ -8907,12 +8907,18 @@ html.qn-mobile .ai-msg-tools {
 }
 .ai-input-footer {
   display: flex;
+  /* 0.40.18（12-24 反馈「优化agent对话输入框按钮的响应式布局」）：按钮行此前不折行，
+     窄面板（右栏 ~360px / 手机）下总宽超过输入框，末尾按钮（写操作需确认/模型/发送）
+     被裁掉半截。允许折行：宽时仍单行（模型+发送靠右），窄时整组自动换到下一行。 */
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  row-gap: 4px;
   min-height: 28px;
 }
 .ai-input-footer .spacer {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
+  min-width: 0;
 }
 .ai-attach-btn {
   display: inline-flex;

@@ -387,6 +387,11 @@ echo "=== 25af/43 12-25 同步：切换仓库后同步状态还在读盘/损坏�
 node --experimental-strip-types --no-warnings scripts/gui-1225-sync-switch.mjs 9563
 
 echo
+echo "=== 25ag/44 12-25 反馈：docx 宽表格超出页边距时不再被裁切（白纸扩宽到内容宽后重新 fit，多视口+放大仍完整）+ AI 输入框底部按钮响应式（宽面板单行、窄右栏自动折行不溢出） ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理并恢复同步状态。
+node --experimental-strip-types --no-warnings scripts/gui-1225-docx-ai-footer.mjs 9564
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432

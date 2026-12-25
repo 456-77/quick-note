@@ -594,7 +594,17 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
       (Number.parseFloat(style.paddingLeft) || 0) +
       (Number.parseFloat(style.paddingRight) || 0);
     const available = Math.max(1, host.clientWidth - padding - 2);
-    const natural = Math.max(1, page?.offsetWidth || wrapper.scrollWidth || host.scrollWidth);
+    // 0.40.18（12-25 用户反馈「为什么这个docx文件，渲染被截断了」）：表格/图片
+    // 宽出页边距时（tblW 大于页面宽减左右页边距），docx-preview 的 section 固定
+    // 页面宽 + overflow:hidden 会把溢出部分直接裁掉。把白纸扩到实际内容宽
+    // （scrollWidth 含溢出）再按扩后宽 fit，满出边距的内容完整可见。
+    let natural = Math.max(1, page?.offsetWidth || wrapper.scrollWidth || host.scrollWidth);
+    const overflowWidth = page ? Math.max(page.scrollWidth, page.offsetWidth) : 0;
+    if (page && overflowWidth > natural + 0.5) {
+      const need = Math.ceil(overflowWidth);
+      page.style.width = `${need}px`;
+      natural = need;
+    }
     const fit = Math.min(2.5, Math.max(PDF_ZOOM_MIN, available / natural));
     const scale = Math.min(
       PDF_ZOOM_MAX,
