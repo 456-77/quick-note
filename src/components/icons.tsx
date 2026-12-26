@@ -159,6 +159,36 @@ export const IconTerminal = ({ size, className }: IconProps) => (
   </svg>
 );
 
+/* 0.40.19（12-25 反馈「单词本的图标为什么和知识库的图标一致」）：合上的笔记本 + 字母 A
+   （单词本/词典），与知识库 IconLibrary（建筑立柱）区分。 */
+export const IconNotebook = ({ size, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <path d="M5 4.5h11.5a2 2 0 0 1 2 2V19.5H7a2 2 0 0 1-2-2Z" />
+    <path d="M5 17.5a2 2 0 0 1 2-2h11.5" />
+    <path d="M9.3 14.5 11.1 10l1.8 4.5" />
+    <path d="M10 13.1h2.2" />
+  </svg>
+);
+
+/* 0.40.19（12-25 反馈「定位文件图标和右边栏的目录图标一致了」）：准星（定位当前文件）。 */
+export const IconLocate = ({ size, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <circle cx="12" cy="12" r="6.5" />
+    <path d="M12 2.5V6" /><path d="M12 18v3.5" /><path d="M2.5 12H6" /><path d="M18 12h3.5" />
+    <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+/* 0.40.19（12-25 反馈「ai图标换一个，让用户一看就知道这是ai功能」）：方框里的 AI 字标。 */
+export const IconAi = ({ size, className }: IconProps) => (
+  <svg {...base(size, className)}>
+    <rect x="3" y="4" width="18" height="16" rx="4.5" />
+    <path d="M7 15.6 9.7 8.4l2.7 7.2" />
+    <path d="M8.1 13.2h3.2" />
+    <path d="M16.5 8.4v7.2" />
+  </svg>
+);
+
 export const IconX = ({ size, className }: IconProps) => (
   <svg {...base(size, className)}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
 );

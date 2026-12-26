@@ -6,9 +6,11 @@
 // 单元格内换行用 `<br>`。
 
 import {
+  buildWorklogReport,
   buildWorklogTableLines,
   composeWorklogContent,
   createWorklogNote,
+  formatPercent,
   formatWorklogItem,
   normalizeWorklogTag,
   parseWorklogDateLabel,
@@ -292,6 +294,90 @@ console.log("\n工时记录：标签（0.40.11）");
     tagOnly.items[0].content === "#海亮" && worklogItemText(tagOnly.items[0]) === "",
     "标签-only 条目：正文为空、标签保留",
     JSON.stringify(tagOnly.items[0]),
+  );
+
+  // ---- 工时报表（0.40.19，12-25 需求「工时记录页添加报表选项」）----
+  // 12.20：海亮 4 + (国寿/海亮 均分 4 → 2+2) + 未分类 2 = 10h；
+  // 12.21：两条无前缀条目按当天合计 6 与已知 2 的差额均摊 = 各 2h（海亮 2 + 学习 2）。
+  // 合计：海亮 4+2+2+2 = 10、国寿 2、学习 2、未分类 2（总 16h / 6 条目）。
+  const repDays = [
+    {
+      date: "12.20",
+      hours: 10,
+      items: [
+        { hours: 4, content: composeWorklogContent("开发", ["海亮"]) },
+        { hours: 4, content: composeWorklogContent("联调", ["国寿", "海亮"]) },
+        { hours: 2, content: composeWorklogContent("自习", []) },
+      ],
+    },
+    {
+      date: "12.21",
+      hours: 6,
+      items: [
+        { hours: null, content: composeWorklogContent("写文档", ["海亮"]) },
+        { hours: 2, content: composeWorklogContent("评审", ["海亮"]) },
+        { hours: null, content: composeWorklogContent("杂项", ["学习"]) },
+      ],
+    },
+  ];
+  const rep = buildWorklogReport(repDays);
+  check(
+    rep.entries.length === 4 && Math.abs(rep.totalHours - 16) < 1e-9 && rep.totalItems === 6,
+    "报表：4 类 / 总工时 16h / 6 条目",
+    JSON.stringify(rep),
+  );
+  const hail = rep.entries.find((e) => e.tag === "海亮");
+  const guo = rep.entries.find((e) => e.tag === "国寿");
+  const xue = rep.entries.find((e) => e.tag === "学习");
+  check(
+    rep.entries[0]?.tag === "海亮" && Math.abs((hail?.hours ?? 0) - 10) < 1e-9 && hail?.items === 4,
+    "报表：多标签均分 + 无前缀按当天合计分摊 → 海亮 10h 排第一（4 条）",
+    JSON.stringify(rep.entries),
+  );
+  check(
+    Math.abs((guo?.hours ?? 0) - 2) < 1e-9 && Math.abs((xue?.hours ?? 0) - 2) < 1e-9,
+    "报表：多标签条目均分给每个标签（国寿 2h / 学习 2h）",
+    JSON.stringify({ guo, xue }),
+  );
+  const repLast = rep.entries[rep.entries.length - 1];
+  check(
+    repLast.tag === null && Math.abs(repLast.hours - 2) < 1e-9 && repLast.items === 1,
+    "报表：未分类（无标签条目）殿后",
+    JSON.stringify(repLast),
+  );
+  check(
+    Math.abs(rep.entries.reduce((sum, entry) => sum + entry.ratio, 0) - 1) < 1e-9 &&
+      Math.abs((hail?.ratio ?? 0) - 0.625) < 1e-9,
+    "报表：占比之和 = 1（海亮 62.5%）",
+    JSON.stringify(rep.entries.map((e) => e.ratio)),
+  );
+  check(
+    formatPercent(0.625) === "62.5%" &&
+      formatPercent(0.5) === "50%" &&
+      formatPercent(1 / 3) === "33.3%" &&
+      formatPercent(0) === "0%" &&
+      formatPercent(1) === "100%",
+    "formatPercent 百分比文案（一位小数，整数不带 .0）",
+    [formatPercent(0.625), formatPercent(0.5), formatPercent(1 / 3), formatPercent(0), formatPercent(1)].join(","),
+  );
+  // 只有当天合计、没有条目的天 → 整笔计入未分类
+  const withDayOnly = buildWorklogReport([
+    ...repDays,
+    { date: "12.22", hours: 3, items: [] },
+  ]);
+  const dayOnlyLast = withDayOnly.entries[withDayOnly.entries.length - 1];
+  check(
+    Math.abs(withDayOnly.totalHours - 19) < 1e-9 &&
+      dayOnlyLast.tag === null &&
+      Math.abs(dayOnlyLast.hours - 5) < 1e-9,
+    "报表：只有当天合计的天整笔计入未分类（2+3=5h）",
+    JSON.stringify({ total: withDayOnly.totalHours, last: dayOnlyLast }),
+  );
+  const emptyRep = buildWorklogReport([]);
+  check(
+    emptyRep.entries.length === 0 && emptyRep.totalHours === 0 && emptyRep.totalItems === 0,
+    "报表：无数据返回空条目",
+    JSON.stringify(emptyRep),
   );
 }
 

@@ -475,3 +475,96 @@ export function sortWorklogDays<T extends WorklogDay>(days: T[], order: "newest"
   });
   return keyed.map((entry) => entry.day);
 }
+
+/* ------------------------------------------------------------ 工时报表（0.40.19）
+ * 12-25 需求「工时记录页添加报表选项」（参考 GitHub 的语言占比条）：按条目里的
+ * `#标签` 汇总工时并算占比——色条 + 图例（工时最多的在前，未分类殿后）。
+ * 口径：
+ * - 条目有小时取条目小时；没有（如「编写…」这类没写 `N：` 前缀的条目）用当天
+ *   合计减去同日已知条目小时后的余额，按无小时条目数均摊；
+ * - 一个条目带多个标签时工时按标签数均分（互斥分类，所有占比之和 = 100%）；
+ * - 没有标签的条目（以及只有当天合计、没有条目的天）归「未分类」（tag=null）。
+ */
+export interface WorklogReportEntry {
+  /** 标签名（不含 #）；null = 未分类。 */
+  tag: string | null;
+  /** 折算工时（多标签均分后的累计）。 */
+  hours: number;
+  /** 计入的条目数（多标签条目在每个标签下都计 1）。 */
+  items: number;
+  /** 占总工时的比例 0..1。 */
+  ratio: number;
+}
+
+export interface WorklogReport {
+  /** 报表口径的有效总工时（= 各类合计）。 */
+  totalHours: number;
+  /** 计入的条目数。 */
+  totalItems: number;
+  /** 天数（有工时记录的天）。 */
+  days: number;
+  entries: WorklogReportEntry[];
+}
+
+/** 占比（0..1）→ 百分比文案：一位小数，整数不带 .0（49.9% / 50%）。 */
+export function formatPercent(ratio: number): string {
+  const pct = Math.round(ratio * 1000) / 10;
+  return `${Number.isInteger(pct) ? pct : pct.toFixed(1)}%`;
+}
+
+export function buildWorklogReport(days: WorklogDay[]): WorklogReport {
+  const tagHours = new Map<string, number>();
+  const tagItems = new Map<string, number>();
+  let untaggedHours = 0;
+  let untaggedItems = 0;
+  let totalItems = 0;
+  let dayCount = 0;
+
+  for (const day of days) {
+    dayCount += 1;
+    if (day.items.length === 0) {
+      // 只有当天合计没有条目：整笔计入未分类
+      const dayHours = day.hours != null && Number.isFinite(day.hours) ? day.hours : 0;
+      if (dayHours > 0) untaggedHours += dayHours;
+      continue;
+    }
+    let knownSum = 0;
+    let unknownCount = 0;
+    for (const item of day.items) {
+      if (item.hours != null && Number.isFinite(item.hours)) knownSum += item.hours;
+      else unknownCount += 1;
+    }
+    const dayTarget = day.hours != null && Number.isFinite(day.hours) ? day.hours : knownSum;
+    const fallback = unknownCount > 0 ? Math.max(0, dayTarget - knownSum) / unknownCount : 0;
+    for (const item of day.items) {
+      totalItems += 1;
+      const known = item.hours != null && Number.isFinite(item.hours);
+      const eff = known ? (item.hours as number) : fallback;
+      const tags = worklogTagsOfContent(item.content);
+      if (tags.length === 0) {
+        untaggedItems += 1;
+        untaggedHours += eff;
+        continue;
+      }
+      const share = eff / tags.length;
+      for (const tag of tags) {
+        tagHours.set(tag, (tagHours.get(tag) ?? 0) + share);
+        tagItems.set(tag, (tagItems.get(tag) ?? 0) + 1);
+      }
+    }
+  }
+
+  const entries: WorklogReportEntry[] = [];
+  for (const [tag, hours] of tagHours) {
+    entries.push({ tag, hours, items: tagItems.get(tag) ?? 0, ratio: 0 });
+  }
+  entries.sort((a, b) => b.hours - a.hours || (a.tag ?? "").localeCompare(b.tag ?? "", "zh"));
+  if (untaggedItems > 0 || untaggedHours > 0) {
+    entries.push({ tag: null, hours: untaggedHours, items: untaggedItems, ratio: 0 });
+  }
+  const totalHours = entries.reduce((sum, entry) => sum + entry.hours, 0);
+  for (const entry of entries) {
+    entry.ratio = totalHours > 0 ? entry.hours / totalHours : 0;
+  }
+  return { totalHours, totalItems, days: dayCount, entries };
+}

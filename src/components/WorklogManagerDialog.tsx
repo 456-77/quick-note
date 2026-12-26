@@ -12,10 +12,12 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { IconListTree, IconRefresh, IconTag, IconX } from "./icons";
+import { IconChart, IconListTree, IconRefresh, IconTag, IconX } from "./icons";
 import DrawerResizer, { useDrawerWidth } from "./DrawerResizer";
 import {
+  buildWorklogReport,
   composeWorklogContent,
+  formatPercent as fmtPercent,
   normalizeWorklogTag,
   parseWorklogNote,
   sortWorklogDays,
@@ -48,6 +50,25 @@ const SORT_LABELS: Record<SortKey, string> = {
 /** 小时数显示：整数不带小数，小数最多 2 位（4.5 → 4.5）。 */
 export function fmtHours(value: number): string {
   return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+}
+
+/** 报表色板（GitHub Languages 风格分类色；未分类固定灰）。 */
+const REPORT_COLORS = [
+  "#3178c6",
+  "#f1e05a",
+  "#a371f7",
+  "#3fb950",
+  "#dea584",
+  "#db6d28",
+  "#e5534b",
+  "#2dd4bf",
+  "#ec4899",
+  "#c9d1d9",
+];
+
+function reportColor(entry: { tag: string | null }, index: number): string {
+  if (entry.tag === null) return "#8b949e";
+  return REPORT_COLORS[index % REPORT_COLORS.length];
 }
 
 /** 条目内容（`<br>` 存储）渲染成多行文本（React 节点，不解析 HTML）。 */
@@ -132,6 +153,7 @@ export default function WorklogManagerDialog({
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
   const [editDate, setEditDate] = useState("");
   const [editHours, setEditHours] = useState("");
   const [editItems, setEditItems] = useState<EditItemDraft[]>([
@@ -144,6 +166,8 @@ export default function WorklogManagerDialog({
   const parsed = useMemo(() => parseWorklogNote(content ?? ""), [content]);
   const days = parsed.days;
   const totalHours = useMemo(() => sumWorklogHours(days), [days]);
+  /** 工时报表（0.40.19，12-25 需求「工时记录页添加报表选项」）。 */
+  const report = useMemo(() => buildWorklogReport(days), [days]);
 
   /** 标签聚合（按天计数：一天里多个条目带同一标签只算一次）。 */
   const tagCounts = useMemo(() => {
@@ -199,12 +223,17 @@ export default function WorklogManagerDialog({
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Esc 消费顺序：编辑弹窗 → 抽屉 → 行菜单/弹层；不消费则交回 App 关整页
+  // Esc 消费顺序：编辑弹窗 → 报表弹窗 → 抽屉 → 行菜单/弹层；不消费则交回 App 关整页
   useEffect(() => {
     const onEsc = (event: Event) => {
       if (editor) {
         event.preventDefault();
         if (!busy) closeEditor();
+        return;
+      }
+      if (reportOpen) {
+        event.preventDefault();
+        setReportOpen(false);
         return;
       }
       if (drawerDate) {
@@ -589,6 +618,20 @@ export default function WorklogManagerDialog({
             </div>
           )}
         </div>
+        {/* 0.40.19（12-25 需求「工时记录页添加报表选项」）：按标签汇总工时占比 */}
+        <button
+          type="button"
+          className={`cm-tool-btn${reportOpen ? " is-on" : ""}`}
+          title="工时报表：按标签汇总工时占比（类似语言占比条）"
+          onClick={() => {
+            setPopover(null);
+            setRowMenu(null);
+            setConfirmDelete(null);
+            setReportOpen(true);
+          }}
+        >
+          <IconChart size={12} /> 报表
+        </button>
         {[...tagSel].map((tag) => (
           <button
             key={tag}
@@ -1209,6 +1252,77 @@ export default function WorklogManagerDialog({
                 {busy ? "保存中…" : "保存"}
               </button>
             </div>
+          </div>
+        </>
+      )}
+
+      {/* ---------------------------------------------------- 报表弹窗（0.40.19） */}
+      {reportOpen && (
+        <>
+          <div className="menu-backdrop" onClick={() => setReportOpen(false)} />
+          <div
+            className="quick-capture ddl-dialog wl-report-dialog"
+            role="dialog"
+            aria-label="工时报表"
+          >
+            <div className="quick-capture-head">
+              <span className="quick-capture-title">工时报表</span>
+              <span className="wl-report-meta">
+                {report.totalItems} 条 · 合计{" "}
+                <b>{fmtHours(Math.round(report.totalHours * 100) / 100)}</b> 小时
+              </span>
+              <span className="spacer" />
+              <button
+                type="button"
+                className="quick-capture-esc"
+                title="关闭 (Esc)"
+                onClick={() => setReportOpen(false)}
+              >
+                <kbd>Esc</kbd> 关闭
+              </button>
+            </div>
+            {report.entries.length === 0 ? (
+              <div className="wl-report-empty">
+                还没有工时数据，先在「＋ 新增工时」里记录条目与标签（条目正文末尾写 #标签）。
+              </div>
+            ) : (
+              <div className="wl-report-body">
+                <div className="wl-report-bar" role="img" aria-label="按标签的工时占比">
+                  {report.entries.map((entry, index) => (
+                    <span
+                      key={entry.tag ?? "\u0000none"}
+                      className="wl-report-seg"
+                      style={{
+                        width: `${entry.ratio * 100}%`,
+                        background: reportColor(entry, index),
+                      }}
+                      title={`${entry.tag === null ? "未分类" : `#${entry.tag}`} · ${fmtHours(
+                        Math.round(entry.hours * 100) / 100,
+                      )}h（${fmtPercent(entry.ratio)}）`}
+                    />
+                  ))}
+                </div>
+                <div className="wl-report-legend">
+                  {report.entries.map((entry, index) => (
+                    <div className="wl-report-row" key={entry.tag ?? "\u0000none"}>
+                      <span
+                        className="wl-report-dot"
+                        style={{ background: reportColor(entry, index) }}
+                      />
+                      <span className="wl-report-name">
+                        {entry.tag === null ? "未分类" : `#${entry.tag}`}
+                      </span>
+                      <span className="wl-report-count">{entry.items} 条</span>
+                      <span className="cm-spacer" />
+                      <span className="wl-report-hours">
+                        {fmtHours(Math.round(entry.hours * 100) / 100)} 小时
+                      </span>
+                      <span className="wl-report-pct">{fmtPercent(entry.ratio)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </>
       )}

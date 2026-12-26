@@ -35,6 +35,9 @@ import {
   IconCalendarPlus,
   IconArrowLeft,
   IconArrowRight,
+  IconAi,
+  IconLocate,
+  IconNotebook,
   IconChart,
   IconCheck,
   IconClock,
@@ -10797,7 +10800,7 @@ export default function App() {
     { key: "files" as const, label: "文件列表", icon: <IconFolder size={17} /> },
     { key: "search" as const, label: "搜索", icon: <IconSearch size={17} /> },
     { key: "tags" as const, label: "标签", icon: <IconTag size={17} /> },
-    { key: "vocab" as const, label: "单词本", icon: <IconLibrary size={17} /> },
+    { key: "vocab" as const, label: "单词本", icon: <IconNotebook size={17} /> },
     { key: "calendar" as const, label: "日历", icon: <IconCalendar size={17} /> },
   ];
 
@@ -10816,7 +10819,7 @@ export default function App() {
       },
     },
     { id: "capture", label: "速记（收件箱）", icon: <IconSparkles size={17} />, run: () => setQuickCaptureOpen(true) },
-    { id: "addword", label: "添加单词", icon: <IconLibrary size={17} />, run: () => shortcuts.addWordDialog() },
+    { id: "addword", label: "添加单词", icon: <IconNotebook size={17} />, run: () => shortcuts.addWordDialog() },
     { id: "inbox", label: "速记管理", icon: <IconClock size={17} />, run: () => setCaptureManagerOpen(true) },
     { id: "library", label: "语句库管理", icon: <IconDatabase size={17} />, run: () => shortcuts.libraryManager() },
     { id: "worklog", label: "工时记录", icon: <IconBriefcase size={17} />, run: () => shortcuts.worklogManager() },
@@ -10900,8 +10903,8 @@ export default function App() {
     daily: { label: TAB_LABELS.daily, icon: <IconCalendar size={17} /> },
     outline: { label: TAB_LABELS.outline, icon: <IconListTree size={17} /> },
     stats: { label: TAB_LABELS.stats, icon: <IconChart size={17} /> },
-    vocab: { label: TAB_LABELS.vocab, icon: <IconLibrary size={17} /> },
-    ai: { label: TAB_LABELS.ai, icon: <IconSparkles size={17} /> },
+    vocab: { label: TAB_LABELS.vocab, icon: <IconNotebook size={17} /> },
+    ai: { label: TAB_LABELS.ai, icon: <IconAi size={17} /> },
     terminal: { label: TAB_LABELS.terminal, icon: <IconTerminal size={17} /> },
   };
 
@@ -11112,7 +11115,7 @@ export default function App() {
                 onClick={revealCurrentNote}
                 title="定位当前文件：在文件树中展开并高亮"
               >
-                <IconListTree size={15} />
+                <IconLocate size={15} />
               </button>
               <button
                 type="button"
@@ -13343,7 +13346,7 @@ export default function App() {
                       onClick={revealCurrentNote}
                       title="定位当前文件"
                     >
-                      <IconListTree size={16} />
+                      <IconLocate size={16} />
                     </button>
                     <button
                       type="button"
@@ -14137,7 +14140,7 @@ export default function App() {
                   className={`sidebar-tab${rightPanel === "ai" ? " is-on" : ""}`}
                   onClick={() => changeRightPanel("ai")}
                 >
-                  <IconSparkles size={13} />
+                  <IconAi size={13} />
                   AI
                 </button>
                 <button
