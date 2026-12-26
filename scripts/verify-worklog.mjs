@@ -6,8 +6,11 @@
 // 单元格内换行用 `<br>`。
 
 import {
+  buildWorklogItemRanks,
   buildWorklogReport,
   buildWorklogTableLines,
+  buildWorklogTimeline,
+  buildWorklogWeekdayStats,
   composeWorklogContent,
   createWorklogNote,
   formatPercent,
@@ -378,6 +381,82 @@ console.log("\n工时记录：标签（0.40.11）");
     emptyRep.entries.length === 0 && emptyRep.totalHours === 0 && emptyRep.totalItems === 0,
     "报表：无数据返回空条目",
     JSON.stringify(emptyRep),
+  );
+
+  // ---- 多维报表（0.40.20：图表化 / 页面内展示）----
+  const tl = buildWorklogTimeline(repDays);
+  check(
+    tl.length === 2 && tl[0].date === "12.20" && tl[1].date === "12.21",
+    "timeline：按日期升序 2 天",
+    JSON.stringify(tl.map((d) => d.date)),
+  );
+  check(
+    tl[0].hours === 10 &&
+      tl[0].segments.length === 3 &&
+      tl[0].segments[0].tag === "海亮" &&
+      Math.abs(tl[0].segments[0].hours - 6) < 1e-9 &&
+      Math.abs(tl[0].segments[1].hours - 2) < 1e-9 &&
+      tl[0].segments[2].tag === null &&
+      Math.abs(tl[0].segments[2].hours - 2) < 1e-9,
+    "timeline：12.20 三段 海亮 6h / 2h / 未分类 2h（多标签均分，未分类殿后）",
+    JSON.stringify(tl[0]),
+  );
+  check(
+    tl[1].segments.length === 2 &&
+      tl[1].segments[0].tag === "海亮" &&
+      Math.abs(tl[1].segments[0].hours - 4) < 1e-9 &&
+      tl[1].segments[1].tag === "学习" &&
+      Math.abs(tl[1].segments[1].hours - 2) < 1e-9,
+    "timeline：12.21 无前缀条目按当天合计分摊 → 海亮 4h / 学习 2h",
+    JSON.stringify(tl[1]),
+  );
+  const tlDayOnly = buildWorklogTimeline([{ date: "12.22", hours: 3, items: [] }]);
+  check(
+    tlDayOnly.length === 1 &&
+      tlDayOnly[0].hours === 3 &&
+      tlDayOnly[0].segments.length === 1 &&
+      tlDayOnly[0].segments[0].tag === null,
+    "timeline：只有当天合计的天 = 未分类单段",
+    JSON.stringify(tlDayOnly),
+  );
+  const rank = buildWorklogItemRanks(repDays, 5);
+  check(
+    rank.length === 5 &&
+      rank[0].text === "开发" &&
+      rank[0].hours === 4 &&
+      rank[0].tags[0] === "海亮" &&
+      rank[1].text === "联调" &&
+      rank[1].hours === 4,
+    "ranks：Top5 按工时降序（开发/联调 4h 并列在前）",
+    JSON.stringify(rank.map((r) => `${r.text}:${r.hours}`)),
+  );
+  check(
+    rank[2].text === "自习" &&
+      rank[3].text === "写文档" &&
+      rank[4].text === "评审" &&
+      rank.every((r) => !r.text.includes("#")),
+    "ranks：2h 组按日期升序（12.20 自习在前），摘要已剥标签",
+    JSON.stringify(rank.map((r) => `${r.date}:${r.text}`)),
+  );
+  const rankAll = buildWorklogItemRanks(repDays, 10);
+  check(
+    rankAll.length === 6 && rankAll[5].text === "杂项",
+    "ranks：放宽 limit 后 6 条全部（含末位杂项）",
+    JSON.stringify(rankAll.map((r) => r.text)),
+  );
+  const wd = buildWorklogWeekdayStats(repDays, new Date(2026, 11, 26));
+  const wdIdx = (month, day) => (new Date(2026, month - 1, day).getDay() + 6) % 7;
+  const idx20 = wdIdx(12, 20);
+  const idx21 = wdIdx(12, 21);
+  check(
+    wd.length === 7 &&
+      wd[0].label === "周一" &&
+      wd[6].label === "周日" &&
+      Math.abs(wd[idx20].hours - 10) < 1e-9 &&
+      Math.abs(wd[idx21].hours - 6) < 1e-9 &&
+      Math.abs(wd.reduce((sum, stat) => sum + stat.hours, 0) - 16) < 1e-9,
+    "weekday：周一..周日 7 项，12.20/12.21 工时落到对应星期（合计 16h）",
+    JSON.stringify(wd),
   );
 }
 

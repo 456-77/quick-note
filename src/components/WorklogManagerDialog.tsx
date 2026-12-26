@@ -15,7 +15,10 @@ import { useEffect, useMemo, useState } from "react";
 import { IconChart, IconListTree, IconRefresh, IconTag, IconX } from "./icons";
 import DrawerResizer, { useDrawerWidth } from "./DrawerResizer";
 import {
+  buildWorklogItemRanks,
   buildWorklogReport,
+  buildWorklogTimeline,
+  buildWorklogWeekdayStats,
   composeWorklogContent,
   formatPercent as fmtPercent,
   normalizeWorklogTag,
@@ -69,6 +72,15 @@ const REPORT_COLORS = [
 function reportColor(entry: { tag: string | null }, index: number): string {
   if (entry.tag === null) return "#8b949e";
   return REPORT_COLORS[index % REPORT_COLORS.length];
+}
+
+/** 环形图半径与周长（0.40.20 报表图表）；viewBox 160×160 居中。 */
+const WORKLOG_DONUT_R = 54;
+const WORKLOG_DONUT_C = 2 * Math.PI * WORKLOG_DONUT_R;
+
+/** 保留两位小数（报表数值显示用）。 */
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 /** 条目内容（`<br>` 存储）渲染成多行文本（React 节点，不解析 HTML）。 */
@@ -153,7 +165,8 @@ export default function WorklogManagerDialog({
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
-  const [reportOpen, setReportOpen] = useState(false);
+  /** 0.40.20（12-26 用户反馈）：报表不再是弹窗，改为页面内视图（列表 / 报表切换）。 */
+  const [view, setView] = useState<"list" | "report">("list");
   const [editDate, setEditDate] = useState("");
   const [editHours, setEditHours] = useState("");
   const [editItems, setEditItems] = useState<EditItemDraft[]>([
@@ -166,8 +179,40 @@ export default function WorklogManagerDialog({
   const parsed = useMemo(() => parseWorklogNote(content ?? ""), [content]);
   const days = parsed.days;
   const totalHours = useMemo(() => sumWorklogHours(days), [days]);
-  /** 工时报表（0.40.19，12-25 需求「工时记录页添加报表选项」）。 */
+  /** 工时报表（0.40.19，12-25 需求「工时记录页添加报表选项」；0.40.20 起图表化+页面内）。 */
   const report = useMemo(() => buildWorklogReport(days), [days]);
+  const timeline = useMemo(() => buildWorklogTimeline(days), [days]);
+  const ranks = useMemo(() => buildWorklogItemRanks(days, 5), [days]);
+  const weekdayStats = useMemo(() => buildWorklogWeekdayStats(days), [days]);
+  /** 标签→颜色（环形图 / 堆叠柱 / 排行统一用同一色板；未分类固定灰）。 */
+  const tagColors = useMemo(() => {
+    const map = new Map<string | null, string>();
+    report.entries.forEach((entry, index) => map.set(entry.tag, reportColor(entry, index)));
+    return map;
+  }, [report]);
+  const colorOfTag = (tag: string | null): string =>
+    tagColors.get(tag) ?? (tag === null ? "#8b949e" : REPORT_COLORS[0]);
+  const donutSegs = useMemo(() => {
+    let offset = 0;
+    return report.entries.map((entry, index) => {
+      const len = entry.ratio * WORKLOG_DONUT_C;
+      const seg = { entry, index, color: reportColor(entry, index), len, offset };
+      offset += len;
+      return seg;
+    });
+  }, [report]);
+  const maxTimelineHours = useMemo(
+    () => timeline.reduce((max, day) => Math.max(max, day.hours), 0),
+    [timeline],
+  );
+  const maxWeekdayHours = useMemo(
+    () => weekdayStats.reduce((max, stat) => Math.max(max, stat.hours), 0),
+    [weekdayStats],
+  );
+  const maxRankHours = useMemo(
+    () => ranks.reduce((max, item) => Math.max(max, item.hours), 0),
+    [ranks],
+  );
 
   /** 标签聚合（按天计数：一天里多个条目带同一标签只算一次）。 */
   const tagCounts = useMemo(() => {
@@ -223,7 +268,7 @@ export default function WorklogManagerDialog({
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Esc 消费顺序：编辑弹窗 → 报表弹窗 → 抽屉 → 行菜单/弹层；不消费则交回 App 关整页
+  // Esc 消费顺序：编辑弹窗 → 报表视图（回列表）→ 抽屉 → 行菜单/弹层；不消费则交回 App 关整页
   useEffect(() => {
     const onEsc = (event: Event) => {
       if (editor) {
@@ -231,9 +276,11 @@ export default function WorklogManagerDialog({
         if (!busy) closeEditor();
         return;
       }
-      if (reportOpen) {
+      if (view === "report") {
         event.preventDefault();
-        setReportOpen(false);
+        setPopover(null);
+        setRowMenu(null);
+        setView("list");
         return;
       }
       if (drawerDate) {
@@ -465,21 +512,23 @@ export default function WorklogManagerDialog({
         >
           <b>{totalDays}</b> 天 · <b>{fmtHours(totalHours)}</b> 小时
         </span>
-        <input
-          type="text"
-          className="cm-search"
-          value={query}
-          placeholder="搜索日期 / 工时 / 标签 / 工作内容…"
-          onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              if (query) setQuery("");
-              else onClose();
-            }
-          }}
-        />
+        {view === "list" && (
+          <input
+            type="text"
+            className="cm-search"
+            value={query}
+            placeholder="搜索日期 / 工时 / 标签 / 工作内容…"
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                if (query) setQuery("");
+                else onClose();
+              }
+            }}
+          />
+        )}
         <button
           type="button"
           className="cm-icon-btn"
@@ -539,6 +588,34 @@ export default function WorklogManagerDialog({
         >
           ＋ 新增工时
         </button>
+        {/* 0.40.20（12-26 用户反馈「不要用弹窗的形式而是展示在页面中」）：列表 / 报表视图切换 */}
+        <div className="wl-view-switch" role="tablist" aria-label="工时视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "list"}
+            className={`wl-view-tab${view === "list" ? " is-on" : ""}`}
+            onClick={() => setView("list")}
+          >
+            <IconListTree size={12} /> 列表
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "report"}
+            className={`wl-view-tab${view === "report" ? " is-on" : ""}`}
+            onClick={() => {
+              setPopover(null);
+              setRowMenu(null);
+              setConfirmDelete(null);
+              setView("report");
+            }}
+          >
+            <IconChart size={12} /> 报表
+          </button>
+        </div>
+        {view === "list" && (
+          <>
         <div className="cm-tool">
           <button
             type="button"
@@ -618,20 +695,6 @@ export default function WorklogManagerDialog({
             </div>
           )}
         </div>
-        {/* 0.40.19（12-25 需求「工时记录页添加报表选项」）：按标签汇总工时占比 */}
-        <button
-          type="button"
-          className={`cm-tool-btn${reportOpen ? " is-on" : ""}`}
-          title="工时报表：按标签汇总工时占比（类似语言占比条）"
-          onClick={() => {
-            setPopover(null);
-            setRowMenu(null);
-            setConfirmDelete(null);
-            setReportOpen(true);
-          }}
-        >
-          <IconChart size={12} /> 报表
-        </button>
         {[...tagSel].map((tag) => (
           <button
             key={tag}
@@ -656,9 +719,13 @@ export default function WorklogManagerDialog({
         >
           重置筛选
         </button>
+          </>
+        )}
         <span className="cm-spacer" />
         <span className="cm-scan-meta">
-          {visible.length} / {totalDays} 天
+          {view === "list"
+            ? `${visible.length} / ${totalDays} 天`
+            : `${report.days} 天 · ${report.totalItems} 条 · ${fmtHours(round2(report.totalHours))} 小时`}
         </span>
       </div>
       {(popover || rowMenu !== null) && (
@@ -672,7 +739,205 @@ export default function WorklogManagerDialog({
         />
       )}
 
-      {/* -------------------------------------------------------- 列表 */}
+      {/* -------------------------------------------------------- 报表视图（0.40.20：页面内图表分析） */}
+      {view === "report" ? (
+        <div className="wl-report-view" aria-label="工时报表">
+          {report.entries.length === 0 && timeline.every((day) => day.hours === 0) ? (
+            <div className="wl-report-empty">
+              还没有工时数据，先在「＋ 新增工时」里记录条目与标签（条目正文末尾写 #标签）。
+            </div>
+          ) : (
+            <>
+              <div className="wl-kpis">
+                <div className="wl-kpi">
+                  <span className="wl-kpi-label">总工时</span>
+                  <div className="wl-kpi-value">
+                    {fmtHours(round2(report.totalHours))}
+                    <em>小时</em>
+                  </div>
+                </div>
+                <div className="wl-kpi">
+                  <span className="wl-kpi-label">记录天数</span>
+                  <div className="wl-kpi-value">
+                    {timeline.length}
+                    <em>天</em>
+                  </div>
+                </div>
+                <div className="wl-kpi">
+                  <span className="wl-kpi-label">条目数</span>
+                  <div className="wl-kpi-value">
+                    {report.totalItems}
+                    <em>条</em>
+                  </div>
+                </div>
+                <div className="wl-kpi">
+                  <span className="wl-kpi-label">日均工时</span>
+                  <div className="wl-kpi-value">
+                    {timeline.length > 0 ? fmtHours(round2(report.totalHours / timeline.length)) : "0"}
+                    <em>小时/天</em>
+                  </div>
+                </div>
+              </div>
+              <div className="wl-charts">
+                <section className="wl-card wl-card-donut">
+                  <div className="wl-card-head">
+                    <span className="wl-card-title">工时分布（按标签）</span>
+                    <span className="wl-card-sub">占比</span>
+                  </div>
+                  <div className="wl-donut-wrap">
+                    <svg viewBox="0 0 160 160" className="wl-donut" role="img" aria-label="按标签工时占比环形图">
+                      <circle cx="80" cy="80" r={WORKLOG_DONUT_R} fill="none" stroke="var(--surface-2)" strokeWidth="18" />
+                      {donutSegs.map((seg) => (
+                        <circle
+                          key={seg.entry.tag ?? "\u0000none"}
+                          className="wl-donut-seg"
+                          cx="80"
+                          cy="80"
+                          r={WORKLOG_DONUT_R}
+                          fill="none"
+                          stroke={seg.color}
+                          strokeWidth="18"
+                          strokeDasharray={`${seg.len} ${Math.max(0, WORKLOG_DONUT_C - seg.len)}`}
+                          strokeDashoffset={-seg.offset}
+                          transform="rotate(-90 80 80)"
+                        >
+                          <title>{`${seg.entry.tag === null ? "未分类" : `#${seg.entry.tag}`} · ${fmtHours(
+                            round2(seg.entry.hours),
+                          )}h · ${fmtPercent(seg.entry.ratio)}`}</title>
+                        </circle>
+                      ))}
+                    </svg>
+                    <div className="wl-donut-center">
+                      <b>{fmtHours(round2(report.totalHours))}</b>
+                      <span>小时</span>
+                    </div>
+                  </div>
+                  <div className="wl-report-legend">
+                    {report.entries.map((entry, index) => (
+                      <div className="wl-report-row" key={entry.tag ?? "\u0000none"}>
+                        <span className="wl-report-dot" style={{ background: reportColor(entry, index) }} />
+                        <span className="wl-report-name">
+                          {entry.tag === null ? "未分类" : `#${entry.tag}`}
+                        </span>
+                        <span className="wl-report-count">{entry.items} 条</span>
+                        <span className="cm-spacer" />
+                        <span className="wl-report-hours">{fmtHours(round2(entry.hours))} 小时</span>
+                        <span className="wl-report-pct">{fmtPercent(entry.ratio)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+                <section className="wl-card wl-card-timeline">
+                  <div className="wl-card-head">
+                    <span className="wl-card-title">每日工时趋势</span>
+                    <span className="wl-card-sub">按标签堆叠 · 单位 小时</span>
+                  </div>
+                  <div className="wl-bars" role="img" aria-label="每日工时堆叠柱状图">
+                    {timeline.map((day) => {
+                      const heightPct = maxTimelineHours > 0 ? (day.hours / maxTimelineHours) * 100 : 0;
+                      return (
+                        <div
+                          className="wl-bar-col"
+                          key={day.date}
+                          title={`${day.date} · ${fmtHours(round2(day.hours))} 小时`}
+                        >
+                          <span className="wl-bar-value">
+                            {day.hours > 0 ? fmtHours(round2(day.hours)) : ""}
+                          </span>
+                          <div className="wl-bar-track">
+                            {day.hours > 0 && (
+                              <div className="wl-bar-stack" style={{ height: `${Math.max(2, heightPct)}%` }}>
+                                {day.segments.map((seg) => (
+                                  <span
+                                    key={seg.tag ?? "\u0000none"}
+                                    className="wl-bar-seg"
+                                    style={{
+                                      height: `${(seg.hours / day.hours) * 100}%`,
+                                      background: colorOfTag(seg.tag),
+                                    }}
+                                    title={`${seg.tag === null ? "未分类" : `#${seg.tag}`} · ${fmtHours(
+                                      round2(seg.hours),
+                                    )}h`}
+                                  />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <span className="wl-bar-label">{day.date}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+                <section className="wl-card wl-card-week">
+                  <div className="wl-card-head">
+                    <span className="wl-card-title">按星期分布</span>
+                    <span className="wl-card-sub">周一 → 周日</span>
+                  </div>
+                  <div className="wl-bars wl-week-bars" role="img" aria-label="按星期工时分布柱状图">
+                    {weekdayStats.map((stat) => {
+                      const heightPct = maxWeekdayHours > 0 ? (stat.hours / maxWeekdayHours) * 100 : 0;
+                      return (
+                        <div
+                          className="wl-bar-col wl-week-col"
+                          key={stat.weekday}
+                          title={`${stat.label} · ${fmtHours(round2(stat.hours))} 小时`}
+                        >
+                          <span className="wl-bar-value">
+                            {stat.hours > 0 ? fmtHours(round2(stat.hours)) : ""}
+                          </span>
+                          <div className="wl-bar-track">
+                            {stat.hours > 0 && (
+                              <div
+                                className="wl-bar-stack"
+                                style={{ height: `${Math.max(2, heightPct)}%`, background: "var(--accent)" }}
+                              />
+                            )}
+                          </div>
+                          <span className="wl-bar-label">{stat.label}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+                <section className="wl-card wl-card-rank">
+                  <div className="wl-card-head">
+                    <span className="wl-card-title">条目工时排行</span>
+                    <span className="wl-card-sub">Top {ranks.length}</span>
+                  </div>
+                  {ranks.length === 0 ? (
+                    <div className="wl-rank-empty">还没有带工时的条目</div>
+                  ) : (
+                    <div className="wl-ranks">
+                      {ranks.map((item, index) => (
+                        <div className="wl-rank-row" key={`${item.date}-${index}`}>
+                          <span className="wl-rank-no">{index + 1}</span>
+                          <div className="wl-rank-main">
+                            <div className="wl-rank-text" title={item.text}>
+                              {item.text}
+                            </div>
+                            <div className="wl-rank-track">
+                              <div
+                                className="wl-rank-bar"
+                                style={{
+                                  width: `${Math.max(4, (item.hours / Math.max(1, maxRankHours)) * 100)}%`,
+                                  background: colorOfTag(item.tags[0] ?? null),
+                                }}
+                              />
+                            </div>
+                          </div>
+                          <span className="wl-rank-date">{item.date}</span>
+                          <span className="wl-rank-hours">{fmtHours(round2(item.hours))} 小时</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
       <div className="cm-list">
         {loading && !content ? (
           <div className="cm-empty">
@@ -907,15 +1172,18 @@ export default function WorklogManagerDialog({
           })
         )}
       </div>
+      )}
 
       {/* -------------------------------------------------------- 快捷提示 */}
       <div className="cm-hints">
         <span>
-          <kbd>Esc</kbd> 返回
+          <kbd>Esc</kbd> {view === "report" ? "返回列表" : "返回"}
         </span>
-        <span>
-          <kbd>点击日期</kbd> 查看详情
-        </span>
+        {view === "list" && (
+          <span>
+            <kbd>点击日期</kbd> 查看详情
+          </span>
+        )}
       </div>
 
       {toast && (
@@ -1252,77 +1520,6 @@ export default function WorklogManagerDialog({
                 {busy ? "保存中…" : "保存"}
               </button>
             </div>
-          </div>
-        </>
-      )}
-
-      {/* ---------------------------------------------------- 报表弹窗（0.40.19） */}
-      {reportOpen && (
-        <>
-          <div className="menu-backdrop" onClick={() => setReportOpen(false)} />
-          <div
-            className="quick-capture ddl-dialog wl-report-dialog"
-            role="dialog"
-            aria-label="工时报表"
-          >
-            <div className="quick-capture-head">
-              <span className="quick-capture-title">工时报表</span>
-              <span className="wl-report-meta">
-                {report.totalItems} 条 · 合计{" "}
-                <b>{fmtHours(Math.round(report.totalHours * 100) / 100)}</b> 小时
-              </span>
-              <span className="spacer" />
-              <button
-                type="button"
-                className="quick-capture-esc"
-                title="关闭 (Esc)"
-                onClick={() => setReportOpen(false)}
-              >
-                <kbd>Esc</kbd> 关闭
-              </button>
-            </div>
-            {report.entries.length === 0 ? (
-              <div className="wl-report-empty">
-                还没有工时数据，先在「＋ 新增工时」里记录条目与标签（条目正文末尾写 #标签）。
-              </div>
-            ) : (
-              <div className="wl-report-body">
-                <div className="wl-report-bar" role="img" aria-label="按标签的工时占比">
-                  {report.entries.map((entry, index) => (
-                    <span
-                      key={entry.tag ?? "\u0000none"}
-                      className="wl-report-seg"
-                      style={{
-                        width: `${entry.ratio * 100}%`,
-                        background: reportColor(entry, index),
-                      }}
-                      title={`${entry.tag === null ? "未分类" : `#${entry.tag}`} · ${fmtHours(
-                        Math.round(entry.hours * 100) / 100,
-                      )}h（${fmtPercent(entry.ratio)}）`}
-                    />
-                  ))}
-                </div>
-                <div className="wl-report-legend">
-                  {report.entries.map((entry, index) => (
-                    <div className="wl-report-row" key={entry.tag ?? "\u0000none"}>
-                      <span
-                        className="wl-report-dot"
-                        style={{ background: reportColor(entry, index) }}
-                      />
-                      <span className="wl-report-name">
-                        {entry.tag === null ? "未分类" : `#${entry.tag}`}
-                      </span>
-                      <span className="wl-report-count">{entry.items} 条</span>
-                      <span className="cm-spacer" />
-                      <span className="wl-report-hours">
-                        {fmtHours(Math.round(entry.hours * 100) / 100)} 小时
-                      </span>
-                      <span className="wl-report-pct">{fmtPercent(entry.ratio)}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         </>
       )}

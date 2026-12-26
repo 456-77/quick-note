@@ -392,7 +392,7 @@ echo "=== 25ag/44 12-25 反馈：docx 宽表格超出页边距时不再被裁切
 node --experimental-strip-types --no-warnings scripts/gui-1225-docx-ai-footer.mjs 9564
 
 echo
-echo "=== 25ah/45 12-25 晚反馈：顶栏左上/右上与侧栏图标条对齐 + 单词本/定位/AI 换图标 + 工时记录页「报表」（按标签工时占比堆叠条+图例，Esc 只关弹窗） ==="
+echo "=== 25ah/45 12-25 晚反馈：顶栏左上/右上与侧栏图标条对齐 + 单词本/定位/AI 换图标 + 工时记录页「报表」（0.40.20 起页面内视图：KPI 卡 / 环形占比 / 每日堆叠柱 / 星期分布 / 条目排行；Esc 报表→列表→关整页） ==="
 # 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理并恢复同步状态。
 node --experimental-strip-types --no-warnings scripts/gui-1226-feedback.mjs 9565
 

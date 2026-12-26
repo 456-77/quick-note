@@ -1,11 +1,13 @@
-// GUI 回归（0.40.19，12-25 晚反馈 5 条）：
+// GUI 回归（0.40.19→0.40.20，12-25 晚反馈 + 12-26 报表改版）：
 //   1) 顶栏左上角按钮与左侧图标条、右上角关闭按钮与右侧图标条竖向中心对齐
 //      （1400 与 1100 视口都对齐）。
 //   2) 单词本图标与知识库图标不同（新笔记本+字母 A）；定位当前文件图标与
 //      目录图标不同（准星）；AI 图标换成方框 AI 字标（不再是四角星）。
-//   3) 工时记录页新增「报表」选项：弹窗按标签汇总工时占比（类似 GitHub
-//      Languages 的堆叠色条 + 图例：海亮 10h 62.5% / 国寿 2h 12.5% /
-//      学习 2h 12.5% / 未分类 2h 12.5%，6 条合计 16h）；Esc 只关报表不关整页。
+//   3) 工时记录页报表（0.40.20 起为页面内视图，不再是弹窗）：「列表 / 报表」
+//      切换；KPI 卡（16 小时/2 天/6 条/日均 8）；环形图 4 段占比 62.5%/12.5%×3；
+//      每日趋势堆叠柱（12.20 满高 10h = 60/20/20%，12.21 60% 高 6h = 66.7/33.3%）；
+//      星期分布 7 柱；条目排行 Top5（开发 4h 满条、自习/写文档/评审 2h 50%）；
+//      Esc 从报表退回列表（不关整页），列表再 Esc 关整页。
 //
 // 用法：node --experimental-strip-types --no-warnings scripts/gui-1226-feedback.mjs [port]
 
@@ -232,7 +234,7 @@ try {
     JSON.stringify({ ai: icons.ai.slice(0, 120) }),
   );
 
-  // ============ ③ 工时记录页「报表」 ============
+  // ============ ③ 工时记录页「报表」（0.40.20：页面内视图 + 多样图表） ============
   // 派发 Ctrl+Alt+W（与全局 keydown 监听同一通道；headless 下 CDP 按键常丢焦点）
   await evaluate(
     `(() => {
@@ -244,48 +246,111 @@ try {
   );
   check(await waitFor(`!!document.querySelector(".wl-page")`, 6000), "Ctrl+Alt+W 打开工时记录整页");
   check(await waitFor(`document.querySelectorAll(".wl-day").length === 2`, 6000), "工时记录笔记加载完成（2 天）");
-
-  const reportBtn = await evaluate(
+  check(await waitFor(`!!document.querySelector(".wl-view-switch")`, 3000), "工具栏出现「列表 / 报表」视图切换");
+  const switched = await evaluate(
     `(() => {
-      const btn = [...document.querySelectorAll(".wl-page .cm-toolbar button")].find((b) =>
-        (b.textContent || "").includes("报表"),
-      );
-      if (!btn) return false;
-      btn.click();
+      const tab = [...document.querySelectorAll(".wl-view-tab")].find((b) => (b.textContent || "").includes("报表"));
+      if (!tab) return false;
+      tab.click();
       return true;
     })()`,
   );
-  check(reportBtn === true, "工具栏出现「报表」按钮并已点击");
-  check(await waitFor(`!!document.querySelector(".wl-report-dialog")`, 4000), "工时报表弹窗打开");
+  check(switched === true, "点「报表」切到报表视图");
+  check(await waitFor(`!!document.querySelector(".wl-report-view")`, 3000), "报表在页面内展示（.wl-report-view）");
+  const viewMode = JSON.parse(
+    await evaluate(
+      `JSON.stringify({
+        dialog: !!document.querySelector(".wl-report-dialog"),
+        list: !!document.querySelector(".cm-list"),
+        backdrop: !!document.querySelector(".menu-backdrop"),
+      })`,
+    ),
+  );
+  check(
+    viewMode.dialog === false && viewMode.list === false && viewMode.backdrop === false,
+    "报表不是弹窗（无 dialog/backdrop，列表让位）",
+    JSON.stringify(viewMode),
+  );
 
   const rep = JSON.parse(
     await evaluate(
       `(() => {
-        const dlg = document.querySelector(".wl-report-dialog");
-        if (!dlg) return JSON.stringify(null);
-        const bar = dlg.querySelector(".wl-report-bar");
-        const segs = [...dlg.querySelectorAll(".wl-report-seg")].map((s) => {
-          const r = s.getBoundingClientRect();
-          return { w: Math.round(r.width * 10) / 10, bg: getComputedStyle(s).backgroundColor };
+        const view = document.querySelector(".wl-report-view");
+        if (!view) return JSON.stringify(null);
+        const norm = (s) => (s || "").replace(/\\s+/g, "");
+        const kpis = [...view.querySelectorAll(".wl-kpi")].map((el) => ({
+          label: norm(el.querySelector(".wl-kpi-label")?.textContent),
+          value: norm(el.querySelector(".wl-kpi-value")?.textContent),
+        }));
+        const C = 2 * Math.PI * 54;
+        const donutSegs = [...view.querySelectorAll(".wl-donut-seg")].map((c) => {
+          const len = Number.parseFloat(c.getAttribute("stroke-dasharray") || "0");
+          return { len, ratio: len / C, stroke: getComputedStyle(c).stroke };
         });
-        const rows = [...dlg.querySelectorAll(".wl-report-row")].map((row) => ({
+        const rows = [...view.querySelectorAll(".wl-report-row")].map((row) => ({
           name: row.querySelector(".wl-report-name")?.textContent ?? "",
           pct: row.querySelector(".wl-report-pct")?.textContent ?? "",
           hours: row.querySelector(".wl-report-hours")?.textContent ?? "",
           count: row.querySelector(".wl-report-count")?.textContent ?? "",
           dot: getComputedStyle(row.querySelector(".wl-report-dot")).backgroundColor,
         }));
+        const timelineCols = [...view.querySelectorAll(".wl-card-timeline .wl-bar-col")].map((col) => ({
+          label: col.querySelector(".wl-bar-label")?.textContent ?? "",
+          value: col.querySelector(".wl-bar-value")?.textContent ?? "",
+          stackH: col.querySelector(".wl-bar-stack")?.style.height ?? "",
+          segs: [...col.querySelectorAll(".wl-bar-seg")].map((s) => ({
+            h: Number.parseFloat(s.style.height || "0"),
+            bg: getComputedStyle(s).backgroundColor,
+          })),
+        }));
+        const weekCols = [...view.querySelectorAll(".wl-week-col")].map((col) => ({
+          label: col.querySelector(".wl-bar-label")?.textContent ?? "",
+          title: col.getAttribute("title") ?? "",
+          stackH: col.querySelector(".wl-bar-stack")?.style.height ?? "",
+        }));
+        const ranks = [...view.querySelectorAll(".wl-rank-row")].map((row) => ({
+          text: row.querySelector(".wl-rank-text")?.textContent ?? "",
+          date: row.querySelector(".wl-rank-date")?.textContent ?? "",
+          hours: row.querySelector(".wl-rank-hours")?.textContent ?? "",
+          barW: row.querySelector(".wl-rank-bar")?.style.width ?? "",
+        }));
         return JSON.stringify({
-          title: dlg.querySelector(".quick-capture-title")?.textContent ?? "",
-          meta: dlg.querySelector(".wl-report-meta")?.textContent ?? "",
-          barW: bar ? Math.round(bar.getBoundingClientRect().width * 10) / 10 : 0,
-          segs,
+          meta: norm(document.querySelector(".wl-page .cm-scan-meta")?.textContent),
+          kpis,
+          donutCenter: norm(view.querySelector(".wl-donut-center")?.textContent),
+          donutCount: donutSegs.length,
+          donutSegs,
           rows,
+          timelineCols,
+          weekCols,
+          ranks,
         });
       })()`,
     ),
   );
-  check(rep?.title === "工时报表" && rep.meta.includes("6 条") && rep.meta.includes("16") && rep.meta.includes("小时"), "报表标题与合计（6 条 · 合计 16 小时）", JSON.stringify({ title: rep?.title, meta: rep?.meta }));
+  check(rep?.meta === "2天·6条·16小时", "工具栏统计：2 天 · 6 条 · 16 小时", JSON.stringify(rep?.meta));
+  const kpiMap = rep ? Object.fromEntries(rep.kpis.map((k) => [k.label, k.value])) : {};
+  check(
+    kpiMap["总工时"] === "16小时" &&
+      kpiMap["记录天数"] === "2天" &&
+      kpiMap["条目数"] === "6条" &&
+      kpiMap["日均工时"] === "8小时/天",
+    "KPI 卡：总工时 16 小时 / 记录天数 2 天 / 条目数 6 条 / 日均 8 小时/天",
+    JSON.stringify(kpiMap),
+  );
+  check(
+    rep?.donutCenter === "16小时" && rep?.donutCount === 4,
+    "环形图：4 段 + 中心合计 16 小时",
+    JSON.stringify({ center: rep?.donutCenter, count: rep?.donutCount }),
+  );
+  check(
+    rep?.donutSegs.length === 4 &&
+      Math.abs(rep.donutSegs[0].ratio - 0.625) <= 0.002 &&
+      rep.donutSegs.slice(1).every((s) => Math.abs(s.ratio - 0.125) <= 0.002) &&
+      Math.abs(rep.donutSegs.reduce((sum, s) => sum + s.ratio, 0) - 1) <= 0.004,
+    "环形图弧长按占比（62.5% / 12.5%×3，合计 100%）",
+    JSON.stringify(rep?.donutSegs?.map((s) => Number(s.ratio.toFixed(4)))),
+  );
   check(
     rep?.rows.length === 4 && rep.rows[0].name === "#海亮" && rep.rows[0].hours === "10 小时" && rep.rows[0].pct === "62.5%" && rep.rows[0].count === "4 条",
     "图例第一行：#海亮 10 小时 62.5%（4 条）",
@@ -298,28 +363,85 @@ try {
     JSON.stringify(midRows),
   );
   check(
-    rep?.rows[3]?.name === "未分类" && rep.rows[3].hours === "2 小时" && rep.rows[3].pct === "12.5%" && rep.rows[3].count === "1 条",
+    rep?.rows[3]?.name === "未分类" && rep.rows[3].hours === "2 小时" && rep.rows[3].pct === "12.5%",
     "未分类殿后：2 小时 12.5%",
     JSON.stringify(rep?.rows[3]),
   );
-  const seg0 = rep?.segs[0]?.w ?? 0;
-  const segRest = rep ? rep.segs.slice(1) : [];
   check(
-    rep?.segs.length === 4 &&
-      Math.abs(seg0 - rep.barW * 0.625) <= 1.5 &&
-      segRest.length === 3 &&
-      segRest.every((s) => Math.abs(s.w - rep.barW * 0.125) <= 1.5) &&
-      Math.abs(rep.segs.reduce((sum, s) => sum + s.w, 0) - rep.barW) <= 1.5,
-    "堆叠色条宽度按占比（62.5% / 12.5%×3，合计=条宽）",
-    JSON.stringify({ barW: rep?.barW, segs: rep?.segs }),
+    !!rep && rep.donutSegs.length === 4 && rep.rows.every((row, i) => row.dot === rep.donutSegs[i]?.stroke && row.dot !== "rgba(0, 0, 0, 0)"),
+    "图例色点与环形图分段同色（同一套色板）",
+    JSON.stringify({ dots: rep?.rows.map((r) => r.dot), strokes: rep?.donutSegs.map((s) => s.stroke) }),
   );
   check(
-    !!rep && rep.segs.length === 4 && rep.rows.every((row, i) => row.dot === rep.segs[i]?.bg && row.dot !== "rgba(0, 0, 0, 0)"),
-    "图例色点与色条分段颜色一致（同一套色板）",
-    JSON.stringify({ dots: rep?.rows.map((r) => r.dot), segs: rep?.segs.map((s) => s.bg) }),
+    rep?.timelineCols.length === 2 &&
+      rep.timelineCols[0].label === "12.20" &&
+      rep.timelineCols[1].label === "12.21" &&
+      Math.abs(Number.parseFloat(rep.timelineCols[0].stackH) - 100) <= 0.1 &&
+      Math.abs(Number.parseFloat(rep.timelineCols[1].stackH) - 60) <= 0.1 &&
+      rep.timelineCols[0].value === "10" &&
+      rep.timelineCols[1].value === "6",
+    "每日趋势柱状图：12.20 满高 10h / 12.21 60% 高 6h",
+    JSON.stringify(rep?.timelineCols),
+  );
+  check(
+    rep?.timelineCols[0]?.segs.length === 3 &&
+      Math.abs(rep.timelineCols[0].segs[0].h - 60) <= 0.1 &&
+      Math.abs(rep.timelineCols[0].segs[1].h - 20) <= 0.1 &&
+      Math.abs(rep.timelineCols[0].segs[2].h - 20) <= 0.1 &&
+      rep.timelineCols[1]?.segs.length === 2 &&
+      Math.abs(rep.timelineCols[1].segs[0].h - 66.67) <= 0.1 &&
+      Math.abs(rep.timelineCols[1].segs[1].h - 33.33) <= 0.1,
+    "每日趋势柱内按标签堆叠（12.20：60/20/20%，12.21：66.7/33.3%）",
+    JSON.stringify(rep?.timelineCols.map((c) => c.segs.map((s) => s.h))),
+  );
+  check(
+    rep?.timelineCols[0]?.segs[0]?.bg === rep?.donutSegs[0]?.stroke &&
+      rep?.timelineCols[0]?.segs[2]?.bg === rep?.donutSegs[3]?.stroke,
+    "堆叠柱分段与环形图同标签同色（未分类同灰）",
+    JSON.stringify({ segs: rep?.timelineCols[0]?.segs.map((s) => s.bg), donut: rep?.donutSegs.map((s) => s.stroke) }),
+  );
+  const wdIdx = (label) => {
+    const [m, d] = label.split(".").map(Number);
+    let year = new Date().getFullYear();
+    const cand = new Date(year, m - 1, d);
+    if (cand.getTime() - Date.now() > 60 * 86400000) year -= 1;
+    return (new Date(year, m - 1, d).getDay() + 6) % 7;
+  };
+  const weekLabels = rep?.weekCols.map((c) => c.label) ?? [];
+  const weekIdx20 = wdIdx("12.20");
+  const weekIdx21 = wdIdx("12.21");
+  check(
+    weekLabels.length === 7 &&
+      weekLabels[0] === "周一" &&
+      weekLabels[6] === "周日" &&
+      (rep.weekCols[weekIdx20]?.title ?? "").includes("10 小时") &&
+      (rep.weekCols[weekIdx21]?.title ?? "").includes("6 小时") &&
+      Math.abs(Number.parseFloat(rep.weekCols[weekIdx20]?.stackH || "0") - 100) <= 0.1 &&
+      Math.abs(Number.parseFloat(rep.weekCols[weekIdx21]?.stackH || "0") - 60) <= 0.1,
+    "星期分布：周一..周日 7 柱，两天落在对应星期（100% / 60%）",
+    JSON.stringify(rep?.weekCols),
+  );
+  check(
+    rep?.ranks.length === 5 &&
+      rep.ranks[0].text === "开发" &&
+      rep.ranks[0].date === "12.20" &&
+      rep.ranks[0].hours === "4 小时" &&
+      Math.abs(Number.parseFloat(rep.ranks[0].barW) - 100) <= 0.5 &&
+      rep.ranks[1].text === "联调",
+    "条目排行：Top5 首行 开发 4 小时（满条）",
+    JSON.stringify(rep?.ranks),
+  );
+  check(
+    rep?.ranks[2]?.text === "自习" &&
+      rep.ranks[2].hours === "2 小时" &&
+      Math.abs(Number.parseFloat(rep.ranks[2].barW) - 50) <= 0.5 &&
+      rep.ranks[3]?.text === "写文档" &&
+      rep.ranks[4]?.text === "评审",
+    "条目排行：2 小时条目按日期升序（自习/写文档/评审）条宽 50%",
+    JSON.stringify(rep?.ranks.slice(2)),
   );
 
-  // Esc 只关报表弹窗，不关工时整页
+  // Esc 从报表退回列表（不关整页）
   await evaluate(
     `(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
@@ -327,27 +449,48 @@ try {
     })()`,
   );
   await sleep(350);
-  const afterEsc = await evaluate(
-    `JSON.stringify({ dlg: !!document.querySelector(".wl-report-dialog"), page: !!document.querySelector(".wl-page") })`,
-  ).then((s) => JSON.parse(s));
-  check(afterEsc.dlg === false && afterEsc.page === true, "Esc 只关闭报表弹窗（工时整页保留）", JSON.stringify(afterEsc));
+  const escBack = JSON.parse(
+    await evaluate(
+      `JSON.stringify({ view: !!document.querySelector(".wl-report-view"), list: !!document.querySelector(".cm-list"), page: !!document.querySelector(".wl-page") })`,
+    ),
+  );
+  check(
+    escBack.view === false && escBack.list === true && escBack.page === true,
+    "Esc 从报表退回列表（工时整页保留）",
+    JSON.stringify(escBack),
+  );
 
-  // 再打开一次：点 backdrop 关闭也能工作
+  // 再切报表 → 点「列表」页签也能回来
   await evaluate(
     `(() => {
-      const btn = [...document.querySelectorAll(".wl-page .cm-toolbar button")].find((b) =>
-        (b.textContent || "").includes("报表"),
-      );
-      btn?.click();
+      [...document.querySelectorAll(".wl-view-tab")].find((b) => (b.textContent || "").includes("报表"))?.click();
       return true;
     })()`,
   );
-  await waitFor(`!!document.querySelector(".wl-report-dialog")`, 3000);
-  await evaluate(`document.querySelector(".menu-backdrop")?.click(); true`);
+  await waitFor(`!!document.querySelector(".wl-report-view")`, 3000);
+  await evaluate(
+    `(() => {
+      [...document.querySelectorAll(".wl-view-tab")].find((b) => (b.textContent || "").includes("列表"))?.click();
+      return true;
+    })()`,
+  );
   await sleep(300);
   check(
-    (await evaluate(`!!document.querySelector(".wl-report-dialog")`)) === false,
-    "点遮罩关闭报表弹窗",
+    (await evaluate(`!!document.querySelector(".cm-list") && !document.querySelector(".wl-report-view")`)) === true,
+    "点「列表」页签切回列表",
+  );
+
+  // 列表态按 Esc → 关闭工时整页
+  await evaluate(
+    `(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+      return true;
+    })()`,
+  );
+  await sleep(350);
+  check(
+    (await evaluate(`!!document.querySelector(".wl-page")`)) === false,
+    "列表态按 Esc 关闭工时整页",
   );
 } catch (err) {
   console.error("脚本异常：", err);

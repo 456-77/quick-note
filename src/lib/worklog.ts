@@ -512,6 +512,24 @@ export function formatPercent(ratio: number): string {
   return `${Number.isInteger(pct) ? pct : pct.toFixed(1)}%`;
 }
 
+/**
+ * 每条目的折算工时（与报表同口径）：条目有小时用它；没有 `N：` 前缀的条目
+ * 把当天合计（day.hours）减去同日已知条目小时后的余额均摊；负余额按 0。
+ */
+function worklogItemEffHours(day: WorklogDay): number[] {
+  let knownSum = 0;
+  let unknownCount = 0;
+  for (const item of day.items) {
+    if (item.hours != null && Number.isFinite(item.hours)) knownSum += item.hours;
+    else unknownCount += 1;
+  }
+  const dayTarget = day.hours != null && Number.isFinite(day.hours) ? day.hours : knownSum;
+  const fallback = unknownCount > 0 ? Math.max(0, dayTarget - knownSum) / unknownCount : 0;
+  return day.items.map((item) =>
+    item.hours != null && Number.isFinite(item.hours) ? item.hours : fallback,
+  );
+}
+
 export function buildWorklogReport(days: WorklogDay[]): WorklogReport {
   const tagHours = new Map<string, number>();
   const tagItems = new Map<string, number>();
@@ -528,30 +546,22 @@ export function buildWorklogReport(days: WorklogDay[]): WorklogReport {
       if (dayHours > 0) untaggedHours += dayHours;
       continue;
     }
-    let knownSum = 0;
-    let unknownCount = 0;
-    for (const item of day.items) {
-      if (item.hours != null && Number.isFinite(item.hours)) knownSum += item.hours;
-      else unknownCount += 1;
-    }
-    const dayTarget = day.hours != null && Number.isFinite(day.hours) ? day.hours : knownSum;
-    const fallback = unknownCount > 0 ? Math.max(0, dayTarget - knownSum) / unknownCount : 0;
-    for (const item of day.items) {
+    const effs = worklogItemEffHours(day);
+    day.items.forEach((item, index) => {
       totalItems += 1;
-      const known = item.hours != null && Number.isFinite(item.hours);
-      const eff = known ? (item.hours as number) : fallback;
+      const eff = effs[index];
       const tags = worklogTagsOfContent(item.content);
       if (tags.length === 0) {
         untaggedItems += 1;
         untaggedHours += eff;
-        continue;
+        return;
       }
       const share = eff / tags.length;
       for (const tag of tags) {
         tagHours.set(tag, (tagHours.get(tag) ?? 0) + share);
         tagItems.set(tag, (tagItems.get(tag) ?? 0) + 1);
       }
-    }
+    });
   }
 
   const entries: WorklogReportEntry[] = [];
@@ -567,4 +577,129 @@ export function buildWorklogReport(days: WorklogDay[]): WorklogReport {
     entry.ratio = totalHours > 0 ? entry.hours / totalHours : 0;
   }
   return { totalHours, totalItems, days: dayCount, entries };
+}
+
+/* ------------------------------------------------------------ 报表多维分析（0.40.20）
+ * 12-26 用户反馈「报表需要图表形式、多样化分析，展示在页面中而不是弹窗」：
+ * 在标签占比之外再加「每日趋势（按标签堆叠）」「条目工时排行」「按星期分布」。
+ */
+
+/** 每日趋势的一天（按日期升序）：总工时 + 按标签拆分的堆叠分段。 */
+export interface WorklogTimelineDay {
+  date: string;
+  /** 当天有效工时（条目折算工时之和；无条目时取当天合计）。 */
+  hours: number;
+  /** 按标签分段（工时降序，未分类殿后；多标签条目均分）。 */
+  segments: { tag: string | null; hours: number }[];
+}
+
+/** 每日工时趋势（日期升序；日期解析不了的排在最后并保持原顺序）。 */
+export function buildWorklogTimeline(days: WorklogDay[]): WorklogTimelineDay[] {
+  const sorted = sortWorklogDays(days, "oldest");
+  const out: WorklogTimelineDay[] = [];
+  for (const day of sorted) {
+    if (day.items.length === 0) {
+      const hours = day.hours != null && Number.isFinite(day.hours) ? day.hours : 0;
+      out.push({
+        date: day.date,
+        hours,
+        segments: hours > 0 ? [{ tag: null, hours }] : [],
+      });
+      continue;
+    }
+    const effs = worklogItemEffHours(day);
+    const tagHours = new Map<string, number>();
+    let untagged = 0;
+    let total = 0;
+    day.items.forEach((item, index) => {
+      const eff = effs[index];
+      total += eff;
+      if (eff <= 0) return;
+      const tags = worklogTagsOfContent(item.content);
+      if (tags.length === 0) {
+        untagged += eff;
+        return;
+      }
+      for (const tag of tags) {
+        tagHours.set(tag, (tagHours.get(tag) ?? 0) + eff / tags.length);
+      }
+    });
+    const segments: { tag: string | null; hours: number }[] = [...tagHours.entries()]
+      .map(([tag, hours]) => ({ tag, hours }))
+      .sort((a, b) => b.hours - a.hours || a.tag.localeCompare(b.tag, "zh"));
+    if (untagged > 0) segments.push({ tag: null, hours: untagged });
+    out.push({ date: day.date, hours: total, segments });
+  }
+  return out;
+}
+
+/** 条目工时排行项。 */
+export interface WorklogRankItem {
+  date: string;
+  /** 剥掉 #标签 的单行摘要。 */
+  text: string;
+  hours: number;
+  tags: string[];
+}
+
+/** 条目工时排行（有效工时降序；同工时按日期升序/原顺序；取前 limit 条）。 */
+export function buildWorklogItemRanks(days: WorklogDay[], limit = 5): WorklogRankItem[] {
+  const rows: { item: WorklogRankItem; order: number }[] = [];
+  let order = 0;
+  for (const day of days) {
+    if (day.items.length === 0) continue;
+    const effs = worklogItemEffHours(day);
+    day.items.forEach((item, index) => {
+      const eff = effs[index];
+      if (eff > 0) {
+        const tags = worklogTagsOfContent(item.content);
+        const raw = worklogItemText(item);
+        const text = worklogContentToLines(raw).replace(/\s*\n\s*/g, " ").trim();
+        rows.push({
+          item: { date: day.date, text: text || "（无正文）", hours: eff, tags },
+          order: order++,
+        });
+      }
+    });
+  }
+  rows.sort((a, b) => {
+    if (b.item.hours !== a.item.hours) return b.item.hours - a.item.hours;
+    const dateCmp = a.item.date.localeCompare(b.item.date);
+    if (dateCmp !== 0) return dateCmp;
+    return a.order - b.order;
+  });
+  return rows.slice(0, Math.max(1, limit)).map((row) => row.item);
+}
+
+/** 按星期的工时分布（周一..周日固定 7 项；年份推断与 worklogWeekday 同口径）。 */
+export interface WorklogWeekdayStat {
+  /** 0=周一 … 6=周日。 */
+  weekday: number;
+  label: string;
+  hours: number;
+}
+
+export function buildWorklogWeekdayStats(
+  days: WorklogDay[],
+  now: Date = new Date(),
+): WorklogWeekdayStat[] {
+  const order = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+  const hours = new Array<number>(7).fill(0);
+  for (const day of days) {
+    const parsed = parseWorklogDateLabel(day.date);
+    if (!parsed) continue;
+    let year = now.getFullYear();
+    const candidate = new Date(year, parsed.month - 1, parsed.day);
+    if (candidate.getTime() - now.getTime() > 60 * 86400000) year -= 1;
+    const jsDay = new Date(year, parsed.month - 1, parsed.day).getDay(); // 0=周日
+    const idx = (jsDay + 6) % 7; // 0=周一
+    const dayHours =
+      day.items.length > 0
+        ? worklogItemEffHours(day).reduce((sum, value) => sum + value, 0)
+        : day.hours != null && Number.isFinite(day.hours)
+          ? day.hours
+          : 0;
+    hours[idx] += dayHours;
+  }
+  return order.map((label, weekday) => ({ weekday, label, hours: hours[weekday] }));
 }
