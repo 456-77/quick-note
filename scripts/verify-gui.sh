@@ -397,6 +397,11 @@ echo "=== 25ah/45 12-25 晚反馈：顶栏左上/右上与侧栏图标条对齐 
 node --experimental-strip-types --no-warnings scripts/gui-1226-feedback.mjs 9565
 
 echo
+echo "=== 25ai/46 12-29 反馈：Oracle 风格 DDL 收录不截断（CREATE TABLE 后紧跟的 CREATE INDEX / COMMENT ON / ALTER TABLE 一并收录）+ 表格单元格 DDL 悬浮只认指针下的表名（格内空白/顿号/未收录表名不弹卡，同格换表名换卡） ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理并恢复同步状态。
+node --experimental-strip-types --no-warnings scripts/gui-1229-feedback.mjs 9566
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432

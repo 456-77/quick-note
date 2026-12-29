@@ -282,13 +282,25 @@ try {
     check(tableUp, "表格渲染态出现");
     if (tableUp) {
       // 触发单元格悬浮（合成 mouseover：document 捕获监听）
+      // 0.40.21 起悬浮只在指针真正压到表名/类名文本上才出卡：坐标取词文本的中心
       const hovered = await evaluate(
         ws,
         `(() => {
           const cell = [...document.querySelectorAll('.cm-lp-table td')].find((td) => td.textContent.includes('dtmappingmetadatadto'));
           if (!cell) return false;
-          const r = cell.getBoundingClientRect();
-          cell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, clientX: r.left + 5, clientY: r.top + 5 }));
+          let r = cell.getBoundingClientRect();
+          const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            const text = n.nodeValue ?? '';
+            const at = text.indexOf('dtmappingmetadatadto');
+            if (at < 0) continue;
+            const range = document.createRange();
+            range.setStart(n, at);
+            range.setEnd(n, at + 'dtmappingmetadatadto'.length);
+            r = range.getBoundingClientRect();
+            break;
+          }
+          cell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
           return true;
         })()`,
       );

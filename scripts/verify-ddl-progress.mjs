@@ -10,9 +10,12 @@
 import {
   endOfStatement,
   extractTableNames,
+  locateDdlEntry,
   mergeDdlIntoNote,
   nextStatementBoundary,
   parseDdlTables,
+  removeDdlEntry,
+  tableCommentOf,
   tableWordInText,
   tokenizeSql,
 } from "../src/lib/ddl.ts";
@@ -184,8 +187,86 @@ check(tableWordInText("ids_task.get_type()", lib) === "ids_task", "表名.字段
 check(tableWordInText("lg_znxd.ids_task.", lib) === "ids_task", "限定名+尾点命中裸名键");
 check(tableWordInText("hsdt_basic_data_table.", lib) === null, "库外名字尾点不误命中");
 
+// --------------------------------------- 0.40.21 附属语句（Oracle 风格导出 DDL）
+//
+// 12-29 用户反馈「这种形式的 ddl 收录时会被截断」：Oracle 导出把 CREATE INDEX /
+// COMMENT ON TABLE / COMMENT ON COLUMN / ALTER TABLE 放在 CREATE TABLE 分号后面，
+// 旧实现只取到第一个分号，索引与注释全丢。只吸收明确指向同一张表的语句。
 
-// ---------------------------------------------------------------- 阅读位置
+const oracleScript = [
+  'CREATE TABLE "GL_ACCOUNT_ENTRY" (',
+  '  "ACCOUNT_ENTRY_ID" NUMBER NOT NULL ENABLE,',
+  '  "TRANSACTION_TYPE" VARCHAR2(30),',
+  '  CONSTRAINT "GL_ACCOUNT_ENTRY_PK" PRIMARY KEY ("ACCOUNT_ENTRY_ID") USING INDEX ENABLE',
+  ') NOCOMPRESS;',
+  'CREATE INDEX "GL_ACCOUNT_ENTRY_N1" ON "GL_ACCOUNT_ENTRY" ("TRANSACTION_TYPE");',
+  '  CREATE UNIQUE INDEX "UK_GE" ON "GL_ACCOUNT_ENTRY" ("ACCOUNT_ENTRY_ID");',
+  "COMMENT ON TABLE \"GL_ACCOUNT_ENTRY\" IS '总账分录表';",
+  "  COMMENT ON COLUMN \"GL_ACCOUNT_ENTRY\".\"TRANSACTION_TYPE\" IS '事务类型';",
+  'ALTER TABLE "GL_ACCOUNT_ENTRY" ADD CONSTRAINT "CK_GE" CHECK (1=1);',
+  "CREATE TABLE other_tbl (id int);",
+  "CREATE INDEX ix_other ON other_tbl (id);",
+  "COMMENT ON TABLE other_tbl IS '别的表';",
+].join("\n");
+
+const oracleLib = parseDdlTables(oracleScript);
+const oracleDdl = oracleLib.get("gl_account_entry")?.at(-1)?.ddl ?? "";
+check(oracleDdl.includes('CREATE INDEX "GL_ACCOUNT_ENTRY_N1"'), "CREATE TABLE 后的索引被一并收录");
+check(oracleDdl.includes('CREATE UNIQUE INDEX "UK_GE"'), "唯一索引（带前导空白）被一并收录");
+check(oracleDdl.includes('COMMENT ON TABLE "GL_ACCOUNT_ENTRY"'), "COMMENT ON TABLE 被一并收录");
+check(oracleDdl.includes('COMMENT ON COLUMN "GL_ACCOUNT_ENTRY"."TRANSACTION_TYPE"'), "COMMENT ON COLUMN 被一并收录");
+check(oracleDdl.includes("ALTER TABLE \"GL_ACCOUNT_ENTRY\""), "ALTER TABLE 同表被一并收录");
+check(!oracleDdl.includes("other_tbl") && !oracleDdl.includes("ix_other"), "别的表的附属语句不被吞");
+check(
+  oracleLib.get("other_tbl")?.at(-1)?.ddl === "CREATE TABLE other_tbl (id int);\nCREATE INDEX ix_other ON other_tbl (id);\nCOMMENT ON TABLE other_tbl IS '别的表';",
+  "第二张表自己吸收自己的附属语句",
+  oracleLib.get("other_tbl")?.at(-1)?.ddl,
+);
+check(tableCommentOf(oracleDdl) === "总账分录表", "Oracle COMMENT ON TABLE 作为表注释", String(tableCommentOf(oracleDdl)));
+
+// 不相关的语句 / 别的表上的语句是边界
+const unrelLib = parseDdlTables("CREATE TABLE t1 (id int);\nSELECT 1;\nCOMMENT ON TABLE t1 IS 'x';\nCREATE INDEX ix_t2 ON t2 (id);\n");
+check(unrelLib.get("t1")?.at(-1)?.ddl === "CREATE TABLE t1 (id int);", "非附属语句处停止（不吞后续注释）", unrelLib.get("t1")?.at(-1)?.ddl);
+check(parseDdlTables("CREATE TABLE t1 (id int);\nCREATE INDEX ix_t2 ON t2 (id);").get("t1")?.at(-1)?.ddl === "CREATE TABLE t1 (id int);", "别的表索引不并入");
+// 元数据行是硬边界
+const metaStop = [
+  "```sql",
+  "-- @tags: A",
+  "CREATE TABLE m1 (id int);",
+  "COMMENT ON COLUMN m1.id IS 'x';",
+  "```",
+  "```sql",
+  "-- @tags: B",
+  "CREATE TABLE m2 (id int);",
+  "```",
+].join("\n");
+const metaLib = parseDdlTables(metaStop);
+check(metaLib.get("m1")?.at(-1)?.ddl.includes("COMMENT ON COLUMN m1.id"), "围栏/注释前正常吸收");
+check(metaLib.get("m1")?.[0]?.tags.join(",") === "A" && metaLib.get("m2")?.[0]?.tags.join(",") === "B", "围栏外下一条的 @tags 不受影响");
+
+// 收录（merge）后重解析仍完整；替换把旧附属语句一起换掉；定位/删除覆盖全长
+const oracleMerged = mergeDdlIntoNote("", oracleScript, "", { tags: ["粤海"], time: "2026-12-29 16:17" });
+check(oracleMerged.includes('CREATE INDEX "GL_ACCOUNT_ENTRY_N1"') && oracleMerged.includes("COMMENT ON TABLE"), "merge 收录保留索引与注释");
+const oracleReparsed = parseDdlTables(oracleMerged).get("gl_account_entry")?.at(-1)?.ddl ?? "";
+check(oracleReparsed.includes('CREATE UNIQUE INDEX "UK_GE"') && oracleReparsed.includes("ALTER TABLE"), "写回库笔记后重解析仍完整");
+const oracleReplaced = mergeDdlIntoNote(
+  oracleMerged,
+  'CREATE TABLE "GL_ACCOUNT_ENTRY" (id number);\nCREATE INDEX "IX_NEW" ON "GL_ACCOUNT_ENTRY" (id);\nCOMMENT ON TABLE "GL_ACCOUNT_ENTRY" IS \'新表\';',
+  "",
+  {},
+);
+check(oracleReplaced.includes('CREATE INDEX "IX_NEW"') && oracleReplaced.includes("新表"), "替换后新附属语句就位");
+check(!oracleReplaced.includes("GL_ACCOUNT_ENTRY_N1") && !oracleReplaced.includes("事务类型"), "替换时旧附属语句被整段换掉", oracleReplaced);
+const oracleLoc = locateDdlEntry(oracleMerged, "gl_account_entry");
+check(!!oracleLoc && oracleLoc.to - oracleLoc.from === (parseDdlTables(oracleMerged).get("gl_account_entry")?.[0]?.ddl.length ?? -1), "定位 span 覆盖附属语句全长");
+const oracleRm = removeDdlEntry(oracleMerged, "gl_account_entry");
+check(!!oracleRm && !oracleRm.text.includes("GL_ACCOUNT_ENTRY") && !oracleRm.text.includes("总账分录表"), "删除语句时附属索引/注释一并移除");
+// 行注释里的分号不截断附属语句
+const commentSemi = parseDdlTables("CREATE TABLE c1 (id int);\nCREATE INDEX ix_c1 ON c1 (id); -- 索引;注释\nCOMMENT ON TABLE c1 IS 'c1;表';")
+  .get("c1")?.at(-1)?.ddl ?? "";
+check(commentSemi.includes("COMMENT ON TABLE c1") && commentSemi.includes("'c1;表'"), "附属语句字符串/注释里的分号不截断", commentSemi);
+
+
 
 class MemStorage {
   constructor() {

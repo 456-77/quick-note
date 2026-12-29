@@ -269,7 +269,7 @@ export function migrateDdlSectionsToTags(text: string): string | null {
     for (let m = CREATE_RE.exec(span); m !== null; m = CREATE_RE.exec(span)) {
       starts.push(from + m.index);
       // 消费语句体再继续（残段别把下一条的锚点吞了）
-      const { advance } = statementSpan(span, m[0].length);
+      const { advance } = statementSpan(span, m[0].length, baseTableName(m[1]));
       CREATE_RE.lastIndex = m.index + advance;
     }
     return starts;
@@ -287,7 +287,7 @@ export function untaggedDdlAnchors(text: string): number[] {
   for (let m = CREATE_RE.exec(text); m !== null; m = CREATE_RE.exec(text)) {
     const meta = metaBlockAbove(text, m.index);
     if (!meta?.hasTags) anchors.push(m.index);
-    const { advance } = statementSpan(text.slice(m.index), m[0].length);
+    const { advance } = statementSpan(text.slice(m.index), m[0].length, baseTableName(m[1]));
     CREATE_RE.lastIndex = m.index + advance;
   }
   return anchors;
@@ -571,7 +571,7 @@ export function parseDdlTables(text: string): DdlLibrary {
     // 0.39.16：match[1] 是完整限定名（可带 schema），键归一到裸表名小写
     const table = baseTableName(match[1]);
     const rest = text.slice(match.index);
-    const { cut, advance } = statementSpan(rest, match[0].length);
+    const { cut, advance } = statementSpan(rest, match[0].length, table);
     const ddl = stripFenceLines(rest.slice(0, cut));
     if (table && ddl) {
       const key = table;
@@ -672,16 +672,147 @@ export function stripFenceLines(text: string): string {
   return lines.join("\n").trim();
 }
 
+/** 读一个 SQL 限定标识符（`"T"` / `` `T` `` / `[T]` / 裸名，可带 schema 前缀）：返回结束下标与各段裸名。 */
+function readQualifiedName(text: string, pos: number): { end: number; segments: string[] } | null {
+  let i = pos;
+  const segments: string[] = [];
+  for (;;) {
+    while (i < text.length && /\s/.test(text[i])) i += 1;
+    const ch = text[i];
+    let seg = "";
+    if (ch === '"' || ch === "`") {
+      const close = text.indexOf(ch, i + 1);
+      if (close < 0) return null;
+      seg = text.slice(i + 1, close);
+      i = close + 1;
+    } else if (ch === "[") {
+      const close = text.indexOf("]", i + 1);
+      if (close < 0) return null;
+      seg = text.slice(i + 1, close);
+      i = close + 1;
+    } else {
+      const m = /^[A-Za-z_][A-Za-z0-9_$#]*/.exec(text.slice(i, i + 128));
+      if (!m) return null;
+      seg = m[0];
+      i += seg.length;
+    }
+    segments.push(seg);
+    let j = i;
+    while (j < text.length && /\s/.test(text[j])) j += 1;
+    if (text[j] === ".") {
+      i = j + 1;
+      continue;
+    }
+    break;
+  }
+  return segments.length > 0 ? { end: i, segments } : null;
+}
+
+/**
+ * 紧跟在 CREATE TABLE 分号之后、仍属于同一张表的附属语句（0.40.21 12-29 用户反馈
+ * 「这种形式的 ddl 收录时会被截断」）：Oracle 风格导出把 CREATE INDEX / COMMENT ON /
+ * ALTER TABLE 放在建表语句后面，旧实现只取到第一个分号、索引与注释全丢。只认明确
+ * 指向同一张表的：
+ * - CREATE [UNIQUE|BITMAP|FULLTEXT|SPATIAL|…] INDEX x ON <table> …
+ * - COMMENT ON TABLE <table> IS '…' / COMMENT ON COLUMN <table>.<col> IS '…'
+ * - ALTER TABLE <table> …
+ */
+function attachedStatementMatches(text: string, pos: number, table: string): boolean {
+  const lower = table.toLowerCase();
+  const slice = text.slice(pos, pos + 256);
+  if (/^create\b/i.test(slice)) {
+    const head = /^create\s+(?:(?:unique|bitmap|or\s+replace|fulltext|spatial|clustered|nonclustered)\s+)*index\s+/i.exec(slice);
+    if (!head) return false;
+    const indexName = readQualifiedName(text, pos + head[0].length);
+    if (!indexName) return false;
+    let j = indexName.end;
+    while (j < text.length && /\s/.test(text[j])) j += 1;
+    const on = /^on\b/i.exec(text.slice(j, j + 8));
+    if (!on) return false;
+    const tableName = readQualifiedName(text, j + on[0].length);
+    if (!tableName) return false;
+    return (tableName.segments[tableName.segments.length - 1] ?? "").toLowerCase() === lower;
+  }
+  if (/^comment\b/i.test(slice)) {
+    const head = /^comment\s+on\s+(table|column)\s+/i.exec(slice);
+    if (!head) return false;
+    const name = readQualifiedName(text, pos + head[0].length);
+    if (!name) return false;
+    const segs = name.segments;
+    const tableSeg = head[1].toLowerCase() === "table" ? segs[segs.length - 1] : segs[segs.length - 2];
+    return (tableSeg ?? "").toLowerCase() === lower;
+  }
+  if (/^alter\b/i.test(slice)) {
+    const head = /^alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?/i.exec(slice);
+    if (!head) return false;
+    const name = readQualifiedName(text, pos + head[0].length);
+    if (!name) return false;
+    return (name.segments[name.segments.length - 1] ?? "").toLowerCase() === lower;
+  }
+  return false;
+}
+
+/** 跳过空白与普通注释；围栏行或 `@tags/@time` 元数据行视为硬边界返回 null。 */
+function skipTriviaToStatement(text: string, pos: number): number | null {
+  let i = pos;
+  while (i < text.length) {
+    const ch = text[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    const lineStart = text.lastIndexOf("\n", i - 1) + 1;
+    const atLineHead = /^[ \t]*$/.test(text.slice(lineStart, i));
+    if (atLineHead && ch === "`" && text.startsWith("```", i)) return null;
+    if (ch === "-" && text[i + 1] === "-") {
+      const nl = text.indexOf("\n", i);
+      const lineEnd = nl < 0 ? text.length : nl;
+      if (atLineHead && /^(?:--|\/\/)[ \t]*@(?:tags|time)\b/.test(text.slice(i, lineEnd))) return null;
+      if (nl < 0) return null;
+      i = nl + 1;
+      continue;
+    }
+    return i;
+  }
+  return null;
+}
+
+/**
+ * 从 afterSemi（CREATE TABLE 收口分号之后）起吸收同一张表的附属语句，返回最后一条
+ * 附属语句分号之后的下标；没有返回 afterSemi。中间的空行/注释随语句体一并保留，
+ * 但不把「非附属语句之前的注释」算进来（截断在最后一条附属语句的分号）。
+ */
+function attachedStatementsEnd(text: string, table: string, afterSemi: number): number {
+  let pos = afterSemi;
+  let last = afterSemi;
+  for (;;) {
+    const next = skipTriviaToStatement(text, pos);
+    if (next === null) break;
+    if (!attachedStatementMatches(text, next, table)) break;
+    const semi = endOfStatement(text.slice(next));
+    if (semi < 0) break;
+    const cut = next + semi + 1;
+    // 不能越过下一条 CREATE TABLE / 围栏 / 元数据行
+    const bound = nextStatementBoundary(text, next + 1);
+    if (bound >= 0 && bound < cut) break;
+    last = cut;
+    pos = cut;
+  }
+  return last;
+}
+
 /**
  * 一条 CREATE 语句的取值范围（相对语句起点）：分号收口、硬边界、残段兜底
  * （120_000 字符，0.37.2 前是 4000——会把无分号的长语句拦腰截断，勿回调小）
  * 三者取最早；`end` 带回游标推进量（parse 与 merge 共用同一套切法）。
+ * 0.40.21：收口分号后紧跟同一张表的索引/注释/ALTER 语句时一并纳入（Oracle 导出形式）。
  */
-function statementSpan(text: string, headEnd: number): { cut: number; advance: number } {
+function statementSpan(text: string, headEnd: number, table?: string): { cut: number; advance: number } {
   const semi = endOfStatement(text);
   let cut = semi >= 0 ? semi + 1 : Math.min(text.length, 120_000);
   const bound = nextStatementBoundary(text, headEnd);
   if (bound >= 0 && bound < cut) cut = bound;
+  if (table && semi >= 0 && cut === semi + 1) cut = attachedStatementsEnd(text, table, cut);
   return { cut, advance: Math.max(cut, headEnd) };
 }
 
@@ -800,18 +931,18 @@ export function mergeDdlIntoNote(
   // 同名也作为新条目追加（旧条目原样保留，悬浮卡下拉可切换查看）
   const targets = matchingSections(ddlSections(text), project);
   if (opts.mode !== "append" && targets.length > 0) {
-    const hits: Array<{ at: number; headLen: number; ddl: string }> = [];
+    const hits: Array<{ at: number; headLen: number; table: string; ddl: string }> = [];
     for (const [table, ddl] of batch) {
       const hit = lastTableMatch(text, targets, table);
       if (hit) {
-        hits.push({ at: hit.at, headLen: hit.headLen, ddl });
+        hits.push({ at: hit.at, headLen: hit.headLen, table, ddl });
         replaced.add(table);
       }
     }
     // 从后往前替换：前面的位置不受后面替换影响
     hits.sort((a, b) => b.at - a.at);
     for (const hit of hits) {
-      const { advance } = statementSpan(text.slice(hit.at), hit.headLen);
+      const { advance } = statementSpan(text.slice(hit.at), hit.headLen, hit.table);
       text = text.slice(0, hit.at) + hit.ddl + text.slice(hit.at + advance);
     }
     // 0.39.20 收录替换补写标签：替换只换语句体（@tags/@time 元数据行在跨度外
@@ -897,7 +1028,7 @@ export function locateDdlEntry(
 ): { from: number; to: number; line: number } | null {
   const hit = occurrenceTableMatch(text, matchingSections(ddlSections(text), project), table, occurrence);
   if (!hit) return null;
-  const { cut } = statementSpan(text.slice(hit.at), hit.headLen);
+  const { cut } = statementSpan(text.slice(hit.at), hit.headLen, table);
   return { from: hit.at, to: hit.at + cut, line: newlineCount(text, hit.at) };
 }
 
@@ -976,8 +1107,17 @@ function newlineCount(text: string, pos: number): number {
  * 在弹窗标题处添加表的 comment」）：取**最后一个右括号**之后（列定义结束后的
  * 表选项区）第一个 COMMENT='…' 的值，'' 转义还原成单引号。列内 COMMENT 不算
  * （都落在末括号之前）；没有表级 COMMENT 返回 null。
+ * 0.40.21：Oracle 风格 `COMMENT ON TABLE <表> IS '…'`（收录时会跟 CREATE TABLE
+ * 一起进条目）同样认，优先取它。
  */
 export function tableCommentOf(ddl: string): string | null {
+  const oracle = /COMMENT\s+ON\s+TABLE\s+(?:(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$#]*)(?:\s*\.\s*(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$#]*))*)\s+IS\s+'((?:[^']|'')*)'/i.exec(
+    ddl,
+  );
+  if (oracle) {
+    const text = oracle[1].replace(/''/g, "'").trim();
+    if (text) return text;
+  }
   const closeAt = ddl.lastIndexOf(")");
   if (closeAt < 0) return null;
   const tail = ddl.slice(closeAt);

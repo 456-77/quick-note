@@ -1,0 +1,5 @@
+0.40.21-beta（2026-12-29）
+
+修复：
+· Oracle 风格 DDL 收录不再截断：CREATE TABLE 之后紧跟的 CREATE INDEX / COMMENT ON TABLE / COMMENT ON COLUMN / ALTER TABLE 一并收录进语句库（此前只保留到第一个分号），悬浮弹窗标题也会显示 COMMENT ON TABLE 的表注释
+· 表格单元格 DDL 悬浮只在鼠标真正指向已收录表名 / 类名时弹出：单元格空白处、顿号分隔符、未收录的表名都不再误触发；同一格内悬停另一个表名会切换为对应表

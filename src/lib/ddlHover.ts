@@ -184,8 +184,13 @@ let cellTimer: number | null = null;
 let cellHideTimer: number | null = null;
 /** 当前卡对应的单元格：show() 记入、hide()/closeDdlTip() 清空（0.36.1 换卡判断用）。 */
 let cellCurrent: HTMLElement | null = null;
-/** 触发计时器那次 mouseover 的最深元素（0.38：单元格里多个表名时按悬停目标取词）。 */
+/** 当前卡对应的词与语言（0.40.21：同格换词要换卡，不能再按「同一个单元格」早退）。 */
+let cellCurrentWord = "";
+let cellCurrentKind: TipLang | "" = "";
+/** 触发计时器那次 mouseover 的最深元素（0.40.21：兜底只认这个小元素自身的文本）。 */
 let cellHoverTarget: Element | null = null;
+/** 最近一次指针位置（mouseover 记入，pending 期间 mousemove 滚动更新；命中判定用实时位置）。 */
+let cellHoverPoint: { x: number; y: number } | null = null;
 
 /**
  * 关掉一切 DDL 弹窗（0.34.6 用户反馈「切换页面或者切换笔记后要自动隐藏」）：
@@ -203,8 +208,144 @@ export function closeDdlTip(): void {
     cellHideTimer = null;
   }
   cellCurrent = null;
+  cellCurrentWord = "";
+  cellCurrentKind = "";
   document.getElementById(CELL_TIP_ID)?.remove();
   document.querySelectorAll(".qn-ddl-tip.qn-ddl-detached").forEach((el) => el.remove());
+}
+
+interface CellWordHit {
+  lang: TipLang;
+  word: string;
+  entries: DdlEntry[];
+}
+
+/** 点是否落在矩形内（带一点容差）。 */
+function pointInRect(rect: DOMRect, x: number, y: number, pad = 2): boolean {
+  return x >= rect.left - pad && x <= rect.right + pad && y >= rect.top - pad && y <= rect.bottom + pad;
+}
+
+/**
+ * 指针坐标处文本节点里的完整词（0.40.21：只认光标真正落在的那个词）。
+ *
+ * Chromium 的 caretRangeFromPoint 在单元格空白/内边距处也会**吸附到最近的文本**
+ * （实测：格内右侧大片空白会吸到行尾那个词）——所以拿到词后还必须校验指针确实
+ * 压在该词的范围上（Range 的矩形，或包裹它的行内小元素如行内代码 chip 的留白）。
+ */
+function cellWordAtPoint(cell: HTMLElement, x: number, y: number): string | null {
+  const doc = cell.ownerDocument as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+  };
+  let node: Node | null = null;
+  let offset = 0;
+  if (typeof doc.caretRangeFromPoint === "function") {
+    const range = doc.caretRangeFromPoint(x, y);
+    if (range) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  } else if (typeof doc.caretPositionFromPoint === "function") {
+    const position = doc.caretPositionFromPoint(x, y);
+    if (position) {
+      node = position.offsetNode;
+      offset = position.offset;
+    }
+  }
+  if (!node || node.nodeType !== Node.TEXT_NODE || !cell.contains(node)) return null;
+  const text = node.nodeValue ?? "";
+  let from = Math.min(offset, text.length);
+  let to = from;
+  while (from > 0 && isWordChar(text[from - 1])) from -= 1;
+  while (to < text.length && isWordChar(text[to])) to += 1;
+  if (from === to) return null;
+  const word = text.slice(from, to);
+  const wordRange = doc.createRange();
+  wordRange.setStart(node, from);
+  wordRange.setEnd(node, to);
+  const rects = wordRange.getClientRects();
+  let onText = false;
+  for (let i = 0; i < rects.length; i += 1) {
+    if (pointInRect(rects[i], x, y)) {
+      onText = true;
+      break;
+    }
+  }
+  if (!onText) {
+    // 行内代码 chip 的留白属于 chip 本身：指针压在 chip 的外框里也算压着这个词
+    const parent = node.parentElement;
+    if (parent && parent !== cell && cell.contains(parent) && pointInRect(parent.getBoundingClientRect(), x, y)) {
+      onText = true;
+    }
+  }
+  return onText ? word : null;
+}
+
+/** 一个词查库：先 DDL 表（tableWordInText 同口径），再 Java 实体（含类名.字段回退）。 */
+function lookupCellWord(
+  token: string,
+  tables: Map<string, DdlEntry[]> | undefined,
+  classes: Map<string, DdlEntry[]> | undefined,
+): CellWordHit | null {
+  if (!token) return null;
+  const sqlKey = tables ? tableWordInText(token, tables) : null;
+  if (sqlKey && tables) {
+    const entries = tables.get(sqlKey);
+    if (entries?.length) return { lang: "sql", word: sqlKey, entries };
+  }
+  const javaEntries = javaEntriesFor(classes, token);
+  if (javaEntries?.length) {
+    return { lang: "java", word: javaClassNameFor(classes, token) ?? token, entries: javaEntries };
+  }
+  return null;
+}
+
+/**
+ * 单元格内指针下的目标（0.40.21 12-29 用户反馈「鼠标聚焦在表格的单元格内，会触发
+ * ddl 弹窗，即使没有聚焦在所对应的表名上」）：旧实现在指针没有落在具体表名上时
+ * 退回扫**整格文本**找第一个已收录表名——光标停在格内空白、标点或未收录的表名上
+ * 也会弹出格内别的表。现在只认指针正下方的词：
+ * 1. 用 caretRangeFromPoint 取光标处文本并扩成完整词（表名.列名 也按同口径匹配）；
+ *    取不到/不在词上就是没有命中，不再扫整格。
+ * 2. 如果指针在行内小元素（行内代码 chip 等）上且 caret 取不到，只认这个小元素
+ *    自身的文本，绝不回退整格。
+ */
+function cellHitAt(
+  cell: HTMLElement,
+  target: Element | null,
+  point: { x: number; y: number } | null,
+  tables: Map<string, DdlEntry[]> | undefined,
+  classes: Map<string, DdlEntry[]> | undefined,
+): CellWordHit | null {
+  if (point) {
+    const token = cellWordAtPoint(cell, point.x, point.y);
+    if (token) {
+      const hit = lookupCellWord(token, tables, classes);
+      if (hit) return hit;
+      // 光标下有明确的文本词、但不是库里的表/类：就是「没聚焦在对应表名上」，
+      // 直接判空——不再退回元素/整格文本（同一个行内代码里混多个名字时才会误弹）
+      return null;
+    }
+  }
+  // caret 取不到词（例如指针只压在行内代码 chip 的留白上）时才看小元素自身文本：
+  // 只认它自己的内容，绝不扫整格。
+  if (target && target !== cell && cell.contains(target)) {
+    const zone = (target.textContent ?? "").trim();
+    if (zone.length > 0 && zone.length <= 200) {
+      const hit = lookupCellWord(zone, tables, classes);
+      if (hit) return hit;
+      if (classes) {
+        for (const token of zone.split(/[^A-Za-z0-9_$]+/)) {
+          if (!token) continue;
+          const entries = javaEntriesFor(classes, token);
+          if (entries?.length) {
+            return { lang: "java", word: javaClassNameFor(classes, token) ?? token, entries };
+          }
+        }
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -226,6 +367,8 @@ export function installDdlCellHover(): () => void {
       cellHideTimer = null;
     }
     cellCurrent = null;
+    cellCurrentWord = "";
+    cellCurrentKind = "";
     document.getElementById(CELL_TIP_ID)?.remove();
   };
 
@@ -278,6 +421,8 @@ export function installDdlCellHover(): () => void {
     tip.style.left = `${left}px`;
     tip.style.top = `${top}px`;
     cellCurrent = cell;
+    cellCurrentWord = word;
+    cellCurrentKind = lang;
   };
 
   const onOver = (event: MouseEvent) => {
@@ -290,31 +435,39 @@ export function installDdlCellHover(): () => void {
     // mousedown 的放过同一逻辑），并取消宽限收起
     if (openTip && target && openTip.contains(target)) {
       cancelHideSoon();
+      if (cellTimer !== null) {
+        window.clearTimeout(cellTimer);
+        cellTimer = null;
+      }
       return;
     }
     const cell = target?.closest?.("td, th") as HTMLElement | null;
     if (!cell || !cell.closest(".cm-lp-tablewrap")) {
-      // 宽限收起而非立即收起：给光标横穿 6px 定位空隙的时间
+      // 离开表格单元格：挂起的悬停计时一并取消，旧卡走宽限收起（给光标横穿
+      // 6px 定位空隙的时间）
+      if (cellTimer !== null) {
+        window.clearTimeout(cellTimer);
+        cellTimer = null;
+      }
       if (openTip) hideSoon();
       return;
     }
     if (!getSettings().ddlHover) {
+      if (cellTimer !== null) {
+        window.clearTimeout(cellTimer);
+        cellTimer = null;
+      }
       if (openTip) hideSoon();
       return;
     }
     // 落回单元格：取消宽限收起
     cancelHideSoon();
-    // 0.36.1 用户反馈「光标从下面移到上面/从上面移到下面，原弹窗不消失也不
-    // 换成当前表的」：旧判断 `current && cell.contains(target)` 在**任何**弹窗
-    // 开着时对**任何**单元格都早退——换目标永远不再调度 show，旧卡钉死（只在
-    // 表格里出现，因为这是单元格悬浮通道）。改为按「当前卡对应的单元格」
-    // 追踪：同一个单元格才跳过，换目标（含跨表）重置计时换卡
-    if (cellCurrent && cellCurrent === cell) return;
-    // 0.38 用户反馈「单元格只显示第一个 ddl，即使光标聚焦到第二个」：计时器
-    // 回调只有 cell，此前按整格文本取第一个命中词——一格里有多个表名时永远
-    // 弹第一个。把这次 mouseover 的最深元素记下来，回调优先在它的小范围文本
-    // 里取词（Live Preview 的表名各自包在行内代码 chip 里，target 正好一词）
+    // 0.40.21 用户反馈「鼠标聚焦在表格的单元格内，会触发 ddl 弹窗，即使没有聚焦
+    // 在所对应的表名上」：命中判定改用**指针正下方的词**（见 cellHitAt），不再
+    // 早退于「同一个单元格」，也不再退回整格文本扫描。同格换词/移到空白都会重新
+    // 评估：命中换卡、未命中收掉旧卡。
     cellHoverTarget = target;
+    cellHoverPoint = { x: event.clientX, y: event.clientY };
     if (cellTimer !== null) window.clearTimeout(cellTimer);
     cellTimer = window.setTimeout(() => {
       cellTimer = null;
@@ -325,46 +478,19 @@ export function installDdlCellHover(): () => void {
       const tables = ctx.ddlTables;
       const classes = ctx.javaClasses;
       if ((!tables || tables.size === 0) && (!classes || classes.size === 0)) return;
-      const text = cell.textContent ?? "";
-      // 优先悬停目标的小范围文本（比整格短，命中的就是光标下那个词）；目标
-      // 就是单元格本身（裸文本）或范围异常大时退回整格扫描
-      let zone = text;
-      const zoneText = cellHoverTarget?.textContent ?? "";
-      if (cellHoverTarget && cellHoverTarget !== cell && zoneText.length <= 200) {
-        zone = zoneText;
-      }
-      // 先查 DDL 库（小写词），再查 Java 实体库（原名→大小写不敏感兜底）
-      const zoneSqlWord = zone !== text && tables ? tableWordInText(zone, tables) : null;
-      if (zoneSqlWord) {
-        const entries = tables!.get(zoneSqlWord)!;
-        show(cell, zoneSqlWord, entries, "sql", defaultProjectFor(view, entries));
+      const hit = cellHitAt(cell, cellHoverTarget, cellHoverPoint, tables, classes);
+      if (!hit) {
+        if (document.getElementById(CELL_TIP_ID)) hide();
         return;
       }
-      const sqlWord = tables ? tableWordInText(text, tables) : null;
-      if (sqlWord) {
-        const entries = tables!.get(sqlWord)!;
-        show(cell, sqlWord, entries, "sql", defaultProjectFor(view, entries));
-        return;
-      }
-      if (classes) {
-        const zoneTokens = zone !== text ? zone.split(/[^A-Za-z0-9_$]+/) : [];
-        for (const token of zoneTokens) {
-          const entries = token ? javaEntriesFor(classes, token) : undefined;
-          if (entries) {
-            // 12-16：与正文悬浮同口径，弹窗表名/保存校验用库里的真实类名
-            show(cell, javaClassNameFor(classes, token) ?? token, entries, "java", defaultProjectFor(view, entries));
-            return;
-          }
-        }
-        for (const token of text.split(/[^A-Za-z0-9_$]+/)) {
-          const entries = token ? javaEntriesFor(classes, token) : undefined;
-          if (entries) {
-            show(cell, javaClassNameFor(classes, token) ?? token, entries, "java", defaultProjectFor(view, entries));
-            return;
-          }
-        }
-      }
+      if (cellCurrent === cell && cellCurrentWord === hit.word && cellCurrentKind === hit.lang) return;
+      show(cell, hit.word, hit.entries, hit.lang, defaultProjectFor(view, hit.entries));
     }, CELL_HOVER_MS);
+  };
+
+  /** 悬停等待期跟踪指针（进入单元格后在同一文本块内移动不触发 mouseover，位置要实时化）。 */
+  const onMove = (event: MouseEvent) => {
+    if (cellTimer !== null) cellHoverPoint = { x: event.clientX, y: event.clientY };
   };
 
   const onDocMouseDown = (event: MouseEvent) => {
@@ -406,11 +532,13 @@ export function installDdlCellHover(): () => void {
   };
 
   document.addEventListener("mouseover", onOver, true);
+  document.addEventListener("mousemove", onMove, true);
   window.addEventListener("scroll", onScroll, true);
   window.addEventListener("mousedown", onDocMouseDown, true);
   return () => {
     hide();
     document.removeEventListener("mouseover", onOver, true);
+    document.removeEventListener("mousemove", onMove, true);
     window.removeEventListener("scroll", onScroll, true);
     window.removeEventListener("mousedown", onDocMouseDown, true);
   };
