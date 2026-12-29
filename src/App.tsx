@@ -96,6 +96,7 @@ import { lineEndingLabel } from "./lib/lineEndings";
 import { clearEmbedCache, renderMarkdownToHtml, splitEmbedTarget } from "./lib/embed";
 import { applyMermaidTheme, clearMermaidCache, requestDecorationRefresh, setMermaidNotice, toggleableBlockAt } from "./lib/livePreview";
 import { EMPTY_CONTEXT, absoluteInVault, localAbsolutePath, resolveWikiRelative, type LivePreviewContext } from "./lib/paths";
+import { isExternalUrl, openExternal } from "./lib/markdownExtras";
 import {
   applyRefEdits,
   attachmentsToMove,
@@ -8797,6 +8798,16 @@ export default function App() {
     (raw: string) => {
       const target = raw.trim();
       if (!target) return;
+      // 0.40.22（12-29 用户反馈「ctrl + 左键点击表格中的链接没有反应」）：
+      // 外部链接（http/https）交给系统默认浏览器——与正文链接 Ctrl+点击同口径。
+      // 表格单元格的链接此前没有这条分支：`http://…` 被当仓库相对路径去
+      // openLocalPath（打开失败）；Ctrl+点击又被 onDown 的修饰键守卫挡掉。
+      if (isExternalUrl(target)) {
+        openExternal(target)
+          .then(() => setStatus(`已用系统浏览器打开：${target}`))
+          .catch((e) => setError(String(e)));
+        return;
+      }
       if (target.startsWith("#")) {
         // 页内锚点：在当前笔记里找标题跳过去
         const view = viewRef.current;
@@ -8880,7 +8891,11 @@ export default function App() {
   );
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
-      if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      // 0.40.22：Ctrl/Cmd+点击渲染链接（表格单元格 / 嵌入渲染的 data-md-link、
+      // data-wiki-target）同样跟随——此前修饰键守卫直接 return，点表格链接
+      // （如环境地址）毫无反应。Alt 留给「定位/复制」修饰、Shift 留给选字，
+      // 仍不接管。
+      if (event.button !== 0 || event.altKey || event.shiftKey) return;
       const link = (event.target as HTMLElement | null)?.closest?.(
         "[data-wiki-target],[data-md-link]",
       );

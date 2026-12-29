@@ -402,6 +402,11 @@ echo "=== 25ai/46 12-29 反馈：Oracle 风格 DDL 收录不截断（CREATE TABL
 node --experimental-strip-types --no-warnings scripts/gui-1229-feedback.mjs 9566
 
 echo
+echo "=== 25aj/47 12-29 追加反馈：Ctrl+左键点击表格中的链接有反应——表格内部/外部链接普通点击与 Ctrl+点击都能打开（外部链接走系统浏览器）；Shift+点击仍不跟随；正文链接 Ctrl+点击保持可用 ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理并恢复同步状态。
+node --experimental-strip-types --no-warnings scripts/gui-1229-link.mjs 9567
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432
