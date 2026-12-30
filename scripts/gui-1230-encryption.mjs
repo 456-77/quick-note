@@ -711,7 +711,30 @@ try {
       (await evaluate(`document.querySelector(".vault-lock-subtitle")?.textContent ?? ""`)).includes(vaultName),
     "锁屏标题与仓库名正确",
   );
-  check(!(await evaluate(`!!document.querySelector(".tree-item")`)), "锁定时主界面（文件树/编辑区）不渲染");
+  // 0.40.27（实机反馈「打开文件后不显示文件内容」）：锁屏改为覆盖层——主界面
+  // 不卸载（editor-host 必须留着，否则解锁后编辑器 DOM 挂不回来）但必须不可见/不可交互
+  const lockHide = await evaluate(
+    `(() => {
+      const app = document.querySelector(".app");
+      const cs = app ? getComputedStyle(app) : null;
+      return {
+        hasApp: !!app,
+        lockedClass: !!app?.classList.contains("is-vault-locked"),
+        visibility: cs?.visibility ?? "",
+        inert: !!app?.hasAttribute("inert"),
+        ariaHidden: app?.getAttribute("aria-hidden") ?? "",
+      };
+    })()`,
+  );
+  check(
+    lockHide.hasApp &&
+      lockHide.lockedClass &&
+      lockHide.visibility === "hidden" &&
+      lockHide.inert &&
+      lockHide.ariaHidden === "true",
+    "锁定时主界面不可见/不可交互（保留挂载：hidden + inert）",
+    JSON.stringify(lockHide),
+  );
   // 0.40.25 实机反馈「无法输入密码」：锁屏的全局按键拦截曾把密码框的 keydown
   // preventDefault 掉（setInput 直赋 value 的测试写法发现不了）——锁屏内按键必须放行
   const keyProbe = await evaluate(
@@ -739,6 +762,43 @@ try {
   await click(".vault-lock-submit");
   const unlocked = await waitFor(`!!document.querySelector(".tree-item") && !document.querySelector(".vault-lock-screen")`, 12000);
   check(!!unlocked, "正确密码解锁并进入主界面");
+
+  // 0.40.27 回归：解锁后主界面恢复可见可用，打开笔记编辑区正常显示内容
+  // （0.40.24 锁屏卸载主界面导致 editor-host 被摘掉：标签/状态栏有内容但编辑区空白）
+  const unlockedUi = await evaluate(
+    `(() => {
+      const app = document.querySelector(".app");
+      const cs = app ? getComputedStyle(app) : null;
+      return {
+        lockedClass: !!app?.classList.contains("is-vault-locked"),
+        visibility: cs?.visibility ?? "",
+        inert: !!app?.hasAttribute("inert"),
+      };
+    })()`,
+  );
+  check(
+    !unlockedUi.lockedClass &&
+      unlockedUi.visibility !== "hidden" &&
+      !unlockedUi.inert &&
+      !(await evaluate(`!!document.querySelector(".vault-lock-screen")`)),
+    "解锁后主界面恢复可见可用",
+    JSON.stringify(unlockedUi),
+  );
+  const openedHello = await evaluate(
+    `(() => { const t = [...document.querySelectorAll(".tree-item")].find((el) => (el.textContent ?? "").includes("hello.md")); t?.click(); return !!t; })()`,
+  );
+  check(!!openedHello, "解锁后点击文件树打开 hello.md");
+  const editorAfterUnlock = await waitFor(
+    `(() => { const cm = document.querySelector(".editor-host .cm-content"); return !!cm && (cm.innerText ?? "").includes("你好加密世界"); })()`,
+    8000,
+  );
+  check(
+    !!editorAfterUnlock,
+    "解锁后打开笔记编辑区正常显示内容（0.40.27 回归）",
+    await evaluate(
+      `JSON.stringify({ cm: document.querySelectorAll(".cm-content").length, hostChildren: document.querySelector(".editor-host")?.children.length ?? -1, status: document.querySelector(".statusbar")?.innerText?.slice(0, 80) ?? "" })`,
+    ),
+  );
 
   const pullAfterUnlock = await waitUntil(() => stub.pullCount >= 2, 15000, "解锁后同步");
   check(pullAfterUnlock, "解锁后同步引擎恢复（发起拉取）");

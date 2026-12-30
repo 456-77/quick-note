@@ -19342,17 +19342,26 @@ html.qn-mobile .wl-editor-dialog {
 
 /* ------------------------------------------------ 仓库加密访问（0.40.24） */
 
-/* 解锁界面：加密仓库未解锁时整个替换主界面（全屏不透明，不露内容） */
+/* 解锁界面：加密仓库未解锁时盖在主界面上（主界面保持挂载但 visibility:hidden +
+   inert——不能卸载主界面，否则 editor-host 被摘掉、解锁回来编辑器 DOM 挂不上：
+   标签/状态栏有内容编辑区空白，0.40.27 修复）。z-index 必须高于灯箱（9999）与
+   DDL 悬浮卡等 body 层浮层。 */
 .vault-lock-screen {
   position: fixed;
   inset: 0;
-  z-index: 4000;
+  z-index: 10000;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
   background: var(--bg, #14161a);
   color: var(--text);
+}
+
+/* 锁定时主界面只隐藏不卸载（保留编辑器视图与打开标签的 DOM，解锁即恢复） */
+.app.is-vault-locked {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .vault-lock-card {

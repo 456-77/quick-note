@@ -11259,6 +11259,9 @@ export default function App() {
   const vaultLocked = sync.encrypted && sync.locked;
   useEffect(() => {
     if (!vaultLocked) return;
+    // body 层的 DDL 悬浮卡不受主界面 CSS 隐藏影响，锁定前收掉（锁屏 z-index 也
+    // 提到灯箱之上兜底）
+    closeDdlTip();
     const blockKeys = (event: KeyboardEvent) => {
       // 锁屏自己的输入框/按钮内的按键必须放行——捕获阶段 preventDefault 会把
       // 密码框的文字输入一起掐掉（0.40.24 实机反馈「无法输入密码」）。
@@ -11323,26 +11326,12 @@ export default function App() {
     };
   }, [sync.encrypted, sync.locked, sync.lockVault, settings.vaultLockTimeoutMin]);
 
-  if (vaultLocked) {
-    return (
-      <VaultLockScreen
-        vaultLabel={vaultName ?? vault ?? ""}
-        vaultName={sync.vaultName}
-        creds={{
-          serverUrl: sync.config.serverUrl,
-          username: sync.config.username,
-          password: sync.config.password,
-        }}
-        onUnlock={sync.unlockVault}
-        onResetPassword={sync.applyRecoveredDek}
-        onOpenVault={() => void openVault()}
-      />
-    );
-  }
-
   return (
+    <>
     <div
-      className={`app${zen ? " zen" : ""}${captureManagerOpen ? " inbox-open" : ""}${
+      inert={vaultLocked ? true : undefined}
+      aria-hidden={vaultLocked ? true : undefined}
+      className={`app${vaultLocked ? " is-vault-locked" : ""}${zen ? " zen" : ""}${captureManagerOpen ? " inbox-open" : ""}${
         /* 0.38.7 用户反馈「语句库管理面板这些药丸选项是不是应该不出现」：
            全屏工作页同收件箱口径，药丸/底条让位（关闭走面板 ✕ 或系统返回） */
         libraryPageOpen || worklogPageOpen ? " libpage-open" : ""
@@ -14722,6 +14711,26 @@ export default function App() {
         notice={notice}
       />
     </div>
+    {/* 0.40.27（实机反馈「打开文件后不显示文件内容」）：锁屏改为盖在主界面上的
+        覆盖层——主界面保持挂载（只 CSS 隐藏 + inert）。0.40.24 的「锁屏时整个
+        卸载主界面」会把 editor-host 从 DOM 摘掉，而编辑器实例的挂载 effect 只在
+        App 挂载时跑一次（hostRef 为空/还是旧节点），解锁回来新 host 永远空着：
+        标签/状态栏有内容，编辑区一片空白。 */}
+    {vaultLocked && (
+      <VaultLockScreen
+        vaultLabel={vaultName ?? vault ?? ""}
+        vaultName={sync.vaultName}
+        creds={{
+          serverUrl: sync.config.serverUrl,
+          username: sync.config.username,
+          password: sync.config.password,
+        }}
+        onUnlock={sync.unlockVault}
+        onResetPassword={sync.applyRecoveredDek}
+        onOpenVault={() => void openVault()}
+      />
+    )}
+    </>
   );
 }
 
