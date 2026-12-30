@@ -1,6 +1,6 @@
 [package]
 name = "quick-note"
-version = "0.40.25"
+version = "0.40.26"
 description = "Quick Note - 轻量 Markdown 笔记软件"
 authors = ["you"]
 edition = "2021"
@@ -43,7 +43,7 @@ sha2 = "0.10"
 notify = "8"
 # 附件是二进制（图片等），走 base64 比 JSON 数字数组小三倍左右、也快得多
 base64 = "0.22"
-# 仓库加密访问（0.40.25）：PBKDF2-SHA256 派生（密码→KEK）+ AES-256-GCM 加解密。
+# 仓库加密访问（0.40.26）：PBKDF2-SHA256 派生（密码→KEK）+ AES-256-GCM 加解密。
 # 两者都是纯 Rust（桌面/Android 共用，不引入 C 依赖）；rand 已在依赖树里（仅用线程 RNG 生成 IV）。
 aes-gcm = "0.10"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }

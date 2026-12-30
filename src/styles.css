@@ -19459,3 +19459,90 @@ html.qn-mobile .wl-editor-dialog {
 .vault-enc-on {
   color: var(--text);
 }
+
+/* ------------------------------------------------ 设置：仓库加密 / SMTP 控件行（0.40.25） */
+/* 0.40.24 的加密设置把多个 input/按钮直接放进 .settings-row（2 列 grid）导致控件
+   被自动排到新单元格、按钮被拉满整行超宽；统一包进 .settings-inline 放右列，
+   输入框紧凑、按钮恢复默认大小，一行排完。 */
+.settings-row > .vault-enc-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  row-gap: 6px;
+  max-width: min(100%, 480px);
+}
+
+.vault-enc-inline input[type="text"],
+.vault-enc-inline input[type="password"],
+.vault-enc-inline input[type="email"],
+.vault-enc-inline input[type="number"] {
+  width: 156px;
+  height: 30px;
+  min-width: 0;
+  padding: 0 9px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  outline: none;
+  appearance: textfield;
+  -moz-appearance: textfield;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.vault-enc-inline input[type="number"] {
+  width: 76px;
+}
+
+.vault-enc-inline input[type="number"]::-webkit-inner-spin-button,
+.vault-enc-inline input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.vault-enc-inline input[type="text"]::placeholder,
+.vault-enc-inline input[type="password"]::placeholder,
+.vault-enc-inline input[type="email"]::placeholder,
+.vault-enc-inline input[type="number"]::placeholder {
+  color: var(--text-faint);
+}
+
+.vault-enc-inline input[type="text"]:focus,
+.vault-enc-inline input[type="password"]:focus,
+.vault-enc-inline input[type="email"]:focus,
+.vault-enc-inline input[type="number"]:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.vault-enc-inline .btn {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.vault-smtp-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.vault-smtp-check input[type="checkbox"] {
+  /* 沿用设置页统一开关（38×22）——width:auto 会把 appearance:none 的开关压成 0 宽、滑块盖住文字 */
+  width: 38px;
+  height: 22px;
+  margin: 0;
+}
+
+.settings-hint.vault-smtp-msg.is-error,
+.settings-hint.vault-enc-msg.is-error {
+  color: var(--danger);
+}

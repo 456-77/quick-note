@@ -29,7 +29,14 @@ import { mergeModelInfos, newProvider, providerNameFromBaseUrl, removeProvider, 
 import { resolveMemoryPath } from "../lib/ai/memory";
 import type { DailyController } from "../lib/useDaily";
 import { issuePortalTicket, type SyncController } from "../lib/useSync";
-import { sendEmailBindCode, verifyEmailBind } from "../lib/vaultEnc";
+import {
+  getSmtpSettings,
+  putSmtpSettings,
+  sendEmailBindCode,
+  testSmtpSettings,
+  verifyEmailBind,
+  type SmtpSettingsView,
+} from "../lib/vaultEnc";
 import { openExternal } from "../lib/markdownExtras";
 import { isMobile } from "../lib/platform";
 import { DEFAULT_AI_MEMORY_PATH, DEFAULT_DDL_PATH, DEFAULT_JAVA_ENTITY_PATH } from "../lib/functionalFiles";
@@ -787,6 +794,105 @@ export default function SettingsDialog({
       setEncEmailMsg({ ok: false, text: encErrText(e) });
     } finally {
       setEncEmailBusy(false);
+    }
+  };
+
+  // ---- 0.40.25 服务端邮件发送（SMTP，管理员；邮箱恢复验证码用）--------------------
+  const [smtpLoaded, setSmtpLoaded] = useState(false);
+  const [smtpLoadedFor, setSmtpLoadedFor] = useState("");
+  const [smtpBusy, setSmtpBusy] = useState(false);
+  const [smtpMsg, setSmtpMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [smtpView, setSmtpView] = useState<SmtpSettingsView | null>(null);
+  const [smtpHost, setSmtpHost] = useState("");
+  const [smtpPort, setSmtpPort] = useState("465");
+  const [smtpUser, setSmtpUser] = useState("");
+  const [smtpPass, setSmtpPass] = useState("");
+  const [smtpFrom, setSmtpFrom] = useState("");
+  const [smtpSsl, setSmtpSsl] = useState(true);
+  const [smtpStarttls, setSmtpStarttls] = useState(false);
+  const [smtpTestTo, setSmtpTestTo] = useState("");
+  const applySmtpView = (view: SmtpSettingsView) => {
+    setSmtpView(view);
+    setSmtpHost(view.configured ? view.host : "");
+    setSmtpPort(String(view.port || 465));
+    setSmtpUser(view.username ?? "");
+    setSmtpFrom(view.from ?? "");
+    setSmtpSsl(view.ssl);
+    setSmtpStarttls(view.starttls);
+    setSmtpPass("");
+  };
+  const smtpCredKey = `${sync.config.serverUrl}|${sync.config.username}|${sync.config.password}`;
+  useEffect(() => {
+    if (!open || active !== "sync") return;
+    if (!sync.config.serverUrl || !sync.config.username || !sync.config.password) return;
+    if (smtpLoadedFor === smtpCredKey) return;
+    setSmtpLoadedFor(smtpCredKey);
+    void getSmtpSettings({
+      serverUrl: sync.config.serverUrl,
+      username: sync.config.username,
+      password: sync.config.password,
+    })
+      .then((view) => {
+        setSmtpLoaded(true);
+        applySmtpView(view);
+        setSmtpMsg(null);
+      })
+      .catch((e) => {
+        setSmtpLoaded(true);
+        setSmtpView(null);
+        setSmtpMsg({ ok: false, text: `读取服务端 SMTP 配置失败：${encErrText(e)}` });
+      });
+  }, [
+    open,
+    active,
+    smtpCredKey,
+    smtpLoadedFor,
+    sync.config.serverUrl,
+    sync.config.username,
+    sync.config.password,
+  ]);
+  const smtpCreds = () => ({
+    serverUrl: sync.config.serverUrl,
+    username: sync.config.username,
+    password: sync.config.password,
+  });
+  const smtpSave = async () => {
+    setSmtpBusy(true);
+    setSmtpMsg(null);
+    try {
+      const portNum = Number(smtpPort) || 465;
+      const view = await putSmtpSettings(smtpCreds(), {
+        host: smtpHost.trim(),
+        port: portNum,
+        username: smtpUser.trim(),
+        password: smtpPass,
+        from: smtpFrom.trim(),
+        ssl: smtpSsl,
+        starttls: smtpStarttls,
+      });
+      applySmtpView(view);
+      setSmtpMsg({
+        ok: true,
+        text: view.configured
+          ? `SMTP 配置已保存（${view.host}:${view.port}）并立即生效`
+          : "已清除软件内 SMTP 配置（回落服务器环境变量/未配置）",
+      });
+    } catch (e) {
+      setSmtpMsg({ ok: false, text: encErrText(e) });
+    } finally {
+      setSmtpBusy(false);
+    }
+  };
+  const smtpTest = async () => {
+    setSmtpBusy(true);
+    setSmtpMsg(null);
+    try {
+      const res = await testSmtpSettings(smtpCreds(), smtpTestTo.trim());
+      setSmtpMsg({ ok: true, text: `测试邮件已发送到 ${res?.to ?? smtpTestTo.trim()}，请查收` });
+    } catch (e) {
+      setSmtpMsg({ ok: false, text: encErrText(e) });
+    } finally {
+      setSmtpBusy(false);
     }
   };
   /**
@@ -2734,14 +2840,16 @@ export default function SettingsDialog({
                 />
               </Row>
               <Row label="开启加密访问" desc="开启后会把本地内容加密重新上传覆盖云端（首次需要一点时间）。">
-                <button
-                  type="button"
-                  className="btn vault-enc-enable"
-                  disabled={encBusy}
-                  onClick={() => void encEnable()}
-                >
-                  {encBusy ? "加密中…" : "开启加密访问"}
-                </button>
+                <span className="settings-inline vault-enc-inline">
+                  <button
+                    type="button"
+                    className="btn vault-enc-enable"
+                    disabled={encBusy}
+                    onClick={() => void encEnable()}
+                  >
+                    {encBusy ? "加密中…" : "开启加密访问"}
+                  </button>
+                </span>
               </Row>
               {encMsg && (
                 <p className={`settings-hint vault-enc-msg${encMsg.ok ? "" : " is-error"}`}>
@@ -2770,30 +2878,32 @@ export default function SettingsDialog({
                 />
               </Row>
               <Row label="修改仓库密码" desc="校验当前密码后重新包裹密钥（云端密文无需重传）。">
-                <input
-                  type="password"
-                  className="vault-enc-old-pass"
-                  placeholder="当前密码"
-                  autoComplete="off"
-                  value={encOldPass}
-                  onChange={(event) => setEncOldPass(event.target.value)}
-                />
-                <input
-                  type="password"
-                  className="vault-enc-new-pass"
-                  placeholder="新密码（至少 6 位）"
-                  autoComplete="new-password"
-                  value={encNewPass}
-                  onChange={(event) => setEncNewPass(event.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn vault-enc-change"
-                  disabled={encBusy}
-                  onClick={() => void encChange()}
-                >
-                  修改密码
-                </button>
+                <span className="settings-inline vault-enc-inline">
+                  <input
+                    type="password"
+                    className="vault-enc-old-pass"
+                    placeholder="当前密码"
+                    autoComplete="off"
+                    value={encOldPass}
+                    onChange={(event) => setEncOldPass(event.target.value)}
+                  />
+                  <input
+                    type="password"
+                    className="vault-enc-new-pass"
+                    placeholder="新密码（至少 6 位）"
+                    autoComplete="new-password"
+                    value={encNewPass}
+                    onChange={(event) => setEncNewPass(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn vault-enc-change"
+                    disabled={encBusy}
+                    onClick={() => void encChange()}
+                  >
+                    修改密码
+                  </button>
+                </span>
               </Row>
               {encMsg && (
                 <p className={`settings-hint vault-enc-msg${encMsg.ok ? "" : " is-error"}`}>
@@ -2804,41 +2914,45 @@ export default function SettingsDialog({
                 label="恢复邮箱"
                 desc="绑定并验证后，忘记仓库密码可通过邮箱验证码重置（服务端托管恢复）。"
               >
-                <input
-                  type="email"
-                  className="vault-enc-email"
-                  placeholder="恢复邮箱地址"
-                  autoComplete="off"
-                  value={encEmail}
-                  onChange={(event) => setEncEmail(event.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn vault-enc-send-code"
-                  disabled={encEmailBusy}
-                  onClick={() => void encSendEmailCode()}
-                >
-                  {encEmailBusy ? "发送中…" : "发送验证码"}
-                </button>
+                <span className="settings-inline vault-enc-inline">
+                  <input
+                    type="email"
+                    className="vault-enc-email"
+                    placeholder="恢复邮箱地址"
+                    autoComplete="off"
+                    value={encEmail}
+                    onChange={(event) => setEncEmail(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn vault-enc-send-code"
+                    disabled={encEmailBusy}
+                    onClick={() => void encSendEmailCode()}
+                  >
+                    {encEmailBusy ? "发送中…" : "发送验证码"}
+                  </button>
+                </span>
               </Row>
               <Row label="邮箱验证码" desc="填写邮箱收到的 6 位验证码后点「绑定邮箱」。">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  className="vault-enc-email-code"
-                  placeholder="6 位验证码"
-                  autoComplete="off"
-                  value={encEmailCode}
-                  onChange={(event) => setEncEmailCode(event.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn vault-enc-bind-email"
-                  disabled={encEmailBusy}
-                  onClick={() => void encVerifyEmailCode()}
-                >
-                  绑定邮箱
-                </button>
+                <span className="settings-inline vault-enc-inline">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    className="vault-enc-email-code"
+                    placeholder="6 位验证码"
+                    autoComplete="off"
+                    value={encEmailCode}
+                    onChange={(event) => setEncEmailCode(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn vault-enc-bind-email"
+                    disabled={encEmailBusy}
+                    onClick={() => void encVerifyEmailCode()}
+                  >
+                    绑定邮箱
+                  </button>
+                </span>
               </Row>
               {encEmailMsg && (
                 <p className={`settings-hint vault-enc-msg${encEmailMsg.ok ? "" : " is-error"}`}>
@@ -2849,22 +2963,24 @@ export default function SettingsDialog({
                 label="关闭加密访问"
                 desc="需要当前仓库密码；关闭后本地内容按明文重新上传覆盖云端。"
               >
-                <input
-                  type="password"
-                  className="vault-enc-disable-pass"
-                  placeholder="当前密码"
-                  autoComplete="off"
-                  value={encDisablePass}
-                  onChange={(event) => setEncDisablePass(event.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn vault-enc-disable"
-                  disabled={encBusy}
-                  onClick={() => void encDisable()}
-                >
-                  关闭加密
-                </button>
+                <span className="settings-inline vault-enc-inline">
+                  <input
+                    type="password"
+                    className="vault-enc-disable-pass"
+                    placeholder="当前密码"
+                    autoComplete="off"
+                    value={encDisablePass}
+                    onChange={(event) => setEncDisablePass(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn vault-enc-disable"
+                    disabled={encBusy}
+                    onClick={() => void encDisable()}
+                  >
+                    关闭加密
+                  </button>
+                </span>
               </Row>
             </>
           )}
@@ -2876,15 +2992,153 @@ export default function SettingsDialog({
             label="云端网页端"
             desc={portalMsg ?? "在系统浏览器打开，用当前账号自动登录。"}
           >
-            <button
-              type="button"
-              className="btn"
-              disabled={portalBusy}
-              onClick={() => void openCloudPortal()}
-            >
-              {portalBusy ? "签发票据中…" : "打开网页端"}
-            </button>
+            <span className="settings-inline vault-enc-inline">
+              <button
+                type="button"
+                className="btn"
+                disabled={portalBusy}
+                onClick={() => void openCloudPortal()}
+              >
+                {portalBusy ? "签发票据中…" : "打开网页端"}
+              </button>
+            </span>
           </Row>
+          {/* 0.40.25 服务端邮件发送（SMTP）：管理员在软件内配置（存服务端，即时生效） */}
+          <Group>服务端邮件发送（SMTP · 恢复邮箱验证码用）</Group>
+          <p className="settings-hint vault-smtp-status">
+            {smtpView
+              ? smtpView.configured
+                ? `当前已配置：${smtpView.host}:${smtpView.port}（来源：${smtpView.source === "db" ? "软件内设置" : "服务器环境变量"}）`
+                : "当前未配置：配置后「绑定恢复邮箱 / 忘记仓库密码」的验证码才能发出"
+              : smtpLoaded
+                ? "未读取到服务端 SMTP 配置（需要管理员账号）"
+                : "读取服务端 SMTP 配置中…"}
+          </p>
+          <Row label="SMTP 服务器" desc="如 smtp.qq.com / smtp.163.com；端口与加密方式匹配（465=SSL，587=STARTTLS）。">
+            <span className="settings-inline vault-enc-inline">
+              <input
+                type="text"
+                className="vault-smtp-host"
+                placeholder="smtp.qq.com"
+                autoComplete="off"
+                value={smtpHost}
+                onChange={(event) => setSmtpHost(event.target.value)}
+              />
+              <input
+                type="number"
+                className="vault-smtp-port"
+                placeholder="465"
+                min={1}
+                max={65535}
+                value={smtpPort}
+                onChange={(event) => setSmtpPort(event.target.value)}
+              />
+            </span>
+          </Row>
+          <Row label="SMTP 账号" desc="发信邮箱账号（如 you@qq.com）。">
+            <span className="settings-inline vault-enc-inline">
+              <input
+                type="text"
+                className="vault-smtp-user"
+                placeholder="you@qq.com"
+                autoComplete="off"
+                value={smtpUser}
+                onChange={(event) => setSmtpUser(event.target.value)}
+              />
+            </span>
+          </Row>
+          <Row
+            label="SMTP 密码 / 授权码"
+            desc="QQ / 163 等邮箱填「授权码」；留空表示沿用已保存的密码（不回显）。"
+          >
+            <span className="settings-inline vault-enc-inline">
+              <input
+                type="password"
+                className="vault-smtp-pass"
+                placeholder={smtpView?.hasPassword ? "已保存（留空不修改）" : "授权码"}
+                autoComplete="new-password"
+                value={smtpPass}
+                onChange={(event) => setSmtpPass(event.target.value)}
+              />
+            </span>
+          </Row>
+          <Row label="发件人地址" desc="留空默认使用 SMTP 账号。">
+            <span className="settings-inline vault-enc-inline">
+              <input
+                type="email"
+                className="vault-smtp-from"
+                placeholder="留空默认用 SMTP 账号"
+                autoComplete="off"
+                value={smtpFrom}
+                onChange={(event) => setSmtpFrom(event.target.value)}
+              />
+            </span>
+          </Row>
+          <Row label="加密方式" desc="465 端口用 SSL；587 端口用 STARTTLS（二选一，SSL 优先）。">
+            <span className="settings-inline vault-enc-inline">
+              <label className="vault-smtp-check">
+                <input
+                  type="checkbox"
+                  className="vault-smtp-ssl"
+                  checked={smtpSsl}
+                  onChange={(event) => {
+                    setSmtpSsl(event.target.checked);
+                    if (event.target.checked) setSmtpStarttls(false);
+                  }}
+                />
+                SSL
+              </label>
+              <label className="vault-smtp-check">
+                <input
+                  type="checkbox"
+                  className="vault-smtp-starttls"
+                  checked={smtpStarttls}
+                  onChange={(event) => {
+                    setSmtpStarttls(event.target.checked);
+                    if (event.target.checked) setSmtpSsl(false);
+                  }}
+                />
+                STARTTLS
+              </label>
+            </span>
+          </Row>
+          <Row label="保存 SMTP 配置" desc="保存到服务端并立即生效（无需重启）；服务器地址留空保存 = 清除软件内配置（回落服务器环境变量）。">
+            <span className="settings-inline vault-enc-inline">
+              <button
+                type="button"
+                className="btn vault-smtp-save"
+                disabled={smtpBusy}
+                onClick={() => void smtpSave()}
+              >
+                {smtpBusy ? "保存中…" : "保存配置"}
+              </button>
+            </span>
+          </Row>
+          <Row label="测试发送" desc="用当前配置发一封测试邮件到收件邮箱（留空则用账号绑定的邮箱）。">
+            <span className="settings-inline vault-enc-inline">
+              <input
+                type="email"
+                className="vault-smtp-test-to"
+                placeholder="收件邮箱（默认账号邮箱）"
+                autoComplete="off"
+                value={smtpTestTo}
+                onChange={(event) => setSmtpTestTo(event.target.value)}
+              />
+              <button
+                type="button"
+                className="btn vault-smtp-test"
+                disabled={smtpBusy}
+                onClick={() => void smtpTest()}
+              >
+                发送测试
+              </button>
+            </span>
+          </Row>
+          {smtpMsg && (
+            <p className={`settings-hint vault-smtp-msg${smtpMsg.ok ? "" : " is-error"}`}>
+              {smtpMsg.text}
+            </p>
+          )}
         </section>
 
         <section className="settings-sec" data-sec="ai" style={{ display: searching || active === "ai" ? undefined : "none" }}>

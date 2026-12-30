@@ -92,6 +92,19 @@ const stub = {
   pushLog: [],
   keyUpdates: 0,
   codes: {},
+  // 0.40.25 服务端 SMTP 配置（管理员接口）
+  smtp: {
+    configured: false,
+    source: "none",
+    host: "",
+    port: 465,
+    username: "",
+    from: "",
+    ssl: true,
+    starttls: false,
+    password: "",
+    lastTestTo: "",
+  },
 };
 const bump = () => {
   stub.vault.version += 1;
@@ -283,6 +296,62 @@ function handle(req, res, body) {
     }
     stub.keyUpdates += 1;
     return ok(res, { encrypted: true, keyBlob: kb });
+  }
+
+  // ---- 服务端 SMTP 配置（管理员，0.40.25）
+  if (pathname === "/api/v1/admin/smtp" && method === "GET") {
+    const s = stub.smtp;
+    return ok(res, {
+      configured: s.configured,
+      source: s.source,
+      host: s.host,
+      port: s.port,
+      username: s.username,
+      from: s.from,
+      ssl: s.ssl,
+      starttls: s.starttls,
+      hasPassword: s.password.length > 0,
+    });
+  }
+  if (pathname === "/api/v1/admin/smtp" && method === "PUT") {
+    const j = JSON.parse(body.toString("utf8") || "{}");
+    const s = stub.smtp;
+    const host = String(j.host ?? "").trim();
+    if (!host) {
+      s.configured = false;
+      s.source = "none";
+      s.host = "";
+      s.password = "";
+      return ok(res, { configured: false, source: "none", host: "", port: 465, username: "", from: "", ssl: true, starttls: false, hasPassword: false });
+    }
+    s.configured = true;
+    s.source = "db";
+    s.host = host;
+    s.port = Number(j.port) || 465;
+    s.username = String(j.username ?? "");
+    s.from = String(j.from ?? "") || s.username;
+    s.ssl = j.ssl !== false;
+    s.starttls = !!j.starttls;
+    if (typeof j.password === "string" && j.password) s.password = j.password;
+    return ok(res, {
+      configured: true,
+      source: "db",
+      host: s.host,
+      port: s.port,
+      username: s.username,
+      from: s.from,
+      ssl: s.ssl,
+      starttls: s.starttls,
+      hasPassword: s.password.length > 0,
+    });
+  }
+  if (pathname === "/api/v1/admin/smtp/test" && method === "POST") {
+    const j = JSON.parse(body.toString("utf8") || "{}");
+    const to = String(j.to ?? "").trim();
+    if (!stub.smtp.configured) return fail(res, 503, "服务端尚未配置邮件发送（SMTP），无法发送验证码");
+    if (!to.includes("@")) return fail(res, 400, "请填写测试收件邮箱");
+    stub.smtp.lastTestTo = to;
+    return ok(res, { sent: true, to: maskEmail(to) });
   }
 
   // ---- 当前用户 / 邮箱绑定 / 托管恢复
@@ -520,6 +589,44 @@ try {
 
   const settingsOk = await openSettingsSync();
   check(settingsOk, "打开设置 → 云同步");
+
+  // 0.40.25 服务端 SMTP 软件内配置（管理员）
+  const smtpLoaded = await waitFor(
+    `(document.querySelector(".vault-smtp-status")?.textContent ?? "").includes("未配置")`,
+    6000,
+  );
+  check(!!smtpLoaded, "设置页读取并显示服务端 SMTP 状态（未配置）");
+  await setInput(".vault-smtp-host", "smtp.example.test");
+  await setInput(".vault-smtp-user", "bot@example.test");
+  await setInput(".vault-smtp-pass", "app-password");
+  await setInput(".vault-smtp-from", "bot@example.test");
+  check(await click(".vault-smtp-save"), "点击「保存配置」");
+  const smtpSaved = await waitUntil(
+    () => stub.smtp.configured && stub.smtp.host === "smtp.example.test" && stub.smtp.password === "app-password",
+    8000,
+    "PUT /admin/smtp",
+  );
+  check(!!smtpSaved, "软件内保存 SMTP 配置到服务端（host/账号/授权码）");
+  const smtpSavedMsg = await waitFor(
+    `(document.querySelector(".vault-smtp-msg")?.textContent ?? "").includes("已保存")`,
+    5000,
+  );
+  const smtpStatusText = await evaluate(`document.querySelector(".vault-smtp-status")?.textContent ?? ""`);
+  check(
+    !!smtpSavedMsg && smtpStatusText.includes("smtp.example.test:465") && smtpStatusText.includes("软件内设置"),
+    "保存后立即显示已配置状态（软件内设置）",
+    smtpStatusText,
+  );
+  await setInput(".vault-smtp-test-to", "ops@example.test");
+  check(await click(".vault-smtp-test"), "点击「发送测试」");
+  const smtpTested = await waitUntil(() => stub.smtp.lastTestTo === "ops@example.test", 6000, "POST /admin/smtp/test");
+  check(!!smtpTested, "测试邮件请求到达服务端（收件 ops@example.test）");
+  const smtpTestMsg = await waitFor(
+    `(document.querySelector(".vault-smtp-msg")?.textContent ?? "").includes("测试邮件已发送")`,
+    5000,
+  );
+  check(!!smtpTestMsg, "界面反馈测试邮件已发送");
+
   await setInput(".vault-enc-pass", "pass123456");
   await setInput(".vault-enc-pass2", "pass123456");
   check(await click(".vault-enc-enable"), "点击「开启加密访问」");
@@ -541,6 +648,44 @@ try {
   check(readLocal("hello.md").trim() === HELLO_TEXT.trim(), "本地磁盘 hello.md 仍为明文");
   const settingsShowsOn = await waitFor(`!!document.querySelector(".vault-enc-on")`, 5000);
   check(!!settingsShowsOn, "设置页显示「已开启加密访问」");
+  if (process.env.QN_SHOT_DIR) {
+    // 可选截图（布局回归人工核对用；不设 QN_SHOT_DIR 不产出文件）
+    try {
+      await evaluate(
+        `(() => { document.querySelector(".vault-enc-on")?.scrollIntoView({ block: "start" }); return true; })()`,
+      );
+      await sleep(350);
+      const shot = await cdp("Page.captureScreenshot", { format: "png" });
+      writeFileSync(join(process.env.QN_SHOT_DIR, "settings-enc.png"), Buffer.from(shot.data, "base64"));
+      await evaluate(
+        `(() => { document.querySelector(".vault-smtp-status")?.scrollIntoView({ block: "start" }); return true; })()`,
+      );
+      await sleep(350);
+      const shot2 = await cdp("Page.captureScreenshot", { format: "png" });
+      writeFileSync(join(process.env.QN_SHOT_DIR, "settings-smtp.png"), Buffer.from(shot2.data, "base64"));
+    } catch {}
+  }
+  // 0.40.25 布局修复：多个输入/按钮包进 .settings-inline 同排、按钮尺寸紧凑
+  const layout = await evaluate(
+    `(() => {
+      const old = document.querySelector(".vault-enc-old-pass");
+      const neu = document.querySelector(".vault-enc-new-pass");
+      const btn = document.querySelector(".vault-enc-change");
+      if (!old || !neu || !btn) return null;
+      const top = (el) => Math.round(el.getBoundingClientRect().top);
+      return {
+        sameLine: Math.abs(top(old) - top(btn)) <= 2 && Math.abs(top(neu) - top(btn)) <= 2,
+        inInline: !!btn.closest(".settings-inline.vault-enc-inline") && !!old.closest(".settings-inline.vault-enc-inline"),
+        btnH: Math.round(btn.getBoundingClientRect().height),
+        oldW: Math.round(old.getBoundingClientRect().width),
+      };
+    })()`,
+  );
+  check(
+    !!layout && layout.sameLine && layout.inInline && layout.btnH <= 34 && layout.oldW <= 200,
+    "加密设置行控件同排且按钮/输入框尺寸紧凑",
+    JSON.stringify(layout),
+  );
 
   // 用密码从 keyBlob 解出 DEK，验证云端密文内容
   const oldKeyBlob = stub.vault.keyBlob;

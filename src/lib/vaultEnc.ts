@@ -272,3 +272,40 @@ export function verifyRecoveryCode(creds: CloudCreds, vaultName: string, code: s
     code,
   });
 }
+
+// ------------------------------------------------------------ 服务端 SMTP 配置（管理员，0.40.25）
+
+/** 服务端邮件发送（SMTP）配置视图：密码不回显（只有 hasPassword）。 */
+export interface SmtpSettingsView {
+  configured: boolean;
+  source: "db" | "env" | "none";
+  host: string;
+  port: number;
+  username: string;
+  from: string;
+  ssl: boolean;
+  starttls: boolean;
+  hasPassword: boolean;
+}
+
+export interface SmtpSettingsPatch {
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  from: string;
+  ssl: boolean;
+  starttls: boolean;
+}
+
+export function getSmtpSettings(creds: CloudCreds) {
+  return cloudJson<SmtpSettingsView>(creds, "GET", "/api/v1/admin/smtp");
+}
+
+export function putSmtpSettings(creds: CloudCreds, body: SmtpSettingsPatch) {
+  return cloudJson<SmtpSettingsView>(creds, "PUT", "/api/v1/admin/smtp", body);
+}
+
+export function testSmtpSettings(creds: CloudCreds, to: string) {
+  return cloudJson<{ sent: boolean; to: string }>(creds, "POST", "/api/v1/admin/smtp/test", { to });
+}
