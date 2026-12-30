@@ -187,6 +187,10 @@ echo "=== 18p/27 OCR 中文空格规范化（0.40.12） ==="
 node --experimental-strip-types --no-warnings scripts/verify-ocr-text.mjs
 
 echo
+echo "=== 18q/28 仓库加密访问纯格式层（0.40.24：信封/keyBlob/AAD/附件魔数/状态字段） ==="
+node --experimental-strip-types --no-warnings scripts/verify-vault-enc.mjs
+
+echo
 echo "=== 27/27 比对基线：确认文件未被改动 ==="
 bash scripts/verify-roundtrip.sh check "$VAULT"
 

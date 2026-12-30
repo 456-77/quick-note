@@ -277,6 +277,12 @@ export interface Settings {
    */
   aiVisionSystemPrompt: string;
   /**
+   * 加密仓库的自动锁定（0.40.24 仓库加密访问）：在加密仓库里无操作超过这么多分钟
+   * 就自动锁定（清掉内存里的解码密钥，回到解锁界面）。默认 10 分钟；0 = 关闭无操作自动锁。
+   * 系统锁屏/休眠始终会锁定（不受此设置影响）。
+   */
+  vaultLockTimeoutMin: number;
+  /**
    * 代码块自动换行（0.39.32 用户需求「对于代码块，添加一个选项切换自动换行，
    * 默认是自动换行；当不是自动换行时，底部有滑杆直接左右滑动展示内容」）。
    * true=折行（历史行为）；false=不折行，代码块超宽时横向滚动。
@@ -411,6 +417,7 @@ export const DEFAULTS: Settings = {
   codeBlockFontSize: 14,
   mobileFontScale: 1,
   updateChannel: "stable",
+  vaultLockTimeoutMin: 10,
 };
 
 function load(): Settings {
@@ -447,16 +454,22 @@ function migrateSettings(merged: Settings): Settings {
     : 0;
   const rawSteps = Number(merged.aiAgentMaxSteps);
   const maxSteps = Number.isFinite(rawSteps) ? Math.min(10000, Math.max(0, Math.trunc(rawSteps))) : 0;
+  const rawLockMin = Number(merged.vaultLockTimeoutMin);
+  const lockMin = Number.isFinite(rawLockMin)
+    ? Math.min(1440, Math.max(0, Math.trunc(rawLockMin)))
+    : 10;
   const normalized =
     headLines === merged.tagScanHeadLines &&
     archiveDays === merged.captureAutoArchiveDays &&
-    maxSteps === merged.aiAgentMaxSteps
+    maxSteps === merged.aiAgentMaxSteps &&
+    lockMin === merged.vaultLockTimeoutMin
       ? merged
       : {
           ...merged,
           tagScanHeadLines: headLines,
           captureAutoArchiveDays: archiveDays,
           aiAgentMaxSteps: maxSteps,
+          vaultLockTimeoutMin: lockMin,
         };
   return migrateQuicknoteDir(migrateAiProviderLegacy(migrateOpenNoteMode(normalized)));
 }

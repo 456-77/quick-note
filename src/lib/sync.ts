@@ -79,6 +79,31 @@ export interface SyncDeviceState {
    * 扣住的文件当成普通本地修改推上去，裁决就失去意义了。
    */
   pendingConflicts: PendingConflict[];
+  /**
+   * 0.40.24「仓库加密访问」：该仓库已开启云端端到端加密。
+   * 开启后正文与附件都以密文（信封 / QNC1 分块）上传，服务端只收密文。
+   * 换仓库时与游标一起重置（见 adaptStateToVault）。
+   */
+  encrypted: boolean;
+  /**
+   * 云端密钥包（客户端密码派生 KEK 包裹 DEK 的 JSON）的本地缓存：解锁时用密码
+   * 解开它得到 DEK；空串表示还没从云端拉过（解锁时补拉）。**本身是加密的**，可落盘。
+   */
+  vaultKeyBlob: string;
+  /**
+   * 附件 path -> 上次同步时**云端密文**的 SHA-256。加密模式下 AES-GCM 每次随机 IV，
+   * 同一明文每次加密的密文都不同——本地明文 sha（attachmentHashes）无法与云端密文
+   * sha（pull 下发/ETag）直接比较，改用这张表判断「云端是否变了」。非加密模式也记录
+   *（=明文 sha），便于开启/关闭加密时切换口径。
+   */
+  attachmentCloudHashes: Record<string, string>;
+  /**
+   * 一次性「全部重新上传」标记（0.40.24 开启/关闭加密时置位）：哈希照旧保留
+   *（冲突判定不受影响），但扫描把范围内所有文件/附件都排进上传队列、doFlush 也
+   * 不因「哈希一致」跳过——让云端内容整体换成密文（或关闭后换回明文）。一轮成功
+   * 同步完成后自动清除（见 SyncEngine.syncNow）。不跨仓库（adaptStateToVault 重置）。
+   */
+  rescanAll: boolean;
 }
 
 /** 一条等待用户裁决的同步冲突。`remoteContent` 为 null 表示云端已删除（选云端 = 删本地）。 */
@@ -107,6 +132,10 @@ export const DEFAULT_SYNC_STATE: SyncDeviceState = {
   refreshToken: "",
   pendingConflicts: [],
   enabledByVault: {},
+  encrypted: false,
+  vaultKeyBlob: "",
+  attachmentCloudHashes: {},
+  rescanAll: false,
 };
 
 /** 仓库路径的归一化键：分隔符统一、去尾分隔符、忽略大小写（Windows 盘符/目录大小写不稳）。 */
@@ -170,6 +199,12 @@ export function adaptStateToVault(state: SyncDeviceState, vault: string): SyncDe
     attachmentStamps: {},
     lastSyncAt: 0,
     pendingConflicts: [],
+    // 0.40.24：加密状态与密钥包属于具体仓库，换仓库必须清掉（否则会拿旧仓库的
+    // 密钥包/加密标记去解锁或加密新仓库——与 vaultName 同一个「不能跨仓库」教训）
+    encrypted: false,
+    vaultKeyBlob: "",
+    attachmentCloudHashes: {},
+    rescanAll: false,
   };
 }
 
@@ -204,6 +239,10 @@ export function normalizeSyncState(raw: Partial<SyncDeviceState> | null | undefi
             (typeof item.remoteContent === "string" || item.remoteContent === null),
         )
       : [],
+    encrypted: raw?.encrypted === true,
+    vaultKeyBlob: typeof raw?.vaultKeyBlob === "string" ? raw.vaultKeyBlob : "",
+    attachmentCloudHashes: { ...(raw?.attachmentCloudHashes ?? {}) },
+    rescanAll: raw?.rescanAll === true,
   };
 }
 

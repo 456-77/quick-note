@@ -63,7 +63,7 @@ export interface HttpResponse {
 }
 
 export interface HttpRequestOptions {
-  method: "GET" | "POST" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "DELETE";
   url: string;
   headers?: { name: string; value: string }[];
   /** JSON 等文本请求体。 */

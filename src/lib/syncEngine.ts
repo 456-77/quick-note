@@ -56,7 +56,8 @@ import {
   type HttpResponse,
 } from "./api.ts";
 import { TODO_SYNC_PATH } from "./todos.ts";
-import { sha256Hex } from "./hash.ts";
+import { sha256Hex, sha256HexBytes } from "./hash.ts";
+import { isQnc1Bytes, parseEnvelope } from "./vaultEncFormat.ts";
 import {
   ATTACHMENT_FOLLOWUP_MS,
   MAX_BATCH,
@@ -150,7 +151,33 @@ export interface SyncHost {
   onConflicts(items: PendingConflict[], at: number): void;
   /** 持久化同步状态（含游标与各文件哈希）。 */
   persist(state: SyncDeviceState): Promise<void>;
+  /**
+   * 0.40.24 仓库加密访问：拉取发现云端记录是密文信封但本机还不知道仓库已加密
+   *（典型：另一台设备刚开启加密，本机 state.encrypted 还是 false）——请求宿主去
+   * 云端核对 vault-key 并进入锁定/解锁流程。引擎本轮中止、不推进游标。
+   */
+  onEncryptionRequired?(): void;
 }
+
+/**
+ * 0.40.24 仓库加密访问：同步引擎的加解密钩子（宿主用 vaultEnc 的 Rust 命令实现）。
+ * 密钥（DEK）由宿主在解锁后放在内存里；`key()` 返回 null = 未解锁。
+ */
+export interface SyncCrypto {
+  /** 当前解锁的 DEK（base64）；未解锁/锁定为 null。 */
+  key(): string | null;
+  /** 正文明文 → 密文信封字符串。 */
+  encryptText(path: string, plain: string): Promise<string>;
+  /** 密文信封字符串 → 明文。 */
+  decryptText(path: string, envelope: string): Promise<string>;
+  /** 附件（文件内容 base64）→ 密文 base64 + 密文 sha256。 */
+  encryptBytes(path: string, plainBase64: string): Promise<{ ct: string; sha256: string }>;
+  /** 附件密文 base64 → 明文 base64。 */
+  decryptBytes(path: string, cipherBase64: string): Promise<string>;
+}
+
+/** 加密仓库单条信封上限（与 daily-sync VaultCrypto.MAX_ENCRYPTED_CONTENT_CHARS 一致）。 */
+const MAX_ENCRYPTED_CONTENT_CHARS = 12_000_000;
 
 export class SyncEngine {
   private readonly vault: string;
@@ -203,6 +230,8 @@ export class SyncEngine {
   private reportedSkips = new Set<string>();
   /** 附件下载失败已报过横幅的路径（0.39.4）：连续多轮失败只报一次，成功即复位。 */
   private reportedDownloadFails = new Set<string>();
+  /** 0.40.24：加密记录解密失败/缺少密钥已提示过的路径（每路径只报一次）。 */
+  private reportedDecryptFails = new Set<string>();
   /**
    * 超过单文件上限的附件：path -> `${mtime}:${size}`。只存内存（重启后重查一遍、
    * 重报一次横幅，属可接受代价）——超限文件哈希永远记不进 attachmentHashes，
@@ -222,16 +251,28 @@ export class SyncEngine {
   /** 待裁决冲突扣住的路径：推送扫描与 doFlush 都跳过，防止未裁决就被自动覆盖云端。 */
   private readonly conflictHold: Set<string>;
 
+  /** 0.40.24 仓库加密访问：加解密钩子（未开启加密的仓库不传）。 */
+  private readonly crypto?: SyncCrypto;
+  /**
+   * 即使本地哈希与上次同步一致也要重新上传的路径（明文遗留转密文 / 旧密文转明文）：
+   * 普通笔记用 path，附件用 `att:${path}`。doFlush / uploadAttachment 的「哈希没变
+   * 就跳过」判断要放行它们，上传成功后移除。
+   */
+  private readonly forceEncryptPaths = new Set<string>();
+  /** 已经上报过「云端是密文、本机未加密」的轮次去重。 */
+  private encryptionRequiredReported = false;
+
   constructor(
     vault: string,
     state: SyncDeviceState,
     host: SyncHost,
-    options: { virtualOnly?: boolean } = {},
+    options: { virtualOnly?: boolean; crypto?: SyncCrypto } = {},
   ) {
     this.vault = vault;
     this.state = state;
     this.host = host;
     this.virtualOnly = options.virtualOnly ?? false;
+    this.crypto = options.crypto;
     this.conflictHold = new Set((state.pendingConflicts ?? []).map((item) => item.path));
   }
 
@@ -297,6 +338,7 @@ export class SyncEngine {
     this.state.cursor = 0;
     this.state.hashes = {};
     this.state.attachmentHashes = {};
+    this.state.attachmentCloudHashes = {};
     this.healNextPull = true;
     this.host.onNotice("云同步：已重置同步状态，正在全量对账（本地有云端没有的内容会重新上传，可能需要几轮）");
     void this.syncNow("manual");
@@ -370,6 +412,15 @@ export class SyncEngine {
       }
       return;
     }
+    // 0.40.24：加密仓库必须解锁后才能同步（没有 DEK 既不能加密上传也不能解密拉取）。
+    // 正常情况下锁定时宿主不建引擎；这里是兜底（宿主仍持有旧引擎时）。
+    if (this.state.encrypted && !this.crypto?.key()) {
+      this.host.onStatus("off");
+      if (trigger === "manual") {
+        this.host.onNotice("云同步：仓库已开启加密访问，请先解锁后再同步", "error");
+      }
+      return;
+    }
     if (this.syncing) {
       this.rerun = true;
       return;
@@ -390,6 +441,8 @@ export class SyncEngine {
         await this.scanLocalFiles();
       }
       await this.doFlush();
+      // 0.40.24：开启/关闭加密后的「全部重新上传」一轮成功完成——清掉一次性标记
+      if (this.state.rescanAll) this.state.rescanAll = false;
       this.state.lastSyncAt = Date.now();
       this.lastErrorNotice = "";
       this.lastRoundError = null;
@@ -493,7 +546,7 @@ export class SyncEngine {
     const result = await syncScan(this.vault, this.state.scope, this.host.getFolder());
     for (const file of result.files) {
       if (this.conflictHold.has(file.path)) continue; // 冲突待裁决，不自动推
-      if (this.state.hashes[file.path] !== file.syncSha256) {
+      if (this.state.hashes[file.path] !== file.syncSha256 || this.state.rescanAll) {
         this.dirty.set(file.path, "mod");
       }
     }
@@ -573,10 +626,11 @@ export class SyncEngine {
         continue;
       }
       const known = this.state.attachmentHashes[item.path];
-      if (this.state.attachmentStamps[item.path] === stamp && known !== undefined) continue;
+      const rescanAll = this.state.rescanAll;
+      if (!rescanAll && this.state.attachmentStamps[item.path] === stamp && known !== undefined) continue;
       const content = await readBinary(this.vault, item.path);
       this.state.attachmentStamps[item.path] = stamp;
-      if (known !== content.sha256) this.dirtyAttachments.set(item.path, "mod");
+      if (rescanAll || known !== content.sha256) this.dirtyAttachments.set(item.path, "mod");
     }
 
     // 本地缺的：记下名字与来源，flush 阶段按名去云端问（这是附件拉下来的主通道）
@@ -633,16 +687,24 @@ export class SyncEngine {
         const virtualContent = this.host.getVirtualFiles()[path];
         if (virtualContent !== undefined) {
           const virtualHash = await sha256Hex(virtualContent);
-          if (this.state.hashes[path] === virtualHash) {
+          if (
+            this.state.hashes[path] === virtualHash &&
+            !this.forceEncryptPaths.has(path) &&
+            !this.state.rescanAll
+          ) {
             this.dirty.delete(path);
             continue;
           }
+          // 0.40.24 加密仓库：推送前把明文加密成密文信封（哈希仍按本地明文记）
+          const payload = this.state.encrypted
+            ? await this.crypto!.encryptText(path, virtualContent)
+            : virtualContent;
           // 预算已满且本批已有内容：留给下一批（dirty 不清，下一轮继续）
-          if (items.length > 0 && batchChars + virtualContent.length > MAX_BATCH_CHARS) break;
-          batchChars += virtualContent.length;
+          if (items.length > 0 && batchChars + payload.length > MAX_BATCH_CHARS) break;
+          batchChars += payload.length;
           // 拉取阶段的 mergeVirtualFile 已经把云端内容并进本地，
           // 所以这里推的就是合并结果（同时含两侧改动），不再需要「云端更新就跳过」
-          items.push({ path, content: virtualContent, deleted: false, hash: virtualHash });
+          items.push({ path, content: payload, deleted: false, hash: virtualHash });
           batchPaths.push(path);
           continue;
         }
@@ -653,7 +715,7 @@ export class SyncEngine {
           batchPaths.push(path);
           continue;
         }
-        if (note.content.length > MAX_CONTENT_CHARS) {
+        if (!this.state.encrypted && note.content.length > MAX_CONTENT_CHARS) {
           this.host.onNotice(
             `云同步：${path} 超过 ${MAX_CONTENT_CHARS / 1024 / 1024}MB 上限，本条已跳过`,
             "error",
@@ -661,13 +723,29 @@ export class SyncEngine {
           this.dirty.delete(path);
           continue;
         }
-        if (this.state.hashes[path] === note.syncSha256) {
+        if (
+          this.state.hashes[path] === note.syncSha256 &&
+          !this.forceEncryptPaths.has(path) &&
+          !this.state.rescanAll
+        ) {
           this.dirty.delete(path); // 与上次同步一致，无需上传
           continue;
         }
-        if (items.length > 0 && batchChars + note.content.length > MAX_BATCH_CHARS) break;
-        batchChars += note.content.length;
-        items.push({ path, content: note.content, deleted: false, hash: note.syncSha256 });
+        // 加密仓库：明文 → 密文信封（AES-GCM，base64 膨胀约 1/3，按密文长度计预算/上限）
+        const payload = this.state.encrypted
+          ? await this.crypto!.encryptText(path, note.content)
+          : note.content;
+        if (this.state.encrypted && payload.length > MAX_ENCRYPTED_CONTENT_CHARS) {
+          this.host.onNotice(
+            `云同步：${path} 加密后超过单条上限（约 ${Math.floor(MAX_ENCRYPTED_CONTENT_CHARS / 1_400_000)}MB 原文），本条已跳过`,
+            "error",
+          );
+          this.dirty.delete(path);
+          continue;
+        }
+        if (items.length > 0 && batchChars + payload.length > MAX_BATCH_CHARS) break;
+        batchChars += payload.length;
+        items.push({ path, content: payload, deleted: false, hash: note.syncSha256 });
         batchPaths.push(path);
       }
       if (items.length === 0) break;
@@ -678,7 +756,10 @@ export class SyncEngine {
       });
       for (const it of items) {
         if (it.deleted) delete this.state.hashes[it.path];
-        else this.state.hashes[it.path] = it.hash as string;
+        else {
+          this.state.hashes[it.path] = it.hash as string;
+          this.forceEncryptPaths.delete(it.path);
+        }
       }
       for (const path of batchPaths) this.dirty.delete(path);
     }
@@ -723,6 +804,7 @@ export class SyncEngine {
         this.state.cursor = 0;
         this.state.hashes = {};
         this.state.attachmentHashes = {};
+        this.state.attachmentCloudHashes = {};
         this.host.onNotice(
           `云同步：检测到云端仓库被重建（版本号从 ${staleCursor} 回退到 ${data.vaultVersion}），已重置本机同步状态并全量对账`,
           "error",
@@ -752,6 +834,22 @@ export class SyncEngine {
       since = next;
     }
 
+    // 0.40.24 加密仓库协商：拉到的记录里有密文信封、而本机还是「未加密」状态且没有
+    // 解密密钥（典型：另一台设备刚开启加密）——通知宿主去云端核对 vault-key 并进入
+    // 锁定/解锁流程。本轮中止且**不推进游标**（解锁后会重新拉到这些记录）。
+    if (!this.state.encrypted && !this.crypto?.key()) {
+      const hasEnvelope = [...applied.values()].some(
+        (record) => !record.deleted && parseEnvelope(record.content) !== null,
+      );
+      if (hasEnvelope) {
+        if (!this.encryptionRequiredReported) {
+          this.encryptionRequiredReported = true;
+          this.host.onEncryptionRequired?.();
+        }
+        return;
+      }
+    }
+
     // 附件先落地再落正文：正文里的 ![[图]] 一出现就该有图可看，不用等下一轮
     if (!this.virtualOnly) {
       for (const attachment of appliedAttachments.values()) {
@@ -763,6 +861,13 @@ export class SyncEngine {
     }
     this.reportConflicts();
     this.state.cursor = finalCursor;
+  }
+
+  /** 加密仓库里遇到明文遗留（开启加密前推上云的旧记录）：强制再推一次让云端变密文。 */
+  private forceReupload(path: string): void {
+    if (!this.state.encrypted) return;
+    this.forceEncryptPaths.add(path);
+    this.dirty.set(path, "mod");
   }
 
   /**
@@ -782,9 +887,50 @@ export class SyncEngine {
     // daily-sync-todos.json 杂散文件，下一轮又被孤儿附件通道搬上云——清单里
     // 没有这个名字就忽略，绝不写文件。
     if (record.path === TODO_SYNC_PATH && !this.virtualPaths.has(record.path)) return;
+
+    // 0.40.24 仓库加密访问：记录内容可能是密文信封（加密仓库 / 关闭加密后的旧密文残留），
+    // 也可能是开启加密前的遗留明文。信封 → 用当前 DEK 解密成明文再走既有决策；
+    // 没有密钥（未解锁/旧密文残留）→ 跳过并提示一次，不覆盖本地。
+    let content = record.content;
+    let forcePushBack = false;
+    if (!record.deleted) {
+      const envelope = parseEnvelope(content);
+      if (envelope) {
+        const key = this.crypto?.key() ?? null;
+        if (!key) {
+          // 非加密模式下的旧密文残留（关闭加密后云端尚未覆盖的旧版本）：静默跳过
+          if (this.state.encrypted && !this.reportedDecryptFails.has(record.path)) {
+            this.reportedDecryptFails.add(record.path);
+            this.host.onNotice(
+              `云同步：${record.path} 是加密内容，当前未解锁或缺少密钥，已跳过（解锁后会自动拉取）`,
+              "error",
+            );
+          }
+          return;
+        }
+        try {
+          content = await this.crypto!.decryptText(record.path, content);
+        } catch (e) {
+          if (!this.reportedDecryptFails.has(record.path)) {
+            this.reportedDecryptFails.add(record.path);
+            this.host.onNotice(
+              `云同步：解密 ${record.path} 失败（${e instanceof Error ? e.message : String(e)}），已跳过`,
+              "error",
+            );
+          }
+          return;
+        }
+      } else if (this.state.encrypted) {
+        // 加密仓库里出现明文（开启加密前推上云的遗留 / 旧客户端）：按明文应用，
+        // 并强制加密回推覆盖云端（forceEncryptPaths 让 doFlush 跳过「哈希一致」判断）
+        forcePushBack = true;
+      }
+    }
+
     if (this.virtualPaths.has(record.path)) {
       if (record.deleted) return;
-      if (this.host.mergeVirtualFile(record.path, record.content)) {
+      if (this.host.mergeVirtualFile(record.path, content) || forcePushBack) {
+        if (forcePushBack) this.forceReupload(record.path);
         // 合并改动了本地 → 本轮 doFlush 会把它推回去，让其他设备也拿到合并结果
         this.dirty.set(record.path, "mod");
       }
@@ -803,7 +949,7 @@ export class SyncEngine {
     }
     if (record.deleted) delete this.state.hashes[record.path];
 
-    const remoteHash = record.deleted ? null : await sha256Hex(record.content);
+    const remoteHash = record.deleted ? null : await sha256Hex(content);
     const action = decideRecord({
       remoteDeleted: record.deleted,
       remoteHash,
@@ -814,6 +960,7 @@ export class SyncEngine {
     switch (action) {
       case "noop-identical":
         if (remoteHash !== null) this.state.hashes[record.path] = remoteHash;
+        if (forcePushBack) this.forceReupload(record.path);
         return;
       case "adopt-remote":
       case "create-local": {
@@ -821,13 +968,14 @@ export class SyncEngine {
         // 保留它比抹掉它对本地字节更不具破坏性（新建的文件自然没有 BOM）。
         const hasBom = action === "adopt-remote" ? (note?.hasBom ?? false) : false;
         try {
-          await writeNote(this.vault, record.path, record.content, hasBom);
+          await writeNote(this.vault, record.path, content, hasBom);
         } catch (e) {
           // 同路径被目录占用之类：跳过并说明，不要让整轮同步失败
           this.host.onNotice(`云同步：写入 ${record.path} 失败（${e}）`, "error");
           return;
         }
         this.state.hashes[record.path] = remoteHash as string;
+        if (forcePushBack) this.forceReupload(record.path);
         return;
       }
       case "delete-local": {
@@ -842,6 +990,7 @@ export class SyncEngine {
         // 云端就是自己上次推的版本、本地又改了：不是冲突。扫描排下的推送
         // 队列原样保留，doFlush 照常推（0.39.20：此前这条路径落进 keep-local
         // 被冲突扣住，批量轮第二条速记起永远推不出去）
+        if (forcePushBack) this.forceReupload(record.path);
         return;
       case "keep-local":
       case "resurrect-local": {
@@ -849,7 +998,7 @@ export class SyncEngine {
         this.enqueueConflict({
           path: record.path,
           kind: "note",
-          remoteContent: record.deleted ? null : record.content,
+          remoteContent: record.deleted ? null : content,
         });
         return;
       }
@@ -928,8 +1077,8 @@ export class SyncEngine {
   private async fetchAttachment(path: string): Promise<void> {
     // 同一轮里 applyAttachment 可能刚把它补下来，别再下一次
     if (await this.pathExists(path)) return;
-    const bytes = await this.downloadAttachment(path);
-    if (bytes) await this.saveAttachmentBytes(path, bytes);
+    const got = await this.downloadAttachment(path);
+    if (got) await this.saveAttachmentBytes(path, got.bytes, got.cloudSha);
   }
 
   /** 上传单个附件。与正文同样的幂等姿势：哈希一致就不发请求。 */
@@ -952,19 +1101,30 @@ export class SyncEngine {
       return;
     }
     this.state.attachmentStamps[path] = attachmentStamp(content.modified, content.size);
-    if (this.state.attachmentHashes[path] === content.sha256) return;
-    await this.attachmentRequest(
-      "POST",
-      `&path=${encodeURIComponent(path)}`,
-      content.base64,
-    );
-    this.state.attachmentHashes[path] = content.sha256;
+    const forceKey = `att:${path}`;
+    const force = this.forceEncryptPaths.has(forceKey);
+    if (this.state.attachmentHashes[path] === content.sha256 && !force && !this.state.rescanAll) return;
+    if (this.state.encrypted) {
+      // 0.40.24：附件先加密成 QNC1 分块密文再上传；attachmentHashes 记本地明文 sha，
+      // attachmentCloudHashes 记云端密文 sha（applyAttachmentEncrypted 比云端是否变化用）
+      const enc = await this.crypto!.encryptBytes(path, content.base64);
+      await this.attachmentRequest("POST", `&path=${encodeURIComponent(path)}`, enc.ct);
+      this.state.attachmentHashes[path] = content.sha256;
+      this.state.attachmentCloudHashes[path] = enc.sha256;
+    } else {
+      await this.attachmentRequest("POST", `&path=${encodeURIComponent(path)}`, content.base64);
+      this.state.attachmentHashes[path] = content.sha256;
+      this.state.attachmentCloudHashes[path] = content.sha256;
+    }
+    this.forceEncryptPaths.delete(forceKey);
   }
 
   private async deleteAttachment(path: string): Promise<void> {
     await this.attachmentRequest("DELETE", `&path=${encodeURIComponent(path)}`);
     delete this.state.attachmentHashes[path];
+    delete this.state.attachmentCloudHashes[path];
     delete this.state.attachmentStamps[path];
+    this.forceEncryptPaths.delete(`att:${path}`);
   }
 
   // ------------------------------------------------------------ 冲突裁决
@@ -1062,11 +1222,17 @@ export class SyncEngine {
     // 0.39.3：库内配置等「不该走附件通道」的路径，云端可能还留着旧版客户端传的
     // 记录——拉取侧同样按判定拦一道，否则历史记录会在下一轮整文件覆盖本地。
     if (!isAttachmentPath(rec.path)) return;
+    if (this.state.encrypted) {
+      // 0.40.24：加密仓库的附件元数据用密文 sha 判定云端是否变化（见 applyAttachmentEncrypted）
+      await this.applyAttachmentEncrypted(rec, await this.pathExists(rec.path));
+      return;
+    }
     const exists = await this.pathExists(rec.path);
     const knownHash = this.state.attachmentHashes[rec.path];
 
     if (rec.deleted) {
       delete this.state.attachmentHashes[rec.path];
+      delete this.state.attachmentCloudHashes[rec.path];
       delete this.state.attachmentStamps[rec.path];
       if (exists) {
         // 附件没有"内容哈希即本地哈希"的正文式比对机会吗？有——但要读文件。
@@ -1121,6 +1287,74 @@ export class SyncEngine {
   }
 
   /**
+   * 加密模式下的附件元数据应用（0.40.24）。
+   * 云端密文 sha（rec.sha256）与本地明文 sha（attachmentHashes）不可比：AES-GCM 每次
+   * 随机 IV，同一明文每次加密的密文都不同。用 attachmentCloudHashes 记「上次同步时的
+   * 云端密文 sha」判断云端是否变化；本地是否改动仍看 attachmentHashes（明文 sha）。
+   */
+  private async applyAttachmentEncrypted(rec: RemoteAttachment, exists: boolean): Promise<void> {
+    const path = rec.path;
+    const knownPlain = this.state.attachmentHashes[path];
+    const cloudKnown = this.state.attachmentCloudHashes[path];
+    if (rec.deleted) {
+      delete this.state.attachmentHashes[path];
+      delete this.state.attachmentCloudHashes[path];
+      delete this.state.attachmentStamps[path];
+      if (exists) {
+        let localHash: string | null = null;
+        try {
+          localHash = (await readBinary(this.vault, path)).sha256;
+        } catch {
+          localHash = null;
+        }
+        if (knownPlain === undefined || localHash === knownPlain) {
+          try {
+            await deleteEntry(this.vault, path);
+          } catch (e) {
+            this.host.onNotice(`云同步：删除附件 ${path} 失败（${e}）`, "error");
+          }
+        } else {
+          this.dirtyAttachments.delete(path);
+          this.enqueueConflict({ path, kind: "attachment", remoteContent: null });
+        }
+      }
+      return;
+    }
+    const cloudChanged = cloudKnown !== rec.sha256;
+    if (exists) {
+      const local = await readBinary(this.vault, path);
+      if (!cloudChanged) {
+        // 云端内容没变（与上次同步一致）：不下载；本地改动由扫描队列负责上传
+        if (knownPlain === undefined) this.state.attachmentHashes[path] = local.sha256;
+        return;
+      }
+      if (knownPlain === undefined || local.sha256 === knownPlain) {
+        await this.downloadInto(path);
+      } else {
+        this.dirtyAttachments.delete(path);
+        this.enqueueConflict({
+          path,
+          kind: "attachment",
+          remoteContent: null,
+          remoteSha256: rec.sha256,
+        });
+      }
+      return;
+    }
+    // 本地没有这个附件
+    if (knownPlain === undefined && cloudKnown === undefined) {
+      await this.downloadInto(path); // 首次遇到的新附件
+      return;
+    }
+    if (!cloudChanged) {
+      // 云端没变、上次同步过而本地文件已不在 → 本地删除未推送，以墓碑同步
+      this.dirtyAttachments.set(path, "del");
+      return;
+    }
+    await this.downloadInto(path);
+  }
+
+  /**
    * 按文件名向云端要一个本地缺的附件，落到**服务端告诉我们的那个路径**上
    * （响应头 X-Attachment-Path）。
    *
@@ -1148,15 +1382,45 @@ export class SyncEngine {
       return;
     }
     const targetPath = decodeURIComponent(rawPath);
-    await this.saveAttachmentBytes(targetPath, atobToBytes(response.bodyBase64));
+    const decoded = await this.decodeAttachmentResponse(targetPath, response);
+    await this.saveAttachmentBytes(targetPath, decoded.bytes, decoded.cloudSha);
   }
 
   /** 把云端附件按路径补到本地（受每轮上限约束）。404 静默跳过，不打断整轮。 */
   private async downloadInto(path: string): Promise<void> {
     if (this.downloadBudget.exhausted()) return;
-    const bytes = await this.downloadAttachment(path);
-    if (!bytes) return;
-    await this.saveAttachmentBytes(path, bytes);
+    const got = await this.downloadAttachment(path);
+    if (!got) return;
+    await this.saveAttachmentBytes(path, got.bytes, got.cloudSha);
+  }
+
+  /**
+   * 附件 GET 响应的字节解码（0.40.24 仓库加密访问）：
+   * - QNC1 密文（加密仓库的附件，或关闭加密后的旧密文残留）→ 用当前 DEK 解密成明文；
+   *   关加密后的旧密文（!encrypted 有旧 key）标记要明文重传覆盖；无 key 抛错（按下载失败提示）；
+   * - 加密仓库却拉到明文（开启加密前的遗留附件）→ 应用并标记加密重传覆盖。
+   * 同时给出云端密文 sha（ETag；缺失时本地算）供 attachmentCloudHashes 记录。
+   */
+  private async decodeAttachmentResponse(
+    path: string,
+    response: HttpResponse,
+  ): Promise<{ bytes: Uint8Array; cloudSha: string; wasEncrypted: boolean }> {
+    const raw = atobToBytes(response.bodyBase64);
+    const etag = (headerValue(response.headers, "etag") ?? "").replace(/"/g, "");
+    const cloudSha = etag || (await sha256HexBytes(new Uint8Array(raw)));
+    if (isQnc1Bytes(raw)) {
+      const key = this.crypto?.key() ?? null;
+      if (!key) throw new Error("附件是加密格式，请先解锁仓库");
+      const plainB64 = await this.crypto!.decryptBytes(path, response.bodyBase64);
+      if (!this.state.encrypted) this.forceEncryptPaths.add(`att:${path}`);
+      return { bytes: atobToBytes(plainB64), cloudSha, wasEncrypted: true };
+    }
+    if (this.state.encrypted) {
+      // 加密仓库里拉到明文附件（旧遗留 / 旧客户端上传）：应用但强制重传加密
+      this.forceEncryptPaths.add(`att:${path}`);
+      this.dirtyAttachments.set(path, "mod");
+    }
+    return { bytes: raw, cloudSha, wasEncrypted: false };
   }
 
   /**
@@ -1178,11 +1442,12 @@ export class SyncEngine {
     throw lastErr;
   }
 
-  /** 下载附件原始字节。404（云端没有）返回 null；凭证问题照旧上抛。 */
-  private async downloadAttachment(path: string): Promise<Uint8Array | null> {
+  /** 下载附件并解码成明文（0.40.24 加密仓库解 QNC1 密文）。404（云端没有）返回 null；凭证问题照旧上抛。 */
+  private async downloadAttachment(path: string): Promise<{ bytes: Uint8Array; cloudSha: string } | null> {
     try {
       const response = await this.attachmentGetWithRetry(`&path=${encodeURIComponent(path)}`);
-      return atobToBytes(response.bodyBase64);
+      const decoded = await this.decodeAttachmentResponse(path, response);
+      return { bytes: decoded.bytes, cloudSha: decoded.cloudSha };
     } catch (err) {
       if (err instanceof AttachmentMissingError) return null;
       // 横幅按路径去重：连续多轮失败只报第一次（0.39.4——同一文件每轮刷一条
@@ -1196,12 +1461,14 @@ export class SyncEngine {
   }
 
   /** 落盘并记下哈希。不记的话下一轮会把它当成"没同步过"而重复下载。 */
-  private async saveAttachmentBytes(path: string, bytes: Uint8Array): Promise<void> {
+  private async saveAttachmentBytes(path: string, bytes: Uint8Array, cloudSha?: string): Promise<void> {
     const written = await writeBinary(this.vault, path, bytesToBase64(bytes));
     this.state.attachmentHashes[path] = written.sha256;
+    if (cloudSha) this.state.attachmentCloudHashes[path] = cloudSha;
     // mtime 已变，别让下一轮命中旧 stamp
     delete this.state.attachmentStamps[path];
     this.reportedDownloadFails.delete(path);
+    this.reportedDecryptFails.delete(path);
     this.downloadBudget.record(written.bytes);
   }
 

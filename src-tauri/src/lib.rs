@@ -1,6 +1,8 @@
+pub mod crypto;
 pub mod data_dir;
 pub mod docx;
 pub mod net;
+pub mod session_lock;
 pub mod shell;
 pub mod open_vaults;
 #[cfg(desktop)]
@@ -460,6 +462,9 @@ pub fn run() {
                 // 而当着用户的面弹"注册快捷键失败"。
                 let startup_vault = startup_vault_from_args().unwrap_or_default();
                 let _ = open_vaults::register_self(app.handle(), &startup_vault);
+                // 0.40.24 仓库加密访问：系统锁屏 / 休眠恢复监听（桌面 Windows；
+                // 事件 qn-system-lock → 前端锁定加密仓库）
+                session_lock::start(app.handle().clone());
             }
             Ok(())
         })
@@ -533,6 +538,11 @@ pub fn run() {
             vault::list_dir_images,
             vault::ensure_directory,
             net::http_request,
+            crypto::crypto_pbkdf2,
+            crypto::crypto_encrypt_text,
+            crypto::crypto_decrypt_text,
+            crypto::crypto_encrypt_bytes,
+            crypto::crypto_decrypt_bytes,
             sync_store::sync_state_load,
             sync_store::sync_state_save,
             sync_store::sync_state_load_for,

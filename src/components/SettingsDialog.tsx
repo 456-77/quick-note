@@ -29,6 +29,7 @@ import { mergeModelInfos, newProvider, providerNameFromBaseUrl, removeProvider, 
 import { resolveMemoryPath } from "../lib/ai/memory";
 import type { DailyController } from "../lib/useDaily";
 import { issuePortalTicket, type SyncController } from "../lib/useSync";
+import { sendEmailBindCode, verifyEmailBind } from "../lib/vaultEnc";
 import { openExternal } from "../lib/markdownExtras";
 import { isMobile } from "../lib/platform";
 import { DEFAULT_AI_MEMORY_PATH, DEFAULT_DDL_PATH, DEFAULT_JAVA_ENTITY_PATH } from "../lib/functionalFiles";
@@ -681,6 +682,113 @@ export default function SettingsDialog({
       setPortalBusy(false);
     }
   }, [portalBusy, sync.config.serverUrl, sync.config.username, sync.config.password]);
+
+  // ---- 0.40.24 仓库加密访问（设置 → 云同步）------------------------------------
+  const [encPass, setEncPass] = useState("");
+  const [encPass2, setEncPass2] = useState("");
+  const [encBusy, setEncBusy] = useState(false);
+  const [encMsg, setEncMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [encOldPass, setEncOldPass] = useState("");
+  const [encNewPass, setEncNewPass] = useState("");
+  const [encDisablePass, setEncDisablePass] = useState("");
+  const [encEmail, setEncEmail] = useState("");
+  const [encEmailCode, setEncEmailCode] = useState("");
+  const [encEmailBusy, setEncEmailBusy] = useState(false);
+  const [encEmailMsg, setEncEmailMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const encErrText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const encCreds = () => ({
+    serverUrl: sync.config.serverUrl,
+    username: sync.config.username,
+    password: sync.config.password,
+  });
+  const encEnable = async () => {
+    if (encPass.length < 6) {
+      setEncMsg({ ok: false, text: "仓库密码至少 6 位" });
+      return;
+    }
+    if (encPass !== encPass2) {
+      setEncMsg({ ok: false, text: "两次输入的密码不一致" });
+      return;
+    }
+    setEncBusy(true);
+    setEncMsg(null);
+    try {
+      await sync.enableVaultEncryption(encPass);
+      setEncPass("");
+      setEncPass2("");
+      setEncMsg({ ok: true, text: "已开启加密访问，正在把本仓库内容加密上传…" });
+    } catch (e) {
+      setEncMsg({ ok: false, text: encErrText(e) });
+    } finally {
+      setEncBusy(false);
+    }
+  };
+  const encChange = async () => {
+    if (encNewPass.length < 6) {
+      setEncMsg({ ok: false, text: "新密码至少 6 位" });
+      return;
+    }
+    setEncBusy(true);
+    setEncMsg(null);
+    try {
+      await sync.changeVaultPassword(encOldPass, encNewPass);
+      setEncOldPass("");
+      setEncNewPass("");
+      setEncMsg({ ok: true, text: "仓库密码已修改" });
+    } catch (e) {
+      setEncMsg({ ok: false, text: encErrText(e) });
+    } finally {
+      setEncBusy(false);
+    }
+  };
+  const encDisable = async () => {
+    setEncBusy(true);
+    setEncMsg(null);
+    try {
+      await sync.disableVaultEncryption(encDisablePass);
+      setEncDisablePass("");
+      setEncMsg({ ok: true, text: "已关闭加密访问，正在把本地内容按明文重新上传" });
+    } catch (e) {
+      setEncMsg({ ok: false, text: encErrText(e) });
+    } finally {
+      setEncBusy(false);
+    }
+  };
+  const encSendEmailCode = async () => {
+    const target = encEmail.trim();
+    if (!target || !target.includes("@")) {
+      setEncEmailMsg({ ok: false, text: "请输入正确的邮箱地址" });
+      return;
+    }
+    setEncEmailBusy(true);
+    setEncEmailMsg(null);
+    try {
+      await sendEmailBindCode(encCreds(), target);
+      setEncEmailMsg({ ok: true, text: `验证码已发送到 ${target}，请查收后填写并绑定` });
+    } catch (e) {
+      setEncEmailMsg({ ok: false, text: encErrText(e) });
+    } finally {
+      setEncEmailBusy(false);
+    }
+  };
+  const encVerifyEmailCode = async () => {
+    const target = encEmail.trim();
+    if (!encEmailCode.trim()) {
+      setEncEmailMsg({ ok: false, text: "请输入邮箱收到的 6 位验证码" });
+      return;
+    }
+    setEncEmailBusy(true);
+    setEncEmailMsg(null);
+    try {
+      await verifyEmailBind(encCreds(), target, encEmailCode.trim());
+      setEncEmailCode("");
+      setEncEmailMsg({ ok: true, text: `恢复邮箱 ${target} 已绑定并验证` });
+    } catch (e) {
+      setEncEmailMsg({ ok: false, text: encErrText(e) });
+    } finally {
+      setEncEmailBusy(false);
+    }
+  };
   /**
    * 截图快捷键的按键录入态（0.21 用户反馈：不该手填文本）。录入期间挂起全局
    * 快捷键（同 HotkeysPane 的捕获），Enter 确认 / Esc 取消；null = 还没捕获到
@@ -2585,6 +2693,181 @@ export default function SettingsDialog({
             />
           </Row>
           <SyncActions sync={sync} />
+          {/* 0.40.24 仓库加密访问（端到端加密同步）：按仓库开启，正文/附件客户端加密后再上传 */}
+          <Group>仓库加密访问（端到端加密同步）</Group>
+          {!sync.encrypted ? (
+            <>
+              <p className="settings-hint">
+                开启后本仓库的正文与附件在客户端加密后再上传，服务器只保存密文；打开 / 切换该仓库需要输入仓库密码（本地磁盘文件仍保持明文，不影响搜索与外部工具）。
+              </p>
+              <Row label="仓库密码" desc="至少 6 位。忘记密码时通过恢复邮箱验证重置。">
+                <input
+                  type="password"
+                  className="vault-enc-pass"
+                  autoComplete="new-password"
+                  value={encPass}
+                  onChange={(event) => setEncPass(event.target.value)}
+                />
+              </Row>
+              <Row label="确认密码" desc="再输入一次仓库密码。">
+                <input
+                  type="password"
+                  className="vault-enc-pass2"
+                  autoComplete="new-password"
+                  value={encPass2}
+                  onChange={(event) => setEncPass2(event.target.value)}
+                />
+              </Row>
+              <Row
+                label="自动锁定（分钟）"
+                desc="在加密仓库里无操作超过该时长自动锁定（清掉内存里的密钥）；0 = 关闭（系统锁屏/休眠仍会锁定）。"
+              >
+                <input
+                  type="number"
+                  min={0}
+                  max={1440}
+                  className="vault-enc-timeout"
+                  value={settings.vaultLockTimeoutMin}
+                  onChange={(event) =>
+                    applySettings({ vaultLockTimeoutMin: Number(event.target.value) || 0 })
+                  }
+                />
+              </Row>
+              <Row label="开启加密访问" desc="开启后会把本地内容加密重新上传覆盖云端（首次需要一点时间）。">
+                <button
+                  type="button"
+                  className="btn vault-enc-enable"
+                  disabled={encBusy}
+                  onClick={() => void encEnable()}
+                >
+                  {encBusy ? "加密中…" : "开启加密访问"}
+                </button>
+              </Row>
+              {encMsg && (
+                <p className={`settings-hint vault-enc-msg${encMsg.ok ? "" : " is-error"}`}>
+                  {encMsg.text}
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="settings-hint vault-enc-on">
+                当前仓库已开启加密访问{sync.locked ? "（已锁定，解锁后恢复同步）" : ""}。本地磁盘文件保持明文；同步到云端的内容为密文，网页端不支持查看。
+              </p>
+              <Row
+                label="自动锁定（分钟）"
+                desc="在加密仓库里无操作超过该时长自动锁定（清掉内存里的密钥）；0 = 关闭（系统锁屏/休眠仍会锁定）。"
+              >
+                <input
+                  type="number"
+                  min={0}
+                  max={1440}
+                  className="vault-enc-timeout"
+                  value={settings.vaultLockTimeoutMin}
+                  onChange={(event) =>
+                    applySettings({ vaultLockTimeoutMin: Number(event.target.value) || 0 })
+                  }
+                />
+              </Row>
+              <Row label="修改仓库密码" desc="校验当前密码后重新包裹密钥（云端密文无需重传）。">
+                <input
+                  type="password"
+                  className="vault-enc-old-pass"
+                  placeholder="当前密码"
+                  autoComplete="off"
+                  value={encOldPass}
+                  onChange={(event) => setEncOldPass(event.target.value)}
+                />
+                <input
+                  type="password"
+                  className="vault-enc-new-pass"
+                  placeholder="新密码（至少 6 位）"
+                  autoComplete="new-password"
+                  value={encNewPass}
+                  onChange={(event) => setEncNewPass(event.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn vault-enc-change"
+                  disabled={encBusy}
+                  onClick={() => void encChange()}
+                >
+                  修改密码
+                </button>
+              </Row>
+              {encMsg && (
+                <p className={`settings-hint vault-enc-msg${encMsg.ok ? "" : " is-error"}`}>
+                  {encMsg.text}
+                </p>
+              )}
+              <Row
+                label="恢复邮箱"
+                desc="绑定并验证后，忘记仓库密码可通过邮箱验证码重置（服务端托管恢复）。"
+              >
+                <input
+                  type="email"
+                  className="vault-enc-email"
+                  placeholder="恢复邮箱地址"
+                  autoComplete="off"
+                  value={encEmail}
+                  onChange={(event) => setEncEmail(event.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn vault-enc-send-code"
+                  disabled={encEmailBusy}
+                  onClick={() => void encSendEmailCode()}
+                >
+                  {encEmailBusy ? "发送中…" : "发送验证码"}
+                </button>
+              </Row>
+              <Row label="邮箱验证码" desc="填写邮箱收到的 6 位验证码后点「绑定邮箱」。">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  className="vault-enc-email-code"
+                  placeholder="6 位验证码"
+                  autoComplete="off"
+                  value={encEmailCode}
+                  onChange={(event) => setEncEmailCode(event.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn vault-enc-bind-email"
+                  disabled={encEmailBusy}
+                  onClick={() => void encVerifyEmailCode()}
+                >
+                  绑定邮箱
+                </button>
+              </Row>
+              {encEmailMsg && (
+                <p className={`settings-hint vault-enc-msg${encEmailMsg.ok ? "" : " is-error"}`}>
+                  {encEmailMsg.text}
+                </p>
+              )}
+              <Row
+                label="关闭加密访问"
+                desc="需要当前仓库密码；关闭后本地内容按明文重新上传覆盖云端。"
+              >
+                <input
+                  type="password"
+                  className="vault-enc-disable-pass"
+                  placeholder="当前密码"
+                  autoComplete="off"
+                  value={encDisablePass}
+                  onChange={(event) => setEncDisablePass(event.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn vault-enc-disable"
+                  disabled={encBusy}
+                  onClick={() => void encDisable()}
+                >
+                  关闭加密
+                </button>
+              </Row>
+            </>
+          )}
           </>
           )}
           {/* M9 门户：票据免登录打开网页端。不放进 globalOnly 分支——票据只依赖

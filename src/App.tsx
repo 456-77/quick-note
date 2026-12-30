@@ -24,6 +24,7 @@ import SplitPane from "./components/SplitPane";
 import CaptureManager from "./components/CaptureManager";
 import ScreenshotDialog from "./components/ScreenshotDialog";
 import SettingsDialog from "./components/SettingsDialog";
+import VaultLockScreen from "./components/VaultLockScreen";
 import StatsPanel from "./components/StatsPanel";
 import VocabularyPanel from "./components/VocabularyPanel";
 import TagDashboard from "./components/TagDashboard";
@@ -11249,6 +11250,91 @@ export default function App() {
       </>
     );
   };
+
+  // ---------------------------------------------------------------- 仓库加密访问（0.40.24）
+  // 加密仓库未解锁时：主界面整个让位给解锁界面（不渲染编辑区/文件树），
+  // 并拦截键盘快捷键（避免盲操作触发快捷键）；自动锁 = 无操作超时
+  //（settings.vaultLockTimeoutMin，默认 10 分钟）+ 系统锁屏/休眠（桌面 Rust
+  // session_lock 发 qn-system-lock 事件；移动端用 visibilitychange）。
+  const vaultLocked = sync.encrypted && sync.locked;
+  useEffect(() => {
+    if (!vaultLocked) return;
+    const blockKeys = (event: KeyboardEvent) => {
+      event.stopPropagation();
+      event.preventDefault();
+    };
+    document.addEventListener("keydown", blockKeys, true);
+    document.addEventListener("keyup", blockKeys, true);
+    return () => {
+      document.removeEventListener("keydown", blockKeys, true);
+      document.removeEventListener("keyup", blockKeys, true);
+    };
+  }, [vaultLocked]);
+
+  useEffect(() => {
+    if (!sync.encrypted || sync.locked) return;
+    const timeoutMin = settings.vaultLockTimeoutMin;
+    let lastActive = Date.now();
+    const bump = () => {
+      lastActive = Date.now();
+    };
+    const activityEvents: (keyof WindowEventMap)[] = [
+      "pointerdown",
+      "keydown",
+      "wheel",
+      "touchstart",
+      "input",
+    ];
+    for (const name of activityEvents) window.addEventListener(name, bump, true);
+    let timer = 0;
+    if (timeoutMin > 0) {
+      timer = window.setInterval(() => {
+        if (Date.now() - lastActive >= timeoutMin * 60_000) sync.lockVault();
+      }, 5_000);
+    }
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listen("qn-system-lock", () => {
+      sync.lockVault();
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    let onVisibility: (() => void) | null = null;
+    if (isMobile()) {
+      // 手机锁屏/休眠必然伴随页面 hidden（桌面不挂这条——用户未选「切后台即锁」）
+      onVisibility = () => {
+        if (document.visibilityState === "hidden") sync.lockVault();
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      disposed = true;
+      for (const name of activityEvents) window.removeEventListener(name, bump, true);
+      if (timer) window.clearInterval(timer);
+      unlisten?.();
+      if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [sync.encrypted, sync.locked, sync.lockVault, settings.vaultLockTimeoutMin]);
+
+  if (vaultLocked) {
+    return (
+      <VaultLockScreen
+        vaultLabel={vaultName ?? vault ?? ""}
+        vaultName={sync.vaultName}
+        creds={{
+          serverUrl: sync.config.serverUrl,
+          username: sync.config.username,
+          password: sync.config.password,
+        }}
+        onUnlock={sync.unlockVault}
+        onResetPassword={sync.applyRecoveredDek}
+        onOpenVault={() => void openVault()}
+      />
+    );
+  }
 
   return (
     <div

@@ -1,0 +1,102 @@
+// 仓库加密访问（0.40.24）纯格式层校验：信封 / keyBlob / AAD / 附件魔数 / 同步状态字段。
+// 不碰 Tauri（Rust 命令的加解密往返在 cargo test 的 crypto::tests 里）。
+//
+// 用法：node --experimental-strip-types --no-warnings scripts/verify-vault-enc.mjs
+
+import {
+  aadForAttachment,
+  aadForKey,
+  aadForText,
+  formatKeyBlob,
+  isBase64,
+  isQnc1Bytes,
+  makeEnvelope,
+  maskEmail,
+  parseEnvelope,
+  parseKeyBlob,
+} from "../src/lib/vaultEncFormat.ts";
+import { adaptStateToVault, DEFAULT_SYNC_STATE, normalizeSyncState } from "../src/lib/sync.ts";
+
+let failures = 0;
+const check = (ok, label, detail = "") => {
+  console.log(`${ok ? "✓" : "✗"} ${label}${ok ? "" : `  ${detail}`}`);
+  if (!ok) failures += 1;
+};
+
+// ---------------------------------------------------------------- 正文信封
+const ct = "A".repeat(48); // base64 形状、长度 48
+const env = makeEnvelope(ct);
+check(
+  env === `{"qnEnc":1,"ct":"${ct}"}`,
+  "makeEnvelope 生成固定前缀的信封（服务端 VaultCrypto.isEnvelope 同口径）",
+  env,
+);
+const parsed = parseEnvelope(env);
+check(!!parsed && parsed.ct === ct, "parseEnvelope 往返解析");
+check(parseEnvelope("plain text") === null, "普通文本不是信封");
+check(parseEnvelope(null) === null && parseEnvelope(undefined) === null, "null/undefined 安全返回 null");
+check(parseEnvelope('{"qnEnc":1,"ct":"短"}') === null, "ct 太短（<40）视为非法");
+check(parseEnvelope(`{"qnEnc":1,"ct":"${"A".repeat(47)}!"}`) === null, "ct 含非 base64 字符视为非法");
+check(parseEnvelope(`{"qnEnc":2,"ct":"${ct}"}`) === null, "qnEnc 版本不是 1 视为非法");
+check(parseEnvelope(`{"qnEnc":1,"ct":"${"A".repeat(46)}"}`) === null, "长度不是 4 的倍数视为非法");
+
+// ---------------------------------------------------------------- AAD 口径
+check(aadForText("inbox", "日记/2026-12-30.md") === "qn-enc-v1|inbox|日记/2026-12-30.md", "正文 AAD 格式");
+check(aadForKey("inbox") === "qn-vkey-v1|inbox", "密钥包 AAD 格式");
+check(aadForAttachment("inbox", "attachments/a.png") === "qn-att-v1|inbox|attachments/a.png", "附件 AAD 格式");
+
+// ---------------------------------------------------------------- 密钥包
+const salt = "B".repeat(24); // base64 16 字节 = 24 字符
+const wrapped = "C".repeat(44);
+const blob = formatKeyBlob(600000, salt, wrapped);
+const parsedBlob = parseKeyBlob(blob);
+check(
+  !!parsedBlob && parsedBlob.kdf === "pbkdf2-sha256" && parsedBlob.iter === 600000 && parsedBlob.salt === salt && parsedBlob.wrapped === wrapped,
+  "formatKeyBlob / parseKeyBlob 往返",
+  blob,
+);
+check(blob.includes('"qnVaultKey":1') && blob.includes('"salt"') && blob.includes('"wrapped"'), "keyBlob 含服务端校验的关键字段");
+check(parseKeyBlob("not json") === null, "非 JSON 密钥包返回 null");
+check(parseKeyBlob(JSON.stringify({ qnVaultKey: 2, kdf: "pbkdf2-sha256", iter: 600000, salt, wrapped })) === null, "版本不对返回 null");
+check(parseKeyBlob(JSON.stringify({ qnVaultKey: 1, kdf: "md5", iter: 600000, salt, wrapped })) === null, "kdf 不支持返回 null");
+check(parseKeyBlob(JSON.stringify({ qnVaultKey: 1, kdf: "pbkdf2-sha256", iter: 10, salt, wrapped })) === null, "迭代次数过低返回 null");
+check(parseKeyBlob(JSON.stringify({ qnVaultKey: 1, kdf: "pbkdf2-sha256", iter: 600000, salt: "!!", wrapped })) === null, "salt 非 base64 返回 null");
+check(parseKeyBlob(JSON.stringify({ qnVaultKey: 1, kdf: "pbkdf2-sha256", iter: 600000, salt, wrapped: "AB" })) === null, "wrapped 过短返回 null");
+check(parseKeyBlob("") === null && parseKeyBlob(null) === null, "空串/null 返回 null");
+check(isBase64("AAAA") && !isBase64("AAA") && !isBase64("AA!A"), "isBase64 长度与字符校验");
+
+// ---------------------------------------------------------------- 附件魔数 / 邮箱脱敏
+check(isQnc1Bytes(new Uint8Array([0x51, 0x4e, 0x43, 0x31, 0x00])), "QNC1 字节魔数识别");
+check(!isQnc1Bytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47])), "PNG 开头不是 QNC1");
+check(!isQnc1Bytes(new Uint8Array([0x51, 0x4e])), "过短不算 QNC1");
+check(maskEmail("shuiyi@qq.com") === "s***@qq.com" && maskEmail("a@b.c") === "*@b.c" && maskEmail("bad") === "***", "maskEmail 脱敏");
+
+// ---------------------------------------------------------------- 同步状态字段
+const fresh = normalizeSyncState(null);
+check(
+  fresh.encrypted === false && fresh.vaultKeyBlob === "" && Object.keys(fresh.attachmentCloudHashes).length === 0,
+  "全新状态默认未加密、无密钥包、无云端密文哈希",
+);
+const loaded = normalizeSyncState({
+  vault: "H:/a",
+  encrypted: true,
+  vaultKeyBlob: blob,
+  attachmentCloudHashes: { "attachments/a.png": "deadbeef" },
+});
+check(
+  loaded.encrypted === true && loaded.vaultKeyBlob === blob && loaded.attachmentCloudHashes["attachments/a.png"] === "deadbeef",
+  "加载时保留加密状态/密钥包/云端密文哈希",
+);
+const switched = adaptStateToVault(loaded, "H:/b");
+check(
+  switched.encrypted === false && switched.vaultKeyBlob === "" && Object.keys(switched.attachmentCloudHashes).length === 0,
+  "换仓库清掉加密状态/密钥包/云端密文哈希（不能拿旧仓库密钥去解新仓库）",
+);
+const sameVault = adaptStateToVault(loaded, "H:/a");
+check(sameVault.encrypted === true && sameVault.vaultKeyBlob === blob, "同一仓库重开保留加密状态");
+const withLegacy = normalizeSyncState({ vault: "H:/a", encrypted: "yes", vaultKeyBlob: 123 });
+check(withLegacy.encrypted === false && withLegacy.vaultKeyBlob === "", "非法类型按默认兜底");
+check(JSON.stringify(DEFAULT_SYNC_STATE).includes('"encrypted":false'), "DEFAULT_SYNC_STATE 含加密字段默认值");
+
+console.log(failures === 0 ? "\n仓库加密纯格式校验全部通过 ✓" : `\n${failures} 项失败 ✗`);
+process.exit(failures === 0 ? 0 : 1);

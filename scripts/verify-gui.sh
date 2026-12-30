@@ -412,6 +412,11 @@ echo "=== 25ak/48 12-30 反馈批：DDL 悬浮弹窗「DDL / 结构」切换（�
 node --experimental-strip-types --no-warnings scripts/gui-1230-feedback.mjs 9568
 
 echo
+echo "=== 25al/49 12-30 仓库加密访问（端到端加密同步）：开启加密只传密文信封/附件 QNC1（本地保持明文）→ 重启锁屏 → 解锁恢复同步 → 远端密文拉取解密 → 忘记密码邮箱绑定+托管恢复重设密码 → 新密码持久化 → 关闭加密明文重传 ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库+桩同步服务），结束时自清理并恢复同步状态。
+node --experimental-strip-types --no-warnings scripts/gui-1230-encryption.mjs 9569
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432
