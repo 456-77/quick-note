@@ -11260,6 +11260,10 @@ export default function App() {
   useEffect(() => {
     if (!vaultLocked) return;
     const blockKeys = (event: KeyboardEvent) => {
+      // 锁屏自己的输入框/按钮内的按键必须放行——捕获阶段 preventDefault 会把
+      // 密码框的文字输入一起掐掉（0.40.24 实机反馈「无法输入密码」）。
+      const target = event.target as Element | null;
+      if (target?.closest?.(".vault-lock-screen")) return;
       event.stopPropagation();
       event.preventDefault();
     };

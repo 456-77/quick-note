@@ -567,6 +567,20 @@ try {
     "锁屏标题与仓库名正确",
   );
   check(!(await evaluate(`!!document.querySelector(".tree-item")`)), "锁定时主界面（文件树/编辑区）不渲染");
+  // 0.40.25 实机反馈「无法输入密码」：锁屏的全局按键拦截曾把密码框的 keydown
+  // preventDefault 掉（setInput 直赋 value 的测试写法发现不了）——锁屏内按键必须放行
+  const keyProbe = await evaluate(
+    `(() => {
+      const input = document.querySelector(".vault-lock-password");
+      const ev = new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true });
+      input.dispatchEvent(ev);
+      const bodyEv = new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true });
+      document.body.dispatchEvent(bodyEv);
+      return { inputPrevented: ev.defaultPrevented, bodyPrevented: bodyEv.defaultPrevented };
+    })()`,
+  );
+  check(keyProbe.inputPrevented === false, "锁屏密码框内按键不被全局锁定拦截（可正常输入密码）", JSON.stringify(keyProbe));
+  check(keyProbe.bodyPrevented === true, "锁屏外的全局快捷键仍被拦截", JSON.stringify(keyProbe));
 
   await setInput(".vault-lock-password", "wrongpass");
   await click(".vault-lock-submit");
