@@ -14727,7 +14727,6 @@ export default function App() {
         }}
         onUnlock={sync.unlockVault}
         onResetPassword={sync.applyRecoveredDek}
-        onResetWithRecoveryKey={sync.applyRecoveryKey}
         onOpenVault={() => void openVault()}
       />
     )}

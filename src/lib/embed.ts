@@ -13,8 +13,7 @@
  * 依赖浏览器环境。嵌套嵌入只支持一层：内层渲染成占位标签，不做递归展开。
  */
 
-import { invoke } from "@tauri-apps/api/core";
-import { assetSrc } from "./assetSrc.ts";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { cachedMermaidSvg } from "./livePreview.ts";
 import {
   IMAGE_EXT,
@@ -252,7 +251,7 @@ export async function renderMarkdownToHtml(
     const isWiki = src.startsWith("wiki:");
     const cleanSrc = isWiki ? src.slice("wiki:".length) : src;
     const resolved = isWiki ? resolveWikiTarget(ctx, cleanSrc) : resolveResource(ctx, cleanSrc);
-    const url = resolved.local ? assetSrc(resolved.local) : resolved.remote;
+    const url = resolved.local ? convertFileSrc(resolved.local) : resolved.remote;
     if (!url) return `<span class="cm-lp-image-chip">🖼 ${escapeHtml(label || cleanSrc)}</span>`;
     const style = width ? ` style="width:${width}px"` : "";
     return `<img class="cm-lp-image" src="${escapeHtml(url)}" alt="${escapeHtml(label)}"${style}>`;

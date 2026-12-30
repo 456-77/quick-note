@@ -380,6 +380,7 @@ fn to_relative(root: &Path, path: &Path) -> Result<String, String> {
 /// 新建笔记（空文件）。名称缺 `.md` 自动补；重名自动加序号，不覆盖已有笔记。
 ///
 /// 返回新文件的仓库相对路径。
+#[tauri::command(async)]
 pub fn create_note(vault: String, folder: String, name: String) -> Result<String, String> {
     let root = vault_root(&vault)?;
     let clean = sanitize_new_name(&name)?;
@@ -398,8 +399,7 @@ pub fn create_note(vault: String, folder: String, name: String) -> Result<String
         .to_string();
 
     let target = unique_path(parent, &leaf);
-    let stored = crate::local_crypto::encode_for_vault(&root, b"")?;
-    fs::write(&target, stored).map_err(|e| format!("新建笔记失败: {e}"))?;
+    fs::write(&target, b"").map_err(|e| format!("新建笔记失败: {e}"))?;
     to_relative(&root, &target)
 }
 
@@ -499,17 +499,12 @@ fn update_wiki_references(
             continue;
         }
         let full = root.join(&note.path);
-        // 0.40.28：本地加密仓库的笔记是 QNL1 密文——读前透明解密、写前加密
-        let Ok(raw) = crate::local_crypto::read_plain_for_vault(root, &full) else {
-            continue; // 读取失败/非法密文跳过，不影响改名本身
-        };
-        let Ok(content) = String::from_utf8(raw) else {
+        let Ok(content) = fs::read_to_string(&full) else {
             continue; // 非 UTF-8 等异常文件跳过，不影响改名本身
         };
         let replaced = replace_wiki_targets(&content, old_stem, new_stem);
         if replaced != content {
-            let stored = crate::local_crypto::encode_for_vault(root, replaced.as_bytes())?;
-            fs::write(&full, stored)
+            fs::write(&full, replaced.as_bytes())
                 .map_err(|e| format!("更新引用失败（{}）: {e}", note.path))?;
             updated.push(note.path);
         }
@@ -561,6 +556,7 @@ fn rename_busy_error(action: &str, e: &std::io::Error) -> String {
     }
 }
 
+#[tauri::command(async)]
 pub fn rename_entry(vault: String, path: String, new_name: String) -> Result<RenameResult, String> {
     let root = vault_root(&vault)?;
     let source = resolve_existing(&root, &path)?;
@@ -657,6 +653,7 @@ pub fn delete_entry(vault: String, path: String) -> Result<String, String> {
 ///
 /// 文件名冲突时自动加序号，不覆盖已有文件——粘贴附件属"新增"，静默覆盖用户文件
 /// 是不可接受的。
+#[tauri::command(async)]
 pub fn write_attachment(
     vault: String,
     folder: String,
@@ -697,9 +694,7 @@ pub fn write_attachment(
     // 临时文件用 .qntmp 扩展名：同步范围只认 .md，监听事件也只会是"创建"一个
     // 无关文件，重命名之后读到的必然是完整内容。
     let temp = target.with_extension("qntmp");
-    // 0.40.28 本地加密：附件明文加密成 QNL1 后再落盘（大小上限仍按明文算）
-    let stored = crate::local_crypto::encode_for_vault(&root, &bytes)?;
-    fs::write(&temp, &stored).map_err(|e| format!("写入附件失败: {e}"))?;
+    fs::write(&temp, &bytes).map_err(|e| format!("写入附件失败: {e}"))?;
     if let Err(e) = fs::rename(&temp, &target) {
         let _ = fs::remove_file(&temp);
         return Err(format!("写入附件失败: {e}"));
@@ -737,8 +732,7 @@ pub fn list_entries(
 
 fn read_note_at(root: &Path, path: &str) -> Result<NoteContent, String> {
     let full = resolve_existing(root, path)?;
-    // 0.40.28 本地加密：QNL1 密文先解密（锁定中的加密仓库会挂起等待解锁）
-    let bytes = crate::local_crypto::read_plain_for_vault(root, &full)?;
+    let bytes = fs::read(&full).map_err(|e| format!("读取失败: {e}"))?;
     let meta = fs::metadata(&full).map_err(|e| format!("读取元信息失败: {e}"))?;
 
     let has_bom = bytes.starts_with(UTF8_BOM);
@@ -772,8 +766,7 @@ fn read_note_at(root: &Path, path: &str) -> Result<NoteContent, String> {
         line_ending: line_ending.to_string(),
         mixed_line_endings: mixed,
         has_bom,
-        // 0.40.28：大小一律按明文口径（状态栏/外部改动判定与加密前保持一致）
-        size: bytes.len() as u64,
+        size: meta.len(),
         modified: mtime_ms(&meta),
     })
 }
@@ -793,6 +786,7 @@ fn decode_legacy_text(body: &[u8]) -> String {
     cow.into_owned()
 }
 
+#[tauri::command(async)]
 pub fn read_note(vault: String, path: String) -> Result<NoteContent, String> {
     let root = vault_root(&vault)?;
     read_note_at(&root, &path)
@@ -800,11 +794,11 @@ pub fn read_note(vault: String, path: String) -> Result<NoteContent, String> {
 
 /// 提取 docx 正文（0.39.47 用户需求「agent 要支持阅读 pdf/word」）。
 /// 纯文本结构（段落/表格行），不保留样式；路径必须是仓库内文件。
+#[tauri::command(async)]
 pub fn read_docx_text(vault: String, path: String) -> Result<String, String> {
     let root = vault_root(&vault)?;
     let full = resolve_existing(&root, &path)?;
-    let bytes = crate::local_crypto::read_plain_for_vault(&root, &full)
-        .map_err(|e| format!("读取文件失败: {e}"))?;
+    let bytes = fs::read(&full).map_err(|e| format!("读取文件失败: {e}"))?;
     crate::docx::extract_docx_text(&bytes)
 }
 
@@ -814,6 +808,7 @@ pub fn read_docx_text(vault: String, path: String) -> Result<String, String> {
 /// Obsidian 插件，也可能是第一次用 Quick Note。用 `read_note` 会让"配置不存在"
 /// 走报错路径，与"读盘失败"混成同一件事，前端就没法区分"没有配置"（按默认值走、
 /// 首次修改时创建）和"配置读不出来"（应当提示用户）。
+#[tauri::command(async)]
 pub fn read_note_optional(vault: String, path: String) -> Result<Option<NoteContent>, String> {
     let root = vault_root(&vault)?;
     let full = root.join(validate_rel(&path)?);
@@ -935,6 +930,7 @@ pub struct SearchFileHit {
 /// 按文件序排在后面的笔记根本没被扫到；现在每篇必扫，只有结果文件数受
 /// `file_limit` 约束（超出部分前端标「共 y 个文件」）。个人库的量级（数百篇）
 /// 在 Rust 侧全量扫描是毫秒级的，刻意不做倒排索引。
+#[tauri::command(async)]
 pub fn search_vault(
     vault: String,
     query: String,
@@ -978,7 +974,7 @@ pub fn search_vault(
         if entry.is_dir || !entry.name.to_lowercase().ends_with(".md") {
             continue;
         }
-        let Ok(bytes) = crate::local_crypto::read_plain_for_vault(&root, &root.join(&entry.path)) else {
+        let Ok(bytes) = fs::read(root.join(&entry.path)) else {
             continue;
         };
         let body = if bytes.starts_with(UTF8_BOM) {
@@ -1030,6 +1026,7 @@ pub fn search_vault(
     Ok(files)
 }
 
+#[tauri::command(async)]
 pub fn write_note(
     vault: String,
     path: String,
@@ -1046,8 +1043,7 @@ pub fn write_note(
     bytes.extend_from_slice(content.as_bytes());
 
     // 内容一致则不落盘：避免无谓地更新 mtime，触发同步与文件监听的连锁反应。
-    // 0.40.28 本地加密：比较的是明文（密文每次随机 IV 都不同，不能比磁盘字节）。
-    if let Ok(existing) = crate::local_crypto::read_plain_for_vault(&root, &full) {
+    if let Ok(existing) = fs::read(&full) {
         if existing == bytes {
             return Ok(WriteResult {
                 sha256: sha256_hex(&bytes),
@@ -1059,9 +1055,8 @@ pub fn write_note(
 
     // 原子写：先写临时文件再改名。直接覆盖的话，并发读者（Obsidian、同步进程、
     // 验收脚本）可能读到半截 JSON/Markdown。
-    let stored = crate::local_crypto::encode_for_vault(&root, &bytes)?;
     let temp = full.with_extension("qntmp");
-    fs::write(&temp, &stored).map_err(|e| format!("写入临时文件失败: {e}"))?;
+    fs::write(&temp, &bytes).map_err(|e| format!("写入临时文件失败: {e}"))?;
     fs::rename(&temp, &full).map_err(|e| format!("替换文件失败: {e}"))?;
 
     Ok(WriteResult {
@@ -1138,8 +1133,7 @@ pub async fn sync_scan(
                 continue;
             }
             let full = root.join(&entry.path);
-            // 0.40.28 本地加密：先解密再按明文算同步哈希（与加密前的哈希表口径一致）
-            let bytes = match crate::local_crypto::read_plain_for_vault(&root, &full) {
+            let bytes = match fs::read(&full) {
                 Ok(value) => value,
                 Err(e) => {
                     skipped.push(SyncSkip {
@@ -1164,7 +1158,7 @@ pub async fn sync_scan(
                 path: entry.path,
                 sync_sha256: sync_hash(content),
                 has_bom: bytes.starts_with(UTF8_BOM),
-                size: bytes.len() as u64,
+                size: entry.size,
                 modified: entry.modified,
             });
         }
@@ -1323,6 +1317,7 @@ pub struct CopyExternalResult {
 
 /// 把剪贴板（或任意来源）的**绝对路径**文件/目录复制进仓库的目标目录。
 /// 重名自动加序号，不覆盖；单个源失败不拦着其余的，失败清单随结果返回。
+#[tauri::command(async)]
 pub fn copy_external_into_vault(
     vault: String,
     sources: Vec<String>,
@@ -1361,8 +1356,6 @@ pub fn copy_external_into_vault(
         } else {
             fs::copy(&source_path, &target).map(|_| ()).map_err(|e| format!("复制文件失败: {e}"))
         };
-        // 0.40.28 本地加密：外部拷入的是明文，加密仓库下落盘前就地加密
-        let copied = copied.and_then(|_| crate::local_crypto::encrypt_copied_path(&root, &target));
         match copied.and_then(|_| to_relative(&root, &target)) {
             Ok(rel) => result.copied.push(rel),
             Err(_) => result.failed.push(source),
@@ -1385,19 +1378,19 @@ pub struct BinaryContent {
 }
 
 /// 读取附件的原始字节。**不做任何规范化**——图片被改写一个字节，云端就多一份新版本。
+#[tauri::command(async)]
 pub fn read_binary(vault: String, path: String) -> Result<BinaryContent, String> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
     let root = vault_root(&vault)?;
     let full = resolve_existing(&root, &path)?;
-    let bytes = crate::local_crypto::read_plain_for_vault(&root, &full)
-        .map_err(|e| format!("读取附件失败: {e}"))?;
+    let bytes = fs::read(&full).map_err(|e| format!("读取附件失败: {e}"))?;
     let meta = fs::metadata(&full).map_err(|e| format!("读取元信息失败: {e}"))?;
     Ok(BinaryContent {
         path,
         base64: STANDARD.encode(&bytes),
         sha256: sha256_hex(&bytes),
-        size: bytes.len() as u64,
+        size: meta.len(),
         modified: mtime_ms(&meta),
     })
 }
@@ -1416,6 +1409,7 @@ pub struct BinaryWriteResult {
 /// 与 `write_attachment` 的区别是**不自动加序号**：那个是"粘贴新附件"，重名必须让路、
 /// 绝不覆盖用户文件；这个是"把云端那份原样落回来"，路径由服务端指定，写偏了下一轮扫描
 /// 就会把它当成另一个附件重复上传。所以这里允许覆盖，且逐级创建父目录。
+#[tauri::command(async)]
 pub fn write_binary(vault: String, path: String, data_base64: String) -> Result<BinaryWriteResult, String> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
@@ -1430,8 +1424,7 @@ pub fn write_binary(vault: String, path: String, data_base64: String) -> Result<
     }
 
     let full = resolve_new(&root, &path)?;
-    let stored = crate::local_crypto::encode_for_vault(&root, &bytes)?;
-    fs::write(&full, &stored).map_err(|e| format!("写入附件失败: {e}"))?;
+    fs::write(&full, &bytes).map_err(|e| format!("写入附件失败: {e}"))?;
 
     Ok(BinaryWriteResult {
         path: to_relative(&root, &full)?,
@@ -1737,14 +1730,7 @@ pub async fn sync_scan_attachments(
             entries
                 .iter()
                 .find(|entry| entry.path == path)
-                .map(|entry| {
-                    let full = root.join(&entry.path);
-                    // 0.40.28：附件密文文件的 size 按明文大小报（只读 QNL1 头，不整套解密）
-                    (
-                        crate::local_crypto::plain_size_for_vault(&root, &full, entry.size),
-                        entry.modified,
-                    )
-                })
+                .map(|entry| (entry.size, entry.modified))
                 .unwrap_or((0, 0))
         };
 
@@ -1779,7 +1765,7 @@ pub async fn sync_scan_attachments(
             if entry.is_dir || !in_sync_scope(&entry.path, &scope, &folder) {
                 continue;
             }
-            let Ok(bytes) = crate::local_crypto::read_plain_for_vault(&root, &root.join(&entry.path)) else {
+            let Ok(bytes) = fs::read(root.join(&entry.path)) else {
                 continue;
             };
             let body = bytes.strip_prefix(UTF8_BOM).unwrap_or(&bytes);
@@ -1887,6 +1873,7 @@ fn zip_entry_name(name: &str) -> Result<String, String> {
 ///
 /// 正文由前端传入（可包含未保存的编辑，且引用已改写成包内路径）；附件按
 /// `entries` 逐条从仓库读取。包内布局：笔记在根、附件在 `attachments/`。
+#[tauri::command(async)]
 pub fn export_note_zip(
     vault: String,
     note_name: String,
@@ -1918,8 +1905,7 @@ pub fn export_note_zip(
         if !source.is_file() {
             return Err(format!("附件不是文件: {}", entry.path));
         }
-        let bytes = crate::local_crypto::read_plain_for_vault(&root, &source)
-            .map_err(|e| format!("读取附件失败 {}: {e}", entry.path))?;
+        let bytes = fs::read(&source).map_err(|e| format!("读取附件失败 {}: {e}", entry.path))?;
         writer
             .start_file(zip_entry_name(&entry.name)?, options)
             .map_err(|e| format!("写入压缩包失败: {e}"))?;
@@ -1930,127 +1916,6 @@ pub fn export_note_zip(
 
     writer.finish().map_err(|e| format!("收尾压缩包失败: {e}"))?;
     Ok(fs::metadata(&dest).map(|meta| meta.len()).unwrap_or(0))
-}
-
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "create_note")]
-pub async fn create_note_cmd(vault: String, folder: String, name: String) -> Result<String, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || create_note(vault, folder, name))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
-}
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "write_attachment")]
-pub async fn write_attachment_cmd(vault: String, folder: String, filename: String, data_base64: String) -> Result<String, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || write_attachment(vault, folder, filename, data_base64))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
-}
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "read_note")]
-pub async fn read_note_cmd(vault: String, path: String) -> Result<NoteContent, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || read_note(vault, path))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
-}
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "read_docx_text")]
-pub async fn read_docx_text_cmd(vault: String, path: String) -> Result<String, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || read_docx_text(vault, path))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
-}
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "read_note_optional")]
-pub async fn read_note_optional_cmd(vault: String, path: String) -> Result<Option<NoteContent>, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || read_note_optional(vault, path))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
-}
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "search_vault")]
-pub async fn search_vault_cmd(vault: String, query: String, file_limit: usize) -> Result<Vec<SearchFileHit>, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || search_vault(vault, query, file_limit))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
-}
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "write_note")]
-pub async fn write_note_cmd(vault: String, path: String, content: String, has_bom: bool) -> Result<WriteResult, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || write_note(vault, path, content, has_bom))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
-}
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "rename_entry")]
-pub async fn rename_entry_cmd(vault: String, path: String, new_name: String) -> Result<RenameResult, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || rename_entry(vault, path, new_name))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
-}
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "copy_external_into_vault")]
-pub async fn copy_external_into_vault_cmd(vault: String, sources: Vec<String>, dest_dir: String) -> Result<CopyExternalResult, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || copy_external_into_vault(vault, sources, dest_dir))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
-}
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "read_binary")]
-pub async fn read_binary_cmd(vault: String, path: String) -> Result<BinaryContent, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || read_binary(vault, path))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
-}
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "write_binary")]
-pub async fn write_binary_cmd(vault: String, path: String, data_base64: String) -> Result<BinaryWriteResult, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || write_binary(vault, path, data_base64))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
-}
-
-/// 0.40.28：本地加密的读写可能要等待解锁（Condvar），必须放到阻塞线程池执行——
-/// 直接 async 同步命令会占住 tokio worker，锁屏解锁期间大量并发读取会把运行时耗干。
-#[tauri::command(rename = "export_note_zip")]
-pub async fn export_note_zip_cmd(vault: String, note_name: String, note_content: String, entries: Vec<NoteZipEntry>, dest: String) -> Result<u64, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || export_note_zip(vault, note_name, note_content, entries, dest))
-        .await
-        .map_err(|e| format!("任务执行失败: {e}"))?;
-    result
 }
 
 

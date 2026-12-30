@@ -26,13 +26,11 @@ interface VaultLockScreenProps {
   onUnlock: (password: string) => Promise<void>;
   /** 邮箱恢复拿到 DEK 后重设密码并解锁。 */
   onResetPassword: (dekB64: string, newPassword: string) => Promise<void>;
-  /** 离线恢复密钥：直接用恢复密钥解出 DEK、设新密码并解锁（0.40.28，无需联网）。 */
-  onResetWithRecoveryKey: (recoveryCode: string, newPassword: string) => Promise<void>;
   /** 打开其他仓库（锁屏上的逃生口：不想解锁时可切仓库）。 */
   onOpenVault: () => void;
 }
 
-type Mode = "unlock" | "recovery" | "bind" | "recoveryKey";
+type Mode = "unlock" | "recovery" | "bind";
 type RecoveryStep = "request" | "verify" | "reset";
 
 const MIN_PASSWORD_LEN = 6;
@@ -45,7 +43,6 @@ export default function VaultLockScreen({
   creds,
   onUnlock,
   onResetPassword,
-  onResetWithRecoveryKey,
   onOpenVault,
 }: VaultLockScreenProps) {
   const [mode, setMode] = useState<Mode>("unlock");
@@ -65,10 +62,6 @@ export default function VaultLockScreen({
   const [email, setEmail] = useState("");
   const [emailCode, setEmailCode] = useState("");
   const [emailSent, setEmailSent] = useState(false);
-  // 离线恢复密钥流程（0.40.28）
-  const [rkCode, setRkCode] = useState("");
-  const [rkNewPass, setRkNewPass] = useState("");
-  const [rkConfirmPass, setRkConfirmPass] = useState("");
 
   const resetFeedback = () => {
     setError(null);
@@ -204,30 +197,6 @@ export default function VaultLockScreen({
     }
   };
 
-  const submitRecoveryKey = async () => {
-    if (!rkCode.trim()) {
-      setError("请输入离线恢复密钥");
-      return;
-    }
-    if (rkNewPass.length < MIN_PASSWORD_LEN) {
-      setError(`新密码至少 ${MIN_PASSWORD_LEN} 位`);
-      return;
-    }
-    if (rkNewPass !== rkConfirmPass) {
-      setError("两次输入的密码不一致");
-      return;
-    }
-    setBusy(true);
-    resetFeedback();
-    try {
-      await onResetWithRecoveryKey(rkCode.trim(), rkNewPass);
-    } catch (e) {
-      setError(errText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const backToUnlock = () => {
     resetFeedback();
     setMode("unlock");
@@ -270,16 +239,6 @@ export default function VaultLockScreen({
             <div className="vault-lock-actions">
               <button type="button" className="vault-lock-link vault-lock-forgot" onClick={openRecovery}>
                 忘记密码？
-              </button>
-              <button
-                type="button"
-                className="vault-lock-link vault-lock-use-rk"
-                onClick={() => {
-                  resetFeedback();
-                  setMode("recoveryKey");
-                }}
-              >
-                使用恢复密钥
               </button>
               <button type="button" className="vault-lock-link vault-lock-open-vault" onClick={onOpenVault}>
                 打开其他仓库…
@@ -367,55 +326,6 @@ export default function VaultLockScreen({
                 </button>
               </form>
             )}
-            <div className="vault-lock-actions">
-              <button type="button" className="vault-lock-link vault-lock-back" onClick={backToUnlock}>
-                返回输入密码
-              </button>
-            </div>
-          </div>
-        )}
-
-        {mode === "recoveryKey" && (
-          <div className="vault-lock-recoverykey">
-            <p className="vault-lock-desc">
-              输入生成加密访问时保存的离线恢复密钥，并设置新的仓库密码（无需联网）。
-            </p>
-            <form
-              className="vault-lock-form vault-lock-rk-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submitRecoveryKey();
-              }}
-            >
-              <input
-                type="text"
-                className="vault-lock-rk-input"
-                placeholder="离线恢复密钥（XXXX-XXXX-…）"
-                autoComplete="off"
-                autoFocus
-                value={rkCode}
-                onChange={(event) => setRkCode(event.target.value)}
-              />
-              <input
-                type="password"
-                className="vault-lock-rk-new-password"
-                placeholder={`新仓库密码（至少 ${MIN_PASSWORD_LEN} 位）`}
-                autoComplete="new-password"
-                value={rkNewPass}
-                onChange={(event) => setRkNewPass(event.target.value)}
-              />
-              <input
-                type="password"
-                className="vault-lock-rk-confirm-password"
-                placeholder="再次输入新密码"
-                autoComplete="new-password"
-                value={rkConfirmPass}
-                onChange={(event) => setRkConfirmPass(event.target.value)}
-              />
-              <button type="submit" className="btn btn-primary vault-lock-rk-submit" disabled={busy}>
-                {busy ? "验证中…" : "验证并重设密码"}
-              </button>
-            </form>
             <div className="vault-lock-actions">
               <button type="button" className="vault-lock-link vault-lock-back" onClick={backToUnlock}>
                 返回输入密码

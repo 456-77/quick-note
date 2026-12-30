@@ -6,20 +6,14 @@
 import {
   aadForAttachment,
   aadForKey,
-  aadForRecoveryKey,
   aadForText,
   formatKeyBlob,
-  formatRecoveryKeyBlob,
-  generateRecoveryCode,
   isBase64,
   isQnc1Bytes,
-  isValidRecoveryCode,
   makeEnvelope,
   maskEmail,
-  normalizeRecoveryCode,
   parseEnvelope,
   parseKeyBlob,
-  parseRecoveryKeyBlob,
 } from "../src/lib/vaultEncFormat.ts";
 import { adaptStateToVault, DEFAULT_SYNC_STATE, normalizeSyncState } from "../src/lib/sync.ts";
 
@@ -50,7 +44,6 @@ check(parseEnvelope(`{"qnEnc":1,"ct":"${"A".repeat(46)}"}`) === null, "长度不
 check(aadForText("inbox", "日记/2026-12-30.md") === "qn-enc-v1|inbox|日记/2026-12-30.md", "正文 AAD 格式");
 check(aadForKey("inbox") === "qn-vkey-v1|inbox", "密钥包 AAD 格式");
 check(aadForAttachment("inbox", "attachments/a.png") === "qn-att-v1|inbox|attachments/a.png", "附件 AAD 格式");
-check(aadForRecoveryKey("inbox") === "qn-rkey-v1|inbox", "离线恢复密钥 AAD 格式");
 
 // ---------------------------------------------------------------- 密钥包
 const salt = "B".repeat(24); // base64 16 字节 = 24 字符
@@ -71,27 +64,6 @@ check(parseKeyBlob(JSON.stringify({ qnVaultKey: 1, kdf: "pbkdf2-sha256", iter: 6
 check(parseKeyBlob(JSON.stringify({ qnVaultKey: 1, kdf: "pbkdf2-sha256", iter: 600000, salt, wrapped: "AB" })) === null, "wrapped 过短返回 null");
 check(parseKeyBlob("") === null && parseKeyBlob(null) === null, "空串/null 返回 null");
 check(isBase64("AAAA") && !isBase64("AAA") && !isBase64("AA!A"), "isBase64 长度与字符校验");
-
-// ---------------------------------------------------------------- 离线恢复密钥（0.40.28）
-const rkBlob = formatRecoveryKeyBlob(600000, salt, wrapped);
-const parsedRk = parseRecoveryKeyBlob(rkBlob);
-check(
-  !!parsedRk && parsedRk.kdf === "pbkdf2-sha256" && parsedRk.iter === 600000 && parsedRk.salt === salt && parsedRk.wrapped === wrapped,
-  "formatRecoveryKeyBlob / parseRecoveryKeyBlob 往返",
-  rkBlob,
-);
-check(rkBlob.includes('"qnRecoveryKey":1') && !rkBlob.includes('"qnVaultKey"'), "恢复密钥包裹字段名是 qnRecoveryKey");
-check(parseRecoveryKeyBlob(blob) === null, "keyBlob（qnVaultKey）不能当恢复密钥包裹解析");
-check(parseKeyBlob(rkBlob) === null, "恢复密钥包裹不能当 keyBlob 解析");
-check(parseRecoveryKeyBlob(JSON.stringify({ qnRecoveryKey: 2, kdf: "pbkdf2-sha256", iter: 600000, salt, wrapped })) === null, "恢复密钥版本不对返回 null");
-check(parseRecoveryKeyBlob(JSON.stringify({ qnRecoveryKey: 1, kdf: "pbkdf2-sha256", iter: 600000, salt, wrapped: "AB" })) === null, "恢复密钥 wrapped 过短返回 null");
-const rkCode = generateRecoveryCode();
-check(/^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){7}$/.test(rkCode), "generateRecoveryCode 生成 8 组 4 位 Crockford Base32（带连字符）", rkCode);
-check(isValidRecoveryCode(rkCode) && normalizeRecoveryCode(rkCode).length === 32, "生成的恢复密钥规范化后 32 位且合法");
-check(normalizeRecoveryCode(" abcd-efgh-ijkl-mnpq-rstu-vwxy-2345-6789 ") === "ABCDEFGH1JK1MNPQRSTUVWXY23456789", "normalizeRecoveryCode 大写/去分隔符并纠正 I→1、L→1、O→0");
-check(!isValidRecoveryCode("too-short") && !isValidRecoveryCode("U".repeat(32)), "非法形状/含 U 的恢复密钥判为无效");
-const rkGen2 = generateRecoveryCode();
-check(rkGen2 !== rkCode && normalizeRecoveryCode(rkGen2) !== normalizeRecoveryCode(rkCode), "两次生成恢复密钥不相同（随机）");
 
 // ---------------------------------------------------------------- 附件魔数 / 邮箱脱敏
 check(isQnc1Bytes(new Uint8Array([0x51, 0x4e, 0x43, 0x31, 0x00])), "QNC1 字节魔数识别");
@@ -125,34 +97,6 @@ check(sameVault.encrypted === true && sameVault.vaultKeyBlob === blob, "同一�
 const withLegacy = normalizeSyncState({ vault: "H:/a", encrypted: "yes", vaultKeyBlob: 123 });
 check(withLegacy.encrypted === false && withLegacy.vaultKeyBlob === "", "非法类型按默认兜底");
 check(JSON.stringify(DEFAULT_SYNC_STATE).includes('"encrypted":false'), "DEFAULT_SYNC_STATE 含加密字段默认值");
-
-// 0.40.28 本地加密 / 恢复密钥状态字段
-check(
-  fresh.recoveryKeyBlob === "" && fresh.localEncrypted === false && fresh.localPending === "",
-  "全新状态默认无恢复密钥包裹、本地未加密、无挂起迁移",
-);
-const loadedLocal = normalizeSyncState({
-  vault: "H:/a",
-  encrypted: true,
-  vaultKeyBlob: blob,
-  recoveryKeyBlob: rkBlob,
-  localEncrypted: true,
-  localPending: "encrypt",
-});
-check(
-  loadedLocal.recoveryKeyBlob === rkBlob && loadedLocal.localEncrypted === true && loadedLocal.localPending === "encrypt",
-  "加载时保留恢复密钥包裹 / localEncrypted / localPending",
-);
-const switchedLocal = adaptStateToVault(loadedLocal, "H:/b");
-check(
-  switchedLocal.recoveryKeyBlob === "" && switchedLocal.localEncrypted === false && switchedLocal.localPending === "",
-  "换仓库清掉恢复密钥包裹与本地加密标记",
-);
-const badPending = normalizeSyncState({ vault: "H:/a", localPending: "delete-everything", localEncrypted: "yes", recoveryKeyBlob: 42 });
-check(
-  badPending.localPending === "" && badPending.localEncrypted === false && badPending.recoveryKeyBlob === "",
-  "非法 localPending/localEncrypted/recoveryKeyBlob 类型按默认兜底",
-);
 
 console.log(failures === 0 ? "\n仓库加密纯格式校验全部通过 ✓" : `\n${failures} 项失败 ✗`);
 process.exit(failures === 0 ? 0 : 1);

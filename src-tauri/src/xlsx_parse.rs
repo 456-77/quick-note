@@ -14,6 +14,7 @@
 //! 解析窗口 20000 行 × 80 列与前端 Worker 路径一致；merges 返回**原始**区间，
 //! 由前端 clampMerges 统一裁剪（单一实现，两边口径不会漂）。
 
+use std::fs;
 use std::io::Cursor;
 
 use calamine::{Data, Dimensions, ExcelDateTime, Reader, Xlsx};
@@ -75,9 +76,7 @@ pub async fn parse_xlsx(vault: String, path: String) -> Result<XlsxParseResult, 
 fn parse_xlsx_sync(vault: &str, path: &str) -> Result<XlsxParseResult, String> {
     let root = vault_root(vault)?;
     let full = resolve_existing(&root, path)?;
-    // 0.40.28 本地加密：解析前先解密 QNL1 密文（锁定中的仓库会等待解锁）
-    let bytes = crate::local_crypto::read_plain_for_vault(&root, &full)
-        .map_err(|e| format!("读取表格失败: {e}"))?;
+    let bytes = fs::read(&full).map_err(|e| format!("读取表格失败: {e}"))?;
     let sheets = parse_xlsx_bytes(&bytes)?;
     Ok(XlsxParseResult {
         sha256: sha256_hex(&bytes),

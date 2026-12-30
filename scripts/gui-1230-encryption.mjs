@@ -73,30 +73,6 @@ const isEnvelope = (s) =>
   s.endsWith('"}') &&
   /^[A-Za-z0-9+/=]+$/.test(s.slice(17, -2));
 const isQnc1 = (buf) => buf.length >= 8 && buf.subarray(0, 4).toString("latin1") === "QNC1";
-const isQnl1 = (buf) => buf.length >= 16 && buf.subarray(0, 4).toString("latin1") === "QNL1";
-/** Node 侧解本地 QNL1 密文（格式：QNL1 + chunk u32 + plainLen u64 + 逐块 iv12|密文+tag，AAD qn-local-v1|<idx>）。 */
-function decryptQnl1(key, buf) {
-  const chunkSize = buf.readUInt32LE(4);
-  const plainLen = Number(buf.readBigUInt64LE(8));
-  const parts = [];
-  let pos = 16;
-  let index = 0;
-  let produced = 0;
-  while (produced < plainLen) {
-    const thisPlain = Math.min(chunkSize, plainLen - produced);
-    const iv = buf.subarray(pos, pos + 12);
-    const ct = buf.subarray(pos + 12, pos + 12 + thisPlain);
-    const tag = buf.subarray(pos + 12 + thisPlain, pos + 12 + thisPlain + 16);
-    const d = createDecipheriv("aes-256-gcm", key, iv);
-    d.setAAD(Buffer.from(`qn-local-v1|${index}`, "utf8"));
-    d.setAuthTag(tag);
-    parts.push(d.update(ct), d.final());
-    pos += 12 + thisPlain + 16;
-    produced += thisPlain;
-    index += 1;
-  }
-  return Buffer.concat(parts);
-}
 
 // ---------------------------------------------------------------- 桩 daily-sync 服务端
 const vaultName = "enctest";
@@ -108,7 +84,6 @@ const stub = {
     version: 0,
     encrypted: false,
     keyBlob: null,
-    recoveryKeyBlob: null,
     recoveryDek: null,
     records: new Map(), // path -> {content, version, deleted}
     attachments: new Map(), // path -> {bytes, sha256, size, version, deleted, name}
@@ -297,11 +272,7 @@ function handle(req, res, body) {
   // ---- 仓库密钥包
   if (pathname === "/api/v1/sync/vault-key" && method === "GET") {
     if (url.searchParams.get("vault") !== vaultName) return fail(res, 404, "仓库不存在");
-    return ok(res, {
-      encrypted: v.encrypted,
-      keyBlob: v.encrypted ? v.keyBlob : null,
-      recoveryKeyBlob: v.encrypted ? v.recoveryKeyBlob : null,
-    });
+    return ok(res, { encrypted: v.encrypted, keyBlob: v.encrypted ? v.keyBlob : null });
   }
   if (pathname === "/api/v1/sync/vault-key" && method === "PUT") {
     const name = url.searchParams.get("vault");
@@ -310,10 +281,9 @@ function handle(req, res, body) {
     if (!j.encrypted) {
       v.encrypted = false;
       v.keyBlob = null;
-      v.recoveryKeyBlob = null;
       v.recoveryDek = null;
       stub.keyUpdates += 1;
-      return ok(res, { encrypted: false, keyBlob: null, recoveryKeyBlob: null });
+      return ok(res, { encrypted: false, keyBlob: null });
     }
     const kb = j.keyBlob ?? "";
     if (!kb.startsWith("{") || !kb.includes('"qnVaultKey"') || !kb.includes('"salt"') || !kb.includes('"wrapped"')) {
@@ -324,14 +294,8 @@ function handle(req, res, body) {
     if (typeof j.recoveryDek === "string" && j.recoveryDek) {
       v.recoveryDek = j.recoveryDek;
     }
-    if (typeof j.recoveryKeyBlob === "string" && j.recoveryKeyBlob) {
-      if (!j.recoveryKeyBlob.includes('"qnRecoveryKey"') || !j.recoveryKeyBlob.includes('"salt"') || !j.recoveryKeyBlob.includes('"wrapped"')) {
-        return fail(res, 400, "离线恢复密钥包裹格式不正确");
-      }
-      v.recoveryKeyBlob = j.recoveryKeyBlob;
-    }
     stub.keyUpdates += 1;
-    return ok(res, { encrypted: true, keyBlob: kb, recoveryKeyBlob: v.recoveryKeyBlob });
+    return ok(res, { encrypted: true, keyBlob: kb });
   }
 
   // ---- 服务端 SMTP 配置（管理员，0.40.25）
@@ -454,11 +418,9 @@ const udf = join(work, "udf");
 mkdirSync(vault, { recursive: true });
 mkdirSync(udf, { recursive: true });
 const HELLO_TEXT = "# Hello\n\n你好加密世界\n\n![[pixel.png]]\n";
-// 0.40.28：用真实的 1x1 PNG（假 PNG 头无法被浏览器解码，qnasset 协议断言会误判失败）
-const PIXEL_BYTES = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-  "base64",
-);
+const PIXEL_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+]);
 writeFileSync(join(vault, "hello.md"), HELLO_TEXT, "utf8");
 writeFileSync(join(vault, "pixel.png"), PIXEL_BYTES);
 
@@ -494,9 +456,6 @@ const baseState = {
   vaultKeyBlob: "",
   attachmentCloudHashes: {},
   rescanAll: false,
-  recoveryKeyBlob: "",
-  localEncrypted: false,
-  localPending: "",
 };
 writeFileSync(join(appConfigDir, "sync-state.json"), JSON.stringify(baseState, null, 2), "utf8");
 writeFileSync(join(appConfigDir, `sync-state-${key}.json`), JSON.stringify(baseState, null, 2), "utf8");
@@ -686,33 +645,7 @@ try {
     "附件重新加密上传",
   );
   check(attEnc, "云端 pixel.png 变为 QNC1 密文");
-  // 0.40.28 本地加密：磁盘上的笔记/附件都应是 QNL1 密文（外部软件打开看不到明文）
-  const rawHello = readFileSync(join(vault, "hello.md"));
-  check(
-    rawHello.subarray(0, 4).toString("latin1") === "QNL1" && !rawHello.toString("utf8").includes("你好加密世界"),
-    "本地磁盘 hello.md 变成 QNL1 密文（不再含明文）",
-    rawHello.subarray(0, 8).toString("latin1"),
-  );
-  const rawPixel = readFileSync(join(vault, "pixel.png"));
-  check(
-    rawPixel.subarray(0, 4).toString("latin1") === "QNL1" && !rawPixel.equals(PIXEL_BYTES),
-    "本地磁盘 pixel.png 变成 QNL1 密文（不再等于原 PNG 字节）",
-  );
-  check(existsSync(join(vault, ".qn-local-enc")), "仓库根生成本地加密标记 .qn-local-enc");
-  const rkPanel = await waitFor(`!!document.querySelector(".vault-recoverykey-code")`, 8000);
-  check(!!rkPanel, "开启加密后一次性展示离线恢复密钥面板");
-  let recoveryKey = (await evaluate(`document.querySelector(".vault-recoverykey-code")?.textContent ?? ""`)).trim();
-  let oldRecoveryKey = "";
-  check(
-    /^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){7}$/.test(recoveryKey),
-    "恢复密钥格式为 8 组 4 位（Crockford Base32）",
-    recoveryKey,
-  );
-  check(
-    typeof stub.vault.recoveryKeyBlob === "string" && stub.vault.recoveryKeyBlob.includes('"qnRecoveryKey"'),
-    "云端保存离线恢复密钥包裹（recoveryKeyBlob）",
-  );
-  const initialRecoveryBlob = stub.vault.recoveryKeyBlob;
+  check(readLocal("hello.md").trim() === HELLO_TEXT.trim(), "本地磁盘 hello.md 仍为明文");
   const settingsShowsOn = await waitFor(`!!document.querySelector(".vault-enc-on")`, 5000);
   check(!!settingsShowsOn, "设置页显示「已开启加密访问」");
   if (process.env.QN_SHOT_DIR) {
@@ -761,10 +694,6 @@ try {
   const dekStr = decryptGcm(kek, kb.wrapped, "qn-vkey-v1|enctest").toString("utf8");
   const dek = Buffer.from(dekStr, "base64");
   check(dek.length === 32, "keyBlob 用仓库密码解出 32 字节 DEK");
-  const rkParsed = JSON.parse(stub.vault.recoveryKeyBlob);
-  const rkKek = pbkdf2Sync(recoveryKey.toUpperCase().replace(/[^0-9A-Z]/g, ""), Buffer.from(rkParsed.salt, "base64"), rkParsed.iter, 32, "sha256");
-  const rkDek = Buffer.from(decryptGcm(rkKek, rkParsed.wrapped, "qn-rkey-v1|enctest").toString("utf8"), "base64");
-  check(rkDek.equals(dek), "云端恢复密钥包裹用显示的恢复密钥可解出同一把 DEK");
   const envHello = JSON.parse(v_getRecord("hello.md").content);
   const decHello = decryptGcm(dek, envHello.ct, "qn-enc-v1|enctest|hello.md").toString("utf8");
   check(decHello.trim() === HELLO_TEXT.trim(), "密文信封解密后等于本地明文", JSON.stringify(decHello.slice(0, 40)));
@@ -870,26 +799,6 @@ try {
       `JSON.stringify({ cm: document.querySelectorAll(".cm-content").length, hostChildren: document.querySelector(".editor-host")?.children.length ?? -1, status: document.querySelector(".statusbar")?.innerText?.slice(0, 80) ?? "" })`,
     ),
   );
-  // 0.40.28：本地加密后的图片走 qnasset 自定义协议解密显示（hello.md 里的 ![[pixel.png]]）
-  const imgLoaded = await waitFor(
-    `(() => { const img = document.querySelector(".cm-lp-image"); return !!img && img.src.includes("qnasset") && img.complete && img.naturalWidth > 0; })()`,
-    8000,
-  );
-  check(!!imgLoaded, "加密仓库解锁后图片经 qnasset 协议解密加载成功", await evaluate(`document.querySelector(".cm-lp-image")?.getAttribute("src") ?? "(none)"`));
-  // 0.40.28：编辑保存也走本地加密（明文改动 → 磁盘 QNL1 密文）
-  const editedOk = await evaluate(
-    `(() => { const v = window.__qnView; if (!v) return false; const len = v.state.doc.length; v.dispatch({ changes: { from: len, insert: "\\n新增一行 by 加密编辑\\n" } }); return true; })()`,
-  );
-  check(!!editedOk, "解锁后向加密笔记追加一行（触发自动保存）");
-  const savedOk = await waitUntil(
-    () => {
-      const raw = readFileSync(join(vault, "hello.md"));
-      return isQnl1(raw) && decryptQnl1(dek, raw).toString("utf8").includes("新增一行 by 加密编辑");
-    },
-    10000,
-    "加密仓库自动保存",
-  );
-  check(savedOk, "编辑保存后磁盘仍为 QNL1 密文且解密含新内容");
 
   const pullAfterUnlock = await waitUntil(() => stub.pullCount >= 2, 15000, "解锁后同步");
   check(pullAfterUnlock, "解锁后同步引擎恢复（发起拉取）");
@@ -907,44 +816,11 @@ try {
   );
   check(syncClicked, "点击「立即同步」");
   const remoteArrived = await waitUntil(
-    () => {
-      if (!existsSync(join(vault, "remote-enc.md"))) return false;
-      const raw = readFileSync(join(vault, "remote-enc.md"));
-      return isQnl1(raw) && decryptQnl1(dek, raw).toString("utf8").trim() === remotePlain.trim();
-    },
+    () => existsSync(join(vault, "remote-enc.md")) && readLocal("remote-enc.md").trim() === remotePlain.trim(),
     15000,
-    "远端加密记录拉取解密落盘（本地 QNL1 密文）",
+    "远端加密记录拉取解密",
   );
-  check(
-    remoteArrived,
-    "远端密文记录被拉取、解密后以本地 QNL1 密文落盘（不露明文）",
-    existsSync(join(vault, "remote-enc.md"))
-      ? `head=${readFileSync(join(vault, "remote-enc.md")).subarray(0, 4).toString("latin1")}`
-      : "(missing)",
-  );
-  if (existsSync(join(vault, "remote-enc.md"))) {
-    check(
-      !readFileSync(join(vault, "remote-enc.md")).toString("utf8").includes("远端加密笔记"),
-      "远端加密笔记落盘后磁盘上不含明文",
-    );
-  }
-
-  // 0.40.28：设置页重新生成离线恢复密钥（需当前密码）→ 旧密钥失效、新密钥生效
-  await setInput(".vault-enc-recovery-pass", "pass123456");
-  check(await click(".vault-enc-recovery-gen"), "点击「重新生成恢复密钥」");
-  const rkRegenShown = await waitFor(`!!document.querySelector(".vault-recoverykey-code")`, 10000);
-  check(!!rkRegenShown, "重新生成后展示新的离线恢复密钥面板");
-  oldRecoveryKey = recoveryKey;
-  const newRecoveryKey = (await evaluate(`document.querySelector(".vault-recoverykey-code")?.textContent ?? ""`)).trim();
-  check(
-    /^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){7}$/.test(newRecoveryKey) && newRecoveryKey !== oldRecoveryKey,
-    "新的恢复密钥格式正确且与旧的不同",
-    newRecoveryKey,
-  );
-  check(stub.vault.recoveryKeyBlob !== initialRecoveryBlob, "云端 recoveryKeyBlob 已更新为新包裹");
-  const regeneratedRecoveryBlob = stub.vault.recoveryKeyBlob;
-  recoveryKey = newRecoveryKey;
-  check(await click(".vault-recoverykey-dismiss"), "关闭恢复密钥展示面板");
+  check(remoteArrived, "远端密文记录被拉取并解密落盘为明文", existsSync(join(vault, "remote-enc.md")) ? readLocal("remote-enc.md") : "(missing)");
 
   // ============================================== D) 忘记密码 → 绑定邮箱 → 托管恢复 → 重设密码
   await stopApp();
@@ -999,49 +875,10 @@ try {
   const unlocked3 = await waitFor(`!!document.querySelector(".tree-item") && !document.querySelector(".vault-lock-screen")`, 12000);
   check(!!unlocked3, "用重设后的新密码解锁成功");
 
-  // ============================================== D2) 离线恢复密钥重设密码（0.40.28）
-  await stopApp();
-  await launchApp();
-  const lockShownRk = await waitFor(`!!document.querySelector(".vault-lock-screen")`, 30000);
-  check(!!lockShownRk, "再次重启 → 锁屏（准备用离线恢复密钥）");
-  check(await click(".vault-lock-use-rk"), "点击「使用恢复密钥」");
-  const rkInputReady = await waitFor(`!!document.querySelector(".vault-lock-rk-input")`, 4000);
-  check(!!rkInputReady, "进入离线恢复密钥表单");
-  await setInput(".vault-lock-rk-input", oldRecoveryKey || "0000-0000-0000-0000-0000-0000-0000-0000");
-  await setInput(".vault-lock-rk-new-password", "rkpass123");
-  await setInput(".vault-lock-rk-confirm-password", "rkpass123");
-  check(await click(".vault-lock-rk-submit"), "提交已失效的旧恢复密钥");
-  const rkWrongErr = await waitFor(
-    `(document.querySelector(".vault-lock-error")?.textContent ?? "").includes("恢复密钥错误")`,
-    8000,
-  );
-  check(!!rkWrongErr, "旧恢复密钥失效并提示「恢复密钥错误」");
-  await setInput(".vault-lock-rk-input", recoveryKey);
-  await setInput(".vault-lock-rk-new-password", "rkpass123");
-  await setInput(".vault-lock-rk-confirm-password", "rkpass123");
-  check(await click(".vault-lock-rk-submit"), "提交正确恢复密钥 + 新密码");
-  const unlockedRk = await waitFor(`!!document.querySelector(".tree-item") && !document.querySelector(".vault-lock-screen")`, 12000);
-  check(!!unlockedRk, "用离线恢复密钥重设密码并解锁成功（无需联网验证）");
-  check(stub.vault.recoveryKeyBlob === regeneratedRecoveryBlob, "恢复密钥包裹保持不变（新密码只换 keyBlob）");
-  const kbRk = JSON.parse(stub.vault.keyBlob);
-  const kekRk = pbkdf2Sync("rkpass123", Buffer.from(kbRk.salt, "base64"), kbRk.iter, 32, "sha256");
-  const dekRk = Buffer.from(decryptGcm(kekRk, kbRk.wrapped, "qn-vkey-v1|enctest").toString("utf8"), "base64");
-  check(dekRk.equals(dek), "恢复密钥重置后的新 keyBlob 仍解出同一把 DEK");
-  // 持久化：重启后用恢复密钥设置的新密码解锁
-  await stopApp();
-  await launchApp();
-  const lockShownRk2 = await waitFor(`!!document.querySelector(".vault-lock-screen")`, 30000);
-  check(!!lockShownRk2, "恢复密钥重置后重启仍显示锁屏");
-  await setInput(".vault-lock-password", "rkpass123");
-  await click(".vault-lock-submit");
-  const unlockedRk2 = await waitFor(`!!document.querySelector(".tree-item") && !document.querySelector(".vault-lock-screen")`, 12000);
-  check(!!unlockedRk2, "用恢复密钥重置后的新密码解锁成功");
-  check(existsSync(join(vault, ".qn-local-enc")) && readFileSync(join(vault, "hello.md")).subarray(0, 4).toString("latin1") === "QNL1", "解锁后本地文件仍保持 QNL1 密文");
-
   // ============================================== E) 关闭加密访问 → 云端重新收到明文
   const settingsOk3 = await openSettingsSync();
   check(settingsOk3, "打开设置 → 云同步（已加密态）");
-  await setInput(".vault-enc-disable-pass", "rkpass123");
+  await setInput(".vault-enc-disable-pass", "newpass789");
   check(await click(".vault-enc-disable"), "点击「关闭加密」");
   const disabledNow = await waitUntil(() => stub.vault.encrypted === false && stub.vault.keyBlob === null, 12000, "PUT encrypted=false");
   check(disabledNow, "云端仓库解除加密标记并清空密钥包");
@@ -1057,12 +894,7 @@ try {
     "附件明文重新上传",
   );
   check(attPlainAgain, "关闭加密后附件明文重新上传覆盖云端");
-  check(
-    !isQnl1(readFileSync(join(vault, "hello.md"))) && readLocal("hello.md").includes("你好加密世界"),
-    "关闭加密后本地磁盘恢复明文（含编辑追加内容）",
-  );
-  check(readFileSync(join(vault, "pixel.png")).equals(PIXEL_BYTES), "关闭加密后本地附件字节恢复原样");
-  check(!existsSync(join(vault, ".qn-local-enc")), "关闭加密后删除本地加密标记");
+  check(readLocal("hello.md").trim() === HELLO_TEXT.trim(), "关闭加密后本地磁盘仍为明文");
 } catch (e) {
   failures += 1;
   console.log(`✗ 测试异常: ${e?.stack ?? e}`);
