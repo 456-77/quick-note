@@ -407,6 +407,11 @@ echo "=== 25aj/47 12-29 追加反馈：Ctrl+左键点击表格中的链接有反
 node --experimental-strip-types --no-warnings scripts/gui-1229-link.mjs 9567
 
 echo
+echo "=== 25ak/48 12-30 反馈批：DDL 悬浮弹窗「DDL / 结构」切换（表结构视图：列名/类型/可空/默认值/注释/主键 + 搜索 + 排序 + 编辑态实时解析）+ 选中单元格内容后悬停仍弹 DDL 卡（拖选松手后停住/同文本节点内移动）+ 编辑态单元格 Alt+左键快捷复制 ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理并恢复同步状态。
+node --experimental-strip-types --no-warnings scripts/gui-1230-feedback.mjs 9568
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432

@@ -15798,6 +15798,210 @@ html.qn-style-bluetopaz .editor-host .qn-ddl-known .cm-lp-code {
   border-color: var(--accent);
 }
 
+/* ------------------------------------------------ 表结构视图（0.40.23） */
+
+/* 12-30 用户需求「ddl 弹窗增加表结构信息（参考 dbx）」：标题行的「DDL / 结构」
+   两段切换 + 结构表格（# / 列名 / 类型 / 可空 / 默认值 / 注释）。 */
+.qn-ddl-tip-modes {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.qn-ddl-tip-mode {
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-dim);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.qn-ddl-tip-mode + .qn-ddl-tip-mode {
+  border-left: 1px solid var(--border);
+}
+
+.qn-ddl-tip-mode:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.qn-ddl-tip-mode.is-on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.qn-ddl-tip-cols {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.qn-ddl-tip-colbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 6px;
+}
+
+.qn-ddl-tip-colsearch {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  outline: none;
+}
+
+.qn-ddl-tip-colsearch:focus {
+  border-color: var(--accent);
+}
+
+.qn-ddl-tip-colcount {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.qn-ddl-tip-colwrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 6px 8px;
+}
+
+.qn-ddl-tip-coltable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.qn-ddl-tip-coltable th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  text-align: left;
+  white-space: nowrap;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-soft);
+  user-select: none;
+}
+
+.qn-ddl-tip-coltable th.is-sortable {
+  cursor: pointer;
+}
+
+.qn-ddl-tip-coltable th.is-sortable:hover {
+  color: var(--text);
+}
+
+.qn-ddl-col-arrow {
+  display: inline-block;
+  min-width: 10px;
+  margin-left: 3px;
+  font-size: 10px;
+  color: var(--accent);
+}
+
+.qn-ddl-tip-coltable td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+  vertical-align: top;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.qn-ddl-tip-coltable tbody tr:hover td {
+  background: var(--hover);
+}
+
+.qn-ddl-tip-coltable td.qn-ddl-col-idx,
+.qn-ddl-tip-coltable th.qn-ddl-col-idx {
+  width: 28px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+
+.qn-ddl-col-name {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-weight: 500;
+}
+
+.qn-ddl-col-name.is-pk {
+  font-weight: 650;
+}
+
+.qn-ddl-pk-wrap {
+  display: inline-flex;
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+.qn-ddl-col-type,
+.qn-ddl-col-default {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.qn-ddl-col-null {
+  white-space: nowrap;
+}
+
+.qn-ddl-col-default {
+  color: var(--text-dim);
+  max-width: 220px;
+}
+
+.qn-ddl-col-comment {
+  color: var(--text-dim);
+  max-width: 320px;
+}
+
+.qn-ddl-col-emptyrow {
+  text-align: center;
+  color: var(--text-faint);
+  padding: 16px 8px;
+}
+
+.qn-ddl-tip-colempty {
+  flex: 1 1 auto;
+  padding: 18px 12px;
+  font-size: 12px;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.qn-ddl-tip-cols.is-empty .qn-ddl-tip-colwrap {
+  display: none;
+}
+
+.qn-ddl-tip-cols:not(.is-empty) .qn-ddl-tip-colempty {
+  display: none;
+}
+
 /* 内容搜索命中的高亮底（着色层里的叠加层）：0.38 用户反馈「高亮颜色也修改成
    黄色，不然太不明显」——跟随文件内搜索/跳转的 --qn-hit（设置 → 搜索高亮颜色，
    改一处两处同步），accent 紫在看色 SQL 上糊成一团 */

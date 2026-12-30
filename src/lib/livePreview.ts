@@ -2203,6 +2203,17 @@ function attachCellEvents(view: EditorView, wrap: HTMLElement, cell: HTMLElement
             .altActions?.copyText(chip.textContent ?? "");
           return;
         }
+        // 0.40.23（12-30 用户反馈「选中单元格内容是……同时也无法触发 alter+左键
+        // 快捷复制」）：聚焦/选中单元格后格子切成原文文本（rawMode），渲染态的
+        // <code class="cm-lp-code"> 元素已被移除——上面找不到 chip 时按点击坐标在
+        // 原文里找包裹该词的反引号对，同样复制其内容。
+        const code = cellCodeAtPoint(cell, event.clientX, event.clientY);
+        if (code !== null) {
+          event.preventDefault();
+          event.stopPropagation();
+          view.state.facet(livePreviewContext).altActions?.copyText(code);
+          return;
+        }
       }
       return;
     }
@@ -2453,6 +2464,63 @@ function copyCellCodeAtCaret(cell: HTMLElement): string | null {
   const after = text.indexOf("`", start);
   if (before < 0 || after < 0 || before + 1 >= after) return null;
   return text.slice(before + 1, after) || null;
+}
+
+/**
+ * 单元格编辑态（原文 rawMode）里点击坐标处的行内代码内容（0.40.23 12-30 用户反馈
+ * 「选中单元格内容时……同时也无法触发 alter+左键快捷复制」）。
+ * 聚焦后单元格切成纯文本原文（反引号可见、.cm-lp-code 元素已被移除），Alt+左键
+ * 找不到 chip 就不复制。按点击坐标取文本节点与偏移，校验指针真压在该词上（caret
+ * 在空白会吸附最近文本，与 ddlHover.cellWordAtPoint 同一几何校验），再要求词的
+ * 紧邻两侧都是反引号——命中返回反引号内内容。渲染态仍走 .cm-lp-code 元素分支。
+ */
+function cellCodeAtPoint(cell: HTMLElement, x: number, y: number): string | null {
+  const doc = cell.ownerDocument as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => { startContainer: Node; startOffset: number } | null;
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+  };
+  let node: Node | null = null;
+  let offset = 0;
+  if (typeof doc.caretRangeFromPoint === "function") {
+    const range = doc.caretRangeFromPoint(x, y);
+    if (range) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  } else if (typeof doc.caretPositionFromPoint === "function") {
+    const position = doc.caretPositionFromPoint(x, y);
+    if (position) {
+      node = position.offsetNode;
+      offset = position.offset;
+    }
+  }
+  if (!node || node.nodeType !== Node.TEXT_NODE || !cell.contains(node)) return null;
+  const text = node.nodeValue ?? "";
+  const isWord = (ch: string | undefined) => !!ch && /[A-Za-z0-9_$#.]/.test(ch);
+  let at = Math.min(offset, text.length);
+  // caretRangeFromPoint 在词右边缘给出的是词尾偏移（该处不是词字符）
+  if (!isWord(text[at]) && isWord(text[at - 1])) at -= 1;
+  if (!isWord(text[at])) return null;
+  let from = at;
+  let to = at;
+  while (from > 0 && isWord(text[from - 1])) from -= 1;
+  while (to < text.length && isWord(text[to])) to += 1;
+  if (text[from - 1] !== "`" || text[to] !== "`") return null;
+  // 指针必须真压在词的范围上（空白处 caret 吸附到最近词不算）
+  const probe = doc.createRange();
+  probe.setStart(node, from);
+  probe.setEnd(node, to);
+  const rects = probe.getClientRects();
+  let onText = false;
+  for (let i = 0; i < rects.length; i += 1) {
+    const r = rects[i];
+    if (x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2) {
+      onText = true;
+      break;
+    }
+  }
+  if (!onText) return null;
+  return text.slice(from, to) || null;
 }
 
 /** 单元格内 Ctrl+`：选中文字切行内代码（已包裹则剥掉），无选区插一对 ``。 */

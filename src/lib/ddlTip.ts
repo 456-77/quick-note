@@ -21,7 +21,7 @@
  * （见 ddlHover），点击切换显示与保存目标。
  */
 
-import { parseDdlTables, tableCommentOf, tokenizeSql, type DdlEntry } from "./ddl.ts";
+import { parseDdlColumns, parseDdlTables, tableCommentOf, tokenizeSql, type DdlColumn, type DdlEntry } from "./ddl.ts";
 import { parseClassLibrary, classCommentOf, tokenizeJava } from "./javaEntity.ts";
 import { normalizeTagName } from "./tags.ts";
 
@@ -129,6 +129,7 @@ export function buildDdlTipDom(
   hitsInfo.className = "qn-ddl-tip-hits";
   hitsInfo.style.display = "none";
   head.append(search ?? "", hitsInfo);
+  const navBtns: HTMLButtonElement[] = [];
   if (search) {
     // 向文件内搜索框对齐（0.38 用户反馈）：↑/↓ 按钮循环跳上一条/下一条命中
     for (const dir of [-1, 1] as const) {
@@ -143,6 +144,7 @@ export function buildDdlTipDom(
         jumpToHit(hitIndex + dir);
       });
       head.appendChild(nav);
+      navBtns.push(nav);
     }
   }
 
@@ -374,6 +376,54 @@ export function buildDdlTipDom(
   // insertBefore 的参照节点必须是 head 的子节点，否则 NotFoundError
   head.insertBefore(tagArea, message.isConnected ? message : null);
 
+  // ---- 表结构视图切换（0.40.23）---------------------------------------------
+  // 12-30 用户需求「ddl 弹窗现在显示的是原始 ddl，增加一个功能能够显示表的结构
+  // 信息，参考 dbx」：标题行给 SQL 弹窗加「DDL / 结构」两段切换。结构视图把当前
+  // 语句（编辑态取 textarea 当前值）解析成 dbx 风格列清单（# / 列名 / 类型 /
+  // 可空 / 默认值 / 注释 + 主键钥匙），带搜索与表头排序；默认仍是原始 DDL。
+  let view: "ddl" | "cols" = "ddl";
+  let colView: ColumnView | null = null;
+  const bodyDdlEls: HTMLElement[] = [];
+  const headDdlEls: HTMLElement[] = [];
+  const modeBtns: HTMLButtonElement[] = [];
+  let applyView: () => void = () => {};
+  const setView = (next: "ddl" | "cols") => {
+    if (next === view) return;
+    view = next;
+    for (const btn of modeBtns) {
+      const on = btn.dataset.mode === view;
+      btn.classList.toggle("is-on", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    }
+    applyView();
+  };
+  if (lang === "sql") {
+    const modes = document.createElement("span");
+    modes.className = "qn-ddl-tip-modes";
+    modes.setAttribute("role", "tablist");
+    const defs: ["ddl" | "cols", string, string][] = [
+      ["ddl", "DDL", "显示原始 DDL 语句"],
+      ["cols", "结构", "显示表结构信息（列 / 类型 / 可空 / 默认值 / 注释）"],
+    ];
+    for (const [mode, label, tip] of defs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `qn-ddl-tip-mode${mode === "ddl" ? " is-on" : ""}`;
+      btn.dataset.mode = mode;
+      btn.textContent = label;
+      btn.title = tip;
+      btn.setAttribute("aria-selected", mode === "ddl" ? "true" : "false");
+      btn.addEventListener("mousedown", (event) => event.stopPropagation());
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setView(mode);
+      });
+      modes.appendChild(btn);
+      modeBtns.push(btn);
+    }
+    head.insertBefore(modes, search ?? hitsInfo);
+  }
+
   // ---- 体部 -----------------------------------------------------------------
   const body = document.createElement("div");
   body.className = "qn-ddl-tip-body";
@@ -385,9 +435,24 @@ export function buildDdlTipDom(
     render = () => {
       renderCodeHighlighted(pre, entries[current].ddl, lang);
       syncComment();
+      if (view === "cols") colView?.refresh();
     };
     render();
     body.replaceChildren(pre);
+    if (lang === "sql") {
+      const cv = buildColumnView(() => entries[current].ddl);
+      colView = cv;
+      cv.el.style.display = "none";
+      body.appendChild(cv.el);
+      bodyDdlEls.push(pre);
+      applyView = () => {
+        const cols = view === "cols";
+        for (const el of bodyDdlEls) el.style.display = cols ? "none" : "";
+        if (colView) colView.el.style.display = cols ? "" : "none";
+        if (cols) colView?.refresh();
+      };
+      applyView();
+    }
     dom.append(head, body);
     return dom;
   }
@@ -490,6 +555,8 @@ export function buildDdlTipDom(
     renderTagArea();
     syncComment();
     syncHitInfo();
+    // 0.40.23：结构视图开着时随条目切换重解析当前 DDL
+    if (view === "cols") colView?.refresh();
   };
   render();
 
@@ -656,8 +723,220 @@ export function buildDdlTipDom(
   };
 
   body.append(hl, input);
+  if (lang === "sql") {
+    const cv = buildColumnView(() => input.value);
+    colView = cv;
+    cv.el.style.display = "none";
+    body.appendChild(cv.el);
+    bodyDdlEls.push(hl, input);
+    headDdlEls.push(search!, ...navBtns);
+    applyView = () => {
+      const cols = view === "cols";
+      for (const el of bodyDdlEls) el.style.display = cols ? "none" : "";
+      if (colView) colView.el.style.display = cols ? "" : "none";
+      for (const el of headDdlEls) el.style.display = cols ? "none" : "";
+      if (cols) {
+        hitsInfo.style.display = "none";
+        colView?.refresh();
+      } else {
+        syncHitInfo();
+      }
+    };
+    applyView();
+  }
   dom.append(head, body);
   return dom;
+}
+
+// ---------------------------------------------------------------- 表结构视图（0.40.23）
+
+/** 主键列名前的钥匙图标（常量 SVG，不含任何用户输入）。 */
+const PK_ICON_SVG =
+  '<svg class="qn-ddl-pk-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="4.5" cy="8.5" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7.5 8.5h7M11.6 8.5v2.4M14 8.5v1.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+
+type ColumnSortKey = "name" | "type" | "nullable" | "defaultValue" | "comment";
+
+interface ColumnView {
+  el: HTMLElement;
+  /** 重新解析当前 DDL 并重绘（保留搜索词与排序状态）。 */
+  refresh: () => void;
+}
+
+/**
+ * dbx 风格表结构表格（0.40.23）：搜索字段/注释 + 列清单（# / 列名 / 类型 /
+ * 可空 / 默认值 / 注释）；主键列名前带钥匙图标，点击表头切换升/降序。
+ * 数据源是 getDdl()（编辑态拿 textarea 当前值，只读态拿条目原文）。
+ * 表格内容全部走 textContent（DDL 是用户文本，绝不拼 HTML）。
+ */
+function buildColumnView(getDdl: () => string): ColumnView {
+  const el = document.createElement("div");
+  el.className = "qn-ddl-tip-cols";
+  const bar = document.createElement("div");
+  bar.className = "qn-ddl-tip-colbar";
+  const search = document.createElement("input");
+  search.type = "text";
+  search.className = "qn-ddl-tip-colsearch";
+  search.spellcheck = false;
+  search.placeholder = "搜索字段/注释…";
+  search.addEventListener("mousedown", (event) => event.stopPropagation());
+  search.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      event.preventDefault();
+      search.value = "";
+      render();
+    }
+  });
+  const count = document.createElement("span");
+  count.className = "qn-ddl-tip-colcount";
+  bar.append(search, count);
+  const wrap = document.createElement("div");
+  wrap.className = "qn-ddl-tip-colwrap";
+  const table = document.createElement("table");
+  table.className = "qn-ddl-tip-coltable";
+  wrap.appendChild(table);
+  const empty = document.createElement("div");
+  empty.className = "qn-ddl-tip-colempty";
+  empty.textContent = "没有解析到表结构（需要有 CREATE TABLE 列定义）";
+  el.append(bar, wrap, empty);
+
+  let rows: DdlColumn[] = [];
+  let sort: { key: ColumnSortKey; dir: 1 | -1 } | null = null;
+
+  const headers: { key: ColumnSortKey | null; label: string }[] = [
+    { key: null, label: "#" },
+    { key: "name", label: "列名" },
+    { key: "type", label: "类型" },
+    { key: "nullable", label: "可空" },
+    { key: "defaultValue", label: "默认值" },
+    { key: "comment", label: "注释" },
+  ];
+
+  const sortValue = (col: DdlColumn, key: ColumnSortKey): string => {
+    switch (key) {
+      case "name":
+        return col.name.toLowerCase();
+      case "type":
+        return col.type.toLowerCase();
+      case "nullable":
+        return col.nullable ? "yes" : "no";
+      case "defaultValue":
+        return (col.defaultValue ?? "").toLowerCase();
+      case "comment":
+        return (col.comment ?? "").toLowerCase();
+    }
+  };
+
+  const cell = (text: string, cls: string): HTMLTableCellElement => {
+    const td = document.createElement("td");
+    td.className = cls;
+    td.textContent = text;
+    return td;
+  };
+
+  function render(): void {
+    const query = search.value.trim().toLowerCase();
+    const filtered = query
+      ? rows.filter((col) =>
+          [col.name, col.type, col.defaultValue ?? "", col.comment ?? ""].some((value) =>
+            value.toLowerCase().includes(query),
+          ),
+        )
+      : rows;
+    let shown = filtered;
+    if (sort) {
+      const { key, dir } = sort;
+      shown = [...filtered].sort((a, b) => {
+        const av = sortValue(a, key);
+        const bv = sortValue(b, key);
+        return av < bv ? -dir : av > bv ? dir : 0;
+      });
+    }
+    el.classList.toggle("is-empty", rows.length === 0);
+    count.textContent = query ? `${shown.length} / ${rows.length} 个字段` : `${rows.length} 个字段`;
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const header of headers) {
+      const th = document.createElement("th");
+      if (!header.key) {
+        th.textContent = header.label;
+        th.className = "qn-ddl-col-idx";
+      } else {
+        const key = header.key;
+        th.className = "is-sortable";
+        th.textContent = header.label;
+        const arrow = document.createElement("span");
+        arrow.className = "qn-ddl-col-arrow";
+        if (sort?.key === key) arrow.textContent = sort.dir === 1 ? "↑" : "↓";
+        th.appendChild(arrow);
+        th.title = "点击排序";
+        th.addEventListener("mousedown", (event) => event.stopPropagation());
+        th.addEventListener("click", (event) => {
+          event.stopPropagation();
+          if (sort?.key === key) {
+            sort = sort.dir === 1 ? { key, dir: -1 } : null;
+          } else {
+            sort = { key, dir: 1 };
+          }
+          render();
+        });
+      }
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    const tbody = document.createElement("tbody");
+    if (rows.length > 0 && shown.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = headers.length;
+      td.className = "qn-ddl-col-emptyrow";
+      td.textContent = "没有匹配的字段";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
+    shown.forEach((col, index) => {
+      const tr = document.createElement("tr");
+      if (col.primaryKey) tr.classList.add("is-pk");
+      tr.appendChild(cell(String(index + 1), "qn-ddl-col-idx"));
+      const nameTd = document.createElement("td");
+      const nameWrap = document.createElement("span");
+      nameWrap.className = `qn-ddl-col-name${col.primaryKey ? " is-pk" : ""}`;
+      if (col.primaryKey) {
+        const icon = document.createElement("span");
+        icon.className = "qn-ddl-pk-wrap";
+        icon.title = "主键";
+        icon.innerHTML = PK_ICON_SVG;
+        nameWrap.appendChild(icon);
+      }
+      const nameText = document.createElement("span");
+      nameText.textContent = col.name;
+      nameWrap.appendChild(nameText);
+      nameTd.appendChild(nameWrap);
+      nameTd.title = col.name;
+      tr.appendChild(nameTd);
+      tr.appendChild(cell(col.type, "qn-ddl-col-type"));
+      tr.appendChild(cell(col.nullable ? "YES" : "NO", "qn-ddl-col-null"));
+      const def = cell(col.defaultValue ?? "–", "qn-ddl-col-default");
+      if (col.defaultValue) def.title = col.defaultValue;
+      tr.appendChild(def);
+      const cmt = cell(col.comment ?? "", "qn-ddl-col-comment");
+      if (col.comment) cmt.title = col.comment;
+      tr.appendChild(cmt);
+      tbody.appendChild(tr);
+    });
+    table.replaceChildren(thead, tbody);
+  }
+
+  search.addEventListener("input", () => render());
+
+  return {
+    el,
+    refresh: () => {
+      rows = parseDdlColumns(getDdl());
+      if (rows.length === 0) sort = null;
+      render();
+    },
+  };
 }
 
 /** token 类名 → CSS 类。 */

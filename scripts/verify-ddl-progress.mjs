@@ -13,6 +13,7 @@ import {
   locateDdlEntry,
   mergeDdlIntoNote,
   nextStatementBoundary,
+  parseDdlColumns,
   parseDdlTables,
   removeDdlEntry,
   tableCommentOf,
@@ -265,6 +266,86 @@ check(!!oracleRm && !oracleRm.text.includes("GL_ACCOUNT_ENTRY") && !oracleRm.tex
 const commentSemi = parseDdlTables("CREATE TABLE c1 (id int);\nCREATE INDEX ix_c1 ON c1 (id); -- 索引;注释\nCOMMENT ON TABLE c1 IS 'c1;表';")
   .get("c1")?.at(-1)?.ddl ?? "";
 check(commentSemi.includes("COMMENT ON TABLE c1") && commentSemi.includes("'c1;表'"), "附属语句字符串/注释里的分号不截断", commentSemi);
+
+// ---------------------------------------------------------------- 表结构解析（0.40.23）
+// 12-30 用户需求「ddl 弹窗增加表结构信息（参考 dbx）」：parseDdlColumns 把
+// CREATE TABLE 列定义 + COMMENT ON COLUMN 解析成列清单。
+const structOracle = [
+  'CREATE TABLE "EXP_DOCUMENT_HISTORIES"',
+  ' ( "HISTORY_ID" NUMBER NOT NULL ENABLE,',
+  '   "DOCUMENT_TYPE" VARCHAR2(30) NOT NULL ENABLE,',
+  '   "USER_ID" NUMBER NOT NULL ENABLE,',
+  '   "EMPLOYEE_ID" NUMBER,',
+  '   "OPERATION_TIME" DATE NOT NULL ENABLE,',
+  '   "OPERATION_TIME_TZ" TIMESTAMP (6) WITH TIME ZONE NOT NULL ENABLE,',
+  '   "OPERATION_TIME_LTZ" TIMESTAMP (6) WITH LOCAL TIME ZONE,',
+  '   "DESCRIPTION" VARCHAR2(2000),',
+  '   "CREATION_DATE" DATE DEFAULT sysdate NOT NULL ENABLE,',
+  '   "CREATED_BY" NUMBER DEFAULT -1 NOT NULL ENABLE,',
+  '   CONSTRAINT "EXP_DOCUMENT_HISTORIES_PK" PRIMARY KEY ("HISTORY_ID")',
+  ' USING INDEX ENABLE',
+  ' ) NOCOMPRESS;',
+  'CREATE INDEX "EXP_DOCUMENT_HISTORIES_INDEX1" ON "EXP_DOCUMENT_HISTORIES" ("EMPLOYEE_ID");',
+  "COMMENT ON TABLE \"EXP_DOCUMENT_HISTORIES\" IS '单据历史跟踪表';",
+  'COMMENT ON COLUMN "EXP_DOCUMENT_HISTORIES"."HISTORY_ID" IS \'主键，供其他表外使用\';',
+  "COMMENT ON COLUMN \"EXP_DOCUMENT_HISTORIES\".\"DOCUMENT_TYPE\" IS '单据类型（EXP_REPORT费用报销）';",
+].join("\n");
+const oracleCols = parseDdlColumns(structOracle);
+check(oracleCols.length === 10, "Oracle DDL 解析出 10 列（约束/索引不算列）", String(oracleCols.length));
+check(oracleCols[0]?.name === "HISTORY_ID" && oracleCols[0]?.type === "NUMBER", "列名/类型保留原样", JSON.stringify(oracleCols[0]));
+check(oracleCols[0]?.primaryKey === true && oracleCols[0]?.nullable === false, "表级约束主键列标记 primaryKey 且非空");
+check(oracleCols[0]?.comment === "主键，供其他表外使用", "COMMENT ON COLUMN 归到对应列", String(oracleCols[0]?.comment));
+check(oracleCols[1]?.type === "VARCHAR2(30)" && oracleCols[1]?.comment === "单据类型（EXP_REPORT费用报销）", "Oracle 类型与注释");
+check(oracleCols[3]?.name === "EMPLOYEE_ID" && oracleCols[3]?.nullable === true && oracleCols[3]?.primaryKey === false, "无 NOT NULL 的普通列可空");
+check(oracleCols[5]?.type === "TIMESTAMP(6) WITH TIME ZONE" && oracleCols[5]?.nullable === false, "多词类型规范为 TIMESTAMP(6) WITH TIME ZONE", String(oracleCols[5]?.type));
+check(oracleCols[6]?.type === "TIMESTAMP(6) WITH LOCAL TIME ZONE" && oracleCols[6]?.nullable === true, "WITH LOCAL TIME ZONE 也保留");
+check(oracleCols[8]?.type === "DATE" && oracleCols[8]?.defaultValue === "sysdate" && oracleCols[8]?.nullable === false, "DEFAULT sysdate 解析");
+check(oracleCols[9]?.defaultValue === "-1" && oracleCols[9]?.nullable === false, "DEFAULT -1 解析");
+check(oracleCols.every((c) => c.comment === null || c.name !== "USER_ID"), "COMMENT ON TABLE 不混入列注释");
+
+const structMysql = [
+  "CREATE TABLE `t_order` (",
+  "  `id` bigint(20) NOT NULL AUTO_INCREMENT COMMENT '主键',",
+  "  `status` tinyint(4) NOT NULL DEFAULT '0' COMMENT '状态',",
+  "  `amount` decimal(10,2) DEFAULT NULL,",
+  "  `name` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT '',",
+  "  `created_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,",
+  "  `flag` tinyint(1) DEFAULT '1' NOT NULL,",
+  "  `note` varchar(200) COMMENT '含,逗号(括号)的注释',",
+  "  PRIMARY KEY (`id`),",
+  "  UNIQUE KEY `uk_name` (`name`),",
+  "  KEY `idx_status` (`status`)",
+  ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单表';",
+].join("\n");
+const mysqlCols = parseDdlColumns(structMysql);
+check(mysqlCols.length === 7, "MySQL DDL 解析出 7 列（KEY/UNIQUE 段跳过）", String(mysqlCols.length));
+check(mysqlCols[0]?.name === "id" && mysqlCols[0]?.type === "bigint(20)" && mysqlCols[0]?.primaryKey === true, "表级 PRIMARY KEY 标记 id 为主键", JSON.stringify(mysqlCols[0]));
+check(mysqlCols[0]?.nullable === false && mysqlCols[0]?.comment === "主键", "内联 COMMENT 解析为主键注释");
+check(mysqlCols[1]?.defaultValue === "'0'" && mysqlCols[1]?.comment === "状态", "内联 DEFAULT '0' 与 COMMENT", JSON.stringify(mysqlCols[1]));
+check(mysqlCols[2]?.defaultValue === null && mysqlCols[2]?.nullable === true, "DEFAULT NULL 视为无默认值");
+check(mysqlCols[3]?.type === "varchar(64)" && mysqlCols[3]?.defaultValue === "''", "CHARACTER SET/COLLATE 从类型截断，空串默认值保留", JSON.stringify(mysqlCols[3]));
+check(mysqlCols[4]?.type === "datetime" && mysqlCols[4]?.defaultValue === "CURRENT_TIMESTAMP", "ON UPDATE 从默认值截断", String(mysqlCols[4]?.defaultValue));
+check(mysqlCols[5]?.defaultValue === "'1'" && mysqlCols[5]?.nullable === false, "DEFAULT 在 NOT NULL 前也正确");
+check(mysqlCols[6]?.comment === "含,逗号(括号)的注释", "注释里的逗号括号不误切", String(mysqlCols[6]?.comment));
+
+// 列级内联 PRIMARY KEY + '' 转义注释 + schema.table.col 注释 + 注释里的分号/括号
+const structEdge = [
+  "CREATE TABLE s1.t1 (",
+  "  id NUMBER PRIMARY KEY,",
+  "  `k` VARCHAR2(10) DEFAULT 'a''b',",
+  "  -- 行内注释,带逗号",
+  "  memo VARCHAR2(100) /* 块注释 */ COMMENT 'it''s ok',",
+  ");",
+  "COMMENT ON COLUMN s1.t1.memo IS 'schema 三段注释';",
+].join("\n");
+const edgeCols = parseDdlColumns(structEdge);
+check(edgeCols.length === 3, "表名带 schema/行内注释/块注释仍解析 3 列", String(edgeCols.length));
+check(edgeCols[0]?.name === "id" && edgeCols[0]?.primaryKey === true && edgeCols[0]?.nullable === false, "列级内联 PRIMARY KEY 生效", JSON.stringify(edgeCols[0]));
+check(edgeCols[1]?.name === "k" && edgeCols[1]?.defaultValue === "'a''b'", "带 '' 转义的字面量默认值完整");
+check(edgeCols[2]?.comment === "schema 三段注释", "schema.table.col 三段注释匹配到 memo", String(edgeCols[2]?.comment));
+check(parseDdlColumns("SELECT 1").length === 0, "非建表语句返回空数组");
+check(parseDdlColumns("CREATE TABLE t2 AS SELECT * FROM t1").length === 0, "CREATE TABLE ... AS SELECT 无列定义返回空数组");
+check(parseDdlColumns("").length === 0, "空文本返回空数组");
 
 
 

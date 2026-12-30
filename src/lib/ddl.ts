@@ -1127,6 +1127,329 @@ export function tableCommentOf(ddl: string): string | null {
   return text || null;
 }
 
+// -------------------------------------------------------- 表结构解析（0.40.23）
+//
+// 用户需求（12-30 10:19）「这个 ddl 弹窗现在显示的是原始 ddl，增加一个功能能够
+// 显示表的结构信息。参考 dbx」：把 CREATE TABLE 的列定义 + 附属 COMMENT ON
+// COLUMN 解析成 dbx 表结构页那种行（列名/类型/可空/默认值/注释/主键）。
+// 解析放在纯函数模块（Node 侧 verify 直接断言），DOM 装配在 ddlTip.ts。
+
+/** 表结构的一列（0.40.23 结构视图）。 */
+export interface DdlColumn {
+  /** 列名（去引号/反引号/方括号，保留原大小写）。 */
+  name: string;
+  /** 类型原文（VARCHAR2(30 BYTE) / TIMESTAMP(6) WITH TIME ZONE 等），空白归一成单空格。 */
+  type: string;
+  /** 可空（NOT NULL 或主键列为 false——数据库里主键必非空）。 */
+  nullable: boolean;
+  /** 默认值表达式原文；无默认值（或 DEFAULT NULL）为 null。 */
+  defaultValue: string | null;
+  /** 列注释（MySQL 内联 COMMENT 或 Oracle COMMENT ON COLUMN）；无则 null。 */
+  comment: string | null;
+  /** 主键列（列内联 PRIMARY KEY 或表级 PRIMARY KEY 约束）。 */
+  primaryKey: boolean;
+}
+
+/** 列约束/表选项关键字的起点（列类型与默认值的分界）。 */
+const COL_CONSTRAINT_RE =
+  /^(?:not\s+null\b|null\b|default\b|primary\s+key\b|unique\b|check\b|references\b|constraint\b|comment\b|enable\b|disable\b|generated\b|auto_increment\b|autoincrement\b|on\s+update\b|collate\b|character\s+set\b|charset\b|visible\b|invisible\b|identity\b|storage\b|encrypt\b)/i;
+
+/** 顶层「约束/索引段」（不是列定义）：CONSTRAINT/PRIMARY KEY/KEY/INDEX… 开头。 */
+const KEY_SEGMENT_RE =
+  /^(?:constraint|primary\s+key|unique|foreign\s+key|key|index|fulltext|spatial|check|period|like)\b/i;
+
+/** 跳过一段 SQL 单引号字符串（'' 转义），返回闭合引号之后的位置。 */
+function skipSqlString(text: string, i: number): number {
+  let j = i + 1;
+  while (j < text.length) {
+    if (text[j] === "'") {
+      if (text[j + 1] === "'") {
+        j += 2;
+        continue;
+      }
+      return j + 1;
+    }
+    j += 1;
+  }
+  return text.length;
+}
+
+/**
+ * 在 text 里从 from 起找第一个「顶层」（不在括号、字符串、引号标识符、方括号内）
+ * 且位于词首的 re 匹配；找不到返回 -1。re 必须以 ^ 开头。
+ */
+function findTopLevel(text: string, from: number, re: RegExp): number {
+  let depth = 0;
+  let i = from;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === "'") {
+      i = skipSqlString(text, i);
+      continue;
+    }
+    if (ch === '"' || ch === "`") {
+      const close = text.indexOf(ch, i + 1);
+      i = close < 0 ? n : close + 1;
+      continue;
+    }
+    if (ch === "[") {
+      const close = text.indexOf("]", i + 1);
+      i = close < 0 ? n : close + 1;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      i += 1;
+      continue;
+    }
+    if (depth === 0 && /[A-Za-z_]/.test(ch)) {
+      if (i === from || !/[A-Za-z0-9_$#]/.test(text[i - 1])) {
+        if (re.exec(text.slice(i, i + 64))) return i;
+      }
+      while (i < n && /[A-Za-z0-9_$#]/.test(text[i])) i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+/** 标识符首段（引号/反引号/方括号/裸名）匹配。 */
+const IDENT_HEAD_RE = /^(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_$#]*))/;
+
+/** 裸列名（去包裹符，小写；用于主键列清单/COMMENT 匹配）。 */
+function bareColumnKey(raw: string): string {
+  const m = IDENT_HEAD_RE.exec(raw.trim());
+  return (m?.[1] ?? m?.[2] ?? m?.[3] ?? m?.[4] ?? "").toLowerCase();
+}
+
+/** CREATE TABLE 的括号体（括号平衡，跳过字符串/引号标识符/注释）；没有返回 null。 */
+function createTableBody(ddl: string): string | null {
+  const head = CREATE_ONE.exec(ddl);
+  if (!head) return null;
+  let open = head.index + head[0].length;
+  const n = ddl.length;
+  while (open < n && ddl[open] !== "(") {
+    if (ddl[open] === ";") return null;
+    open += 1;
+  }
+  if (open >= n) return null;
+  const start = open + 1;
+  let depth = 0;
+  let i = open;
+  while (i < n) {
+    const ch = ddl[i];
+    if (ch === "'") {
+      i = skipSqlString(ddl, i);
+      continue;
+    }
+    if (ch === '"' || ch === "`") {
+      const close = ddl.indexOf(ch, i + 1);
+      if (close < 0) return null;
+      i = close + 1;
+      continue;
+    }
+    if (ch === "[") {
+      const close = ddl.indexOf("]", i + 1);
+      if (close < 0) return null;
+      i = close + 1;
+      continue;
+    }
+    if (ch === "-" && ddl[i + 1] === "-") {
+      const nl = ddl.indexOf("\n", i);
+      i = nl < 0 ? n : nl + 1;
+      continue;
+    }
+    if (ch === "/" && ddl[i + 1] === "*") {
+      const close = ddl.indexOf("*/", i + 2);
+      i = close < 0 ? n : close + 2;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return ddl.slice(start, i);
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return null;
+}
+
+/** 括号体按顶层逗号切分成列/约束段（注释丢弃但保留一个空格防词粘连）。 */
+function splitColumnDefs(body: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let depth = 0;
+  let i = 0;
+  const n = body.length;
+  while (i < n) {
+    const ch = body[i];
+    if (ch === "'") {
+      const end = skipSqlString(body, i);
+      cur += body.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '"' || ch === "`") {
+      const close = body.indexOf(ch, i + 1);
+      const end = close < 0 ? n : close + 1;
+      cur += body.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === "[") {
+      const close = body.indexOf("]", i + 1);
+      const end = close < 0 ? n : close + 1;
+      cur += body.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === "-" && body[i + 1] === "-") {
+      const nl = body.indexOf("\n", i);
+      i = nl < 0 ? n : nl + 1;
+      cur += " ";
+      continue;
+    }
+    if (ch === "/" && body[i + 1] === "*") {
+      const close = body.indexOf("*/", i + 2);
+      i = close < 0 ? n : close + 2;
+      cur += " ";
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      cur += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "," && depth === 0) {
+      out.push(cur);
+      cur = "";
+      i += 1;
+      continue;
+    }
+    cur += ch;
+    i += 1;
+  }
+  if (cur.trim()) out.push(cur);
+  return out.map((part) => part.trim()).filter(Boolean);
+}
+
+/**
+ * 建表语句 → 表结构列清单（0.40.23 结构视图）。
+ *
+ * 口径：CREATE TABLE 括号体内按顶层逗号切段；约束/索引段只提取 PRIMARY KEY 列清单；
+ * 其余段按「列名 + 类型 + 约束」解析——类型截到第一个顶层约束关键字（NOT NULL /
+ * DEFAULT / COMMENT / ENABLE…），类型里 `TIMESTAMP (6)` 规范成 `TIMESTAMP(6)` 对齐
+ * dbx 显示；默认值取 DEFAULT 后到下一个顶层约束关键字前的原文（DEFAULT NULL 视为
+ * 无默认值）；注释先认 MySQL 内联 COMMENT，再看整段文本里的 Oracle 风格
+ * `COMMENT ON COLUMN <表>.<列> IS '…'` 覆盖。主键列（内联或表级约束）标记
+ * primaryKey 且 nullable=false。
+ */
+export function parseDdlColumns(ddl: string): DdlColumn[] {
+  const body = createTableBody(ddl);
+  if (!body) return [];
+  const columns: DdlColumn[] = [];
+  const pkSet = new Set<string>();
+  const segments = splitColumnDefs(body);
+  const pending: { name: string; key: string; type: string; notNull: boolean; inlinePk: boolean; defaultValue: string | null; comment: string | null }[] = [];
+  for (const seg of segments) {
+    if (KEY_SEGMENT_RE.test(seg)) {
+      // 表级主键约束：CONSTRAINT "PK" PRIMARY KEY ("ID", "X")
+      const pk = /primary\s+key\s*\(([^)]*)\)/i.exec(seg);
+      if (pk) {
+        for (const part of pk[1].split(",")) {
+          const key = bareColumnKey(part);
+          if (key) pkSet.add(key);
+        }
+      }
+      continue;
+    }
+    const head = IDENT_HEAD_RE.exec(seg);
+    if (!head) continue;
+    const name = head[1] ?? head[2] ?? head[3] ?? head[4] ?? "";
+    const rest = seg.slice(head[0].length).trimStart();
+    const cut = findTopLevel(rest, 0, COL_CONSTRAINT_RE);
+    const type = (cut < 0 ? rest : rest.slice(0, cut)).trim().replace(/\s+/g, " ").replace(/\s+\(/g, "(");
+    if (!name || !type) continue;
+    const constraints = cut < 0 ? "" : rest.slice(cut);
+    const notNull = findTopLevel(constraints, 0, /^not\s+null\b/i) >= 0;
+    const inlinePk = findTopLevel(constraints, 0, /^primary\s+key\b/i) >= 0;
+    // 默认值：DEFAULT 后到下一个顶层约束关键字（括号内/字符串内关键字不截断）
+    let defaultValue: string | null = null;
+    const dpos = findTopLevel(constraints, 0, /^default\b/i);
+    if (dpos >= 0) {
+      let p = dpos + "default".length;
+      while (p < constraints.length && /\s/.test(constraints[p])) p += 1;
+      const next = findTopLevel(constraints, p, COL_CONSTRAINT_RE);
+      const raw = constraints.slice(p, next < 0 ? constraints.length : next).trim();
+      if (raw && !/^null$/i.test(raw)) defaultValue = raw;
+    }
+    // 内联注释：COMMENT '…'（'' 转义还原）
+    let comment: string | null = null;
+    const cpos = findTopLevel(constraints, 0, /^comment\b/i);
+    if (cpos >= 0) {
+      let p = cpos + "comment".length;
+      while (p < constraints.length && /\s/.test(constraints[p])) p += 1;
+      if (constraints[p] === "'") {
+        const end = skipSqlString(constraints, p);
+        const text = constraints.slice(p + 1, end - 1).replace(/''/g, "'").trim();
+        if (text) comment = text;
+      }
+    }
+    pending.push({ name, key: name.toLowerCase(), type, notNull, inlinePk, defaultValue, comment });
+  }
+  // Oracle 风格 COMMENT ON COLUMN <表>.<列> IS '…'（可带 schema 前缀）
+  const byKey = new Map(pending.map((col) => [col.key, col]));
+  const commentRe = /comment\s+on\s+column\s+/gi;
+  let cm: RegExpExecArray | null;
+  while ((cm = commentRe.exec(ddl)) !== null) {
+    const name = readQualifiedName(ddl, cm.index + cm[0].length);
+    if (!name) continue;
+    let j = name.end;
+    while (j < ddl.length && /\s/.test(ddl[j])) j += 1;
+    if (ddl.slice(j, j + 2).toLowerCase() !== "is") continue;
+    let p = j + 2;
+    while (p < ddl.length && /\s/.test(ddl[p])) p += 1;
+    if (ddl[p] !== "'") continue;
+    const end = skipSqlString(ddl, p);
+    const colKey = (name.segments[name.segments.length - 1] ?? "").toLowerCase();
+    const text = ddl.slice(p + 1, end - 1).replace(/''/g, "'").trim();
+    const col = byKey.get(colKey);
+    if (col && text) col.comment = text;
+  }
+  for (const col of pending) {
+    const primaryKey = col.inlinePk || pkSet.has(col.key);
+    columns.push({
+      name: col.name,
+      type: col.type,
+      nullable: primaryKey ? false : !col.notNull,
+      defaultValue: col.defaultValue,
+      comment: col.comment,
+      primaryKey,
+    });
+  }
+  return columns;
+}
+
 /** 文本里第一个已收录的表名：单元格内容可能是「ids_task、ids_task_itf」这类
  * 复合文本，逐词试库；找不到返回 null。 */
 export function tableWordInText(text: string, tables: DdlLibrary): string | null {

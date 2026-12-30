@@ -425,6 +425,58 @@ export function installDdlCellHover(): () => void {
     cellCurrentKind = lang;
   };
 
+  /** 启动/重启悬停计时：350ms 后按指针正下方的词评估 cellHitAt（命中才出卡）。 */
+  const scheduleCellHover = (
+    cell: HTMLElement,
+    target: Element | null,
+    point: { x: number; y: number },
+  ) => {
+    cellHoverTarget = target;
+    cellHoverPoint = point;
+    if (cellTimer !== null) window.clearTimeout(cellTimer);
+    cellTimer = window.setTimeout(() => {
+      cellTimer = null;
+      const editor = cell.closest(".cm-editor");
+      const view = editor ? EditorView.findFromDOM(editor as HTMLElement) : null;
+      if (!view) return;
+      const ctx = view.state.facet(livePreviewContext);
+      const tables = ctx.ddlTables;
+      const classes = ctx.javaClasses;
+      if ((!tables || tables.size === 0) && (!classes || classes.size === 0)) return;
+      const hit = cellHitAt(cell, cellHoverTarget, cellHoverPoint, tables, classes);
+      if (!hit) {
+        if (document.getElementById(CELL_TIP_ID)) hide();
+        return;
+      }
+      if (cellCurrent === cell && cellCurrentWord === hit.word && cellCurrentKind === hit.lang) return;
+      show(cell, hit.word, hit.entries, hit.lang, defaultProjectFor(view, hit.entries));
+    }, CELL_HOVER_MS);
+  };
+
+  /**
+   * 指针在单元格内但当前没有挂起计时/没有本格卡片时重新调度悬停（0.40.23 12-30
+   * 用户反馈「选中单元格内容是，悬停鼠标无法触发 ddl 弹窗」）：
+   * 点击/拖选单元格时 onDocMouseDown 的 hide() 会清掉悬停计时，此后鼠标停在选中
+   * 的文字上不再产生 mouseover（同一文本节点内移动只有 mousemove），计时永远挂
+   * 不上；点别的格子再回来（新 mouseover）才恢复。mousemove（未按键时）与 mouseup
+   * 兜底重新挂计时，命中判定仍走 cellHitAt（只认指针正下方的词）。按住拖动
+   *（拖选中）期间不调度——松手后的 mouseup 会补上，避免拖选到一半弹出卡片。
+   */
+  const rescheduleInCell = (event: MouseEvent) => {
+    if (cellTimer !== null) return;
+    if (event.buttons !== 0) return;
+    const openTip = document.getElementById(CELL_TIP_ID);
+    if (openTip?.classList.contains("qn-ddl-editing")) return;
+    const target = event.target as Element | null;
+    if (openTip && target && openTip.contains(target)) return;
+    const cell = target?.closest?.("td, th") as HTMLElement | null;
+    if (!cell || !cell.closest(".cm-lp-tablewrap")) return;
+    if (!getSettings().ddlHover) return;
+    // 本格已经有卡片：不重复调度（避免 mousemove 反复重评估造成闪烁/换卡抖动）
+    if (openTip && cellCurrent === cell) return;
+    scheduleCellHover(cell, target, { x: event.clientX, y: event.clientY });
+  };
+
   const onOver = (event: MouseEvent) => {
     const target = event.target as Element | null;
     const openTip = document.getElementById(CELL_TIP_ID);
@@ -462,35 +514,27 @@ export function installDdlCellHover(): () => void {
     }
     // 落回单元格：取消宽限收起
     cancelHideSoon();
+    // 0.40.23：按住拖动（拖选文字）期间不挂计时，松手后 mouseup/mousemove 兜底
+    if (event.buttons !== 0) return;
     // 0.40.21 用户反馈「鼠标聚焦在表格的单元格内，会触发 ddl 弹窗，即使没有聚焦
     // 在所对应的表名上」：命中判定改用**指针正下方的词**（见 cellHitAt），不再
     // 早退于「同一个单元格」，也不再退回整格文本扫描。同格换词/移到空白都会重新
     // 评估：命中换卡、未命中收掉旧卡。
-    cellHoverTarget = target;
-    cellHoverPoint = { x: event.clientX, y: event.clientY };
-    if (cellTimer !== null) window.clearTimeout(cellTimer);
-    cellTimer = window.setTimeout(() => {
-      cellTimer = null;
-      const editor = cell.closest(".cm-editor");
-      const view = editor ? EditorView.findFromDOM(editor as HTMLElement) : null;
-      if (!view) return;
-      const ctx = view.state.facet(livePreviewContext);
-      const tables = ctx.ddlTables;
-      const classes = ctx.javaClasses;
-      if ((!tables || tables.size === 0) && (!classes || classes.size === 0)) return;
-      const hit = cellHitAt(cell, cellHoverTarget, cellHoverPoint, tables, classes);
-      if (!hit) {
-        if (document.getElementById(CELL_TIP_ID)) hide();
-        return;
-      }
-      if (cellCurrent === cell && cellCurrentWord === hit.word && cellCurrentKind === hit.lang) return;
-      show(cell, hit.word, hit.entries, hit.lang, defaultProjectFor(view, hit.entries));
-    }, CELL_HOVER_MS);
+    scheduleCellHover(cell, target, { x: event.clientX, y: event.clientY });
   };
 
   /** 悬停等待期跟踪指针（进入单元格后在同一文本块内移动不触发 mouseover，位置要实时化）。 */
   const onMove = (event: MouseEvent) => {
-    if (cellTimer !== null) cellHoverPoint = { x: event.clientX, y: event.clientY };
+    if (cellTimer !== null) {
+      cellHoverPoint = { x: event.clientX, y: event.clientY };
+      return;
+    }
+    rescheduleInCell(event);
+  };
+
+  /** 松手（点击/拖选结束）：鼠标停在被选中的文字上不会有新 mouseover，这里兜底挂计时。 */
+  const onUp = (event: MouseEvent) => {
+    rescheduleInCell(event);
   };
 
   const onDocMouseDown = (event: MouseEvent) => {
@@ -533,12 +577,14 @@ export function installDdlCellHover(): () => void {
 
   document.addEventListener("mouseover", onOver, true);
   document.addEventListener("mousemove", onMove, true);
+  document.addEventListener("mouseup", onUp, true);
   window.addEventListener("scroll", onScroll, true);
   window.addEventListener("mousedown", onDocMouseDown, true);
   return () => {
     hide();
     document.removeEventListener("mouseover", onOver, true);
     document.removeEventListener("mousemove", onMove, true);
+    document.removeEventListener("mouseup", onUp, true);
     window.removeEventListener("scroll", onScroll, true);
     window.removeEventListener("mousedown", onDocMouseDown, true);
   };
