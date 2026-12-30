@@ -25,7 +25,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import DOMPurify from "dompurify";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { assetSrc } from "../lib/assetSrc.ts";
 import { readBinary, readNote, screenshotOcr, writeNote } from "../lib/api";
 import { aiConfigured, aiRecognizeImage } from "../lib/aiVision";
 import { extOf, fileKindOf } from "../lib/fileTypes";
@@ -1230,7 +1230,7 @@ export default function FilePreview({ vault, path, onClose, embedded = false, es
       try {
         if (kind === "image") {
           const abs = `${vault.replace(/[\\/]+$/, "")}/${path}`;
-          const url = convertFileSrc(abs);
+          const url = assetSrc(abs);
           if (/\.svg$/i.test(name)) {
             // 0.38.3：svg 走 DOM 内联（消毒后）——矢量随容器重排，任何宽度锐利；
             // 读不到文本再退回 <img> 老路

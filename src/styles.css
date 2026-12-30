@@ -19364,6 +19364,41 @@ html.qn-mobile .wl-editor-dialog {
   pointer-events: none;
 }
 
+/* 0.40.28 离线恢复密钥展示面板（设置页一次性显示） */
+.vault-recoverykey-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2, var(--surface));
+}
+
+.vault-recoverykey-code {
+  display: block;
+  padding: 8px 10px;
+  font-family: var(--mono);
+  font-size: 13px;
+  letter-spacing: 0.5px;
+  word-break: break-all;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  user-select: all;
+}
+
+.vault-lock-rk-form {
+  gap: 10px;
+}
+
+.vault-lock-rk-input {
+  font-family: var(--mono);
+  letter-spacing: 0.4px;
+}
+
 .vault-lock-card {
   width: min(420px, 100%);
   padding: 28px 26px;

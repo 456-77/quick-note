@@ -1,5 +1,6 @@
 pub mod crypto;
 pub mod data_dir;
+pub mod local_crypto;
 pub mod docx;
 pub mod net;
 pub mod session_lock;
@@ -389,6 +390,13 @@ pub fn run() {
         );
     }
     builder
+        // 0.40.28 本地加密：仓库内图片/壁纸等资源走 qnasset 协议——读文件时若是
+        // QNL1 密文则按所属仓库密钥透明解密后再返回（明文/非仓库文件原样返回）
+        .register_asynchronous_uri_scheme_protocol("qnasset", |_ctx, request, responder| {
+            std::thread::spawn(move || {
+                responder.respond(crate::local_crypto::asset_response(&request));
+            });
+        })
         .manage(watch::WatcherState::default())
         .setup(|app| {
             let _ = app; // 移动端 setup 暂无逻辑，桌面分支使用它
@@ -512,26 +520,26 @@ pub fn run() {
             vault::read_clipboard_file_paths,
             vault::copy_entry,
             vault::move_entry,
-            vault::copy_external_into_vault,
-            vault::read_note,
-            vault::read_note_optional,
-            vault::read_docx_text,
-            vault::search_vault,
-            vault::write_note,
-            vault::write_attachment,
-            vault::create_note,
+            vault::copy_external_into_vault_cmd,
+            vault::read_note_cmd,
+            vault::read_note_optional_cmd,
+            vault::read_docx_text_cmd,
+            vault::search_vault_cmd,
+            vault::write_note_cmd,
+            vault::write_attachment_cmd,
+            vault::create_note_cmd,
             vault::create_folder,
-            vault::rename_entry,
+            vault::rename_entry_cmd,
             vault::delete_entry,
             vault::sync_scan,
             vault::sync_scan_attachments,
-            vault::read_binary,
+            vault::read_binary_cmd,
             xlsx_parse::parse_xlsx,
             xlsx_edit::edit_xlsx_cell,
-            vault::write_binary,
+            vault::write_binary_cmd,
             vault::ensure_vault_dir,
             vault::migrate_quicknote_files,
-            vault::export_note_zip,
+            vault::export_note_zip_cmd,
             watch::watch_vault,
             watch::allow_asset_dir,
             watch::allow_asset_any_dir,
@@ -543,6 +551,11 @@ pub fn run() {
             crypto::crypto_decrypt_text,
             crypto::crypto_encrypt_bytes,
             crypto::crypto_decrypt_bytes,
+            local_crypto::vault_crypto_set_key,
+            local_crypto::vault_crypto_lock,
+            local_crypto::vault_crypto_release,
+            local_crypto::vault_encrypt_local,
+            local_crypto::vault_decrypt_local,
             sync_store::sync_state_load,
             sync_store::sync_state_save,
             sync_store::sync_state_load_for,

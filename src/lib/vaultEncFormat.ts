@@ -37,6 +37,11 @@ export function aadForAttachment(vaultName: string, path: string): string {
   return `qn-att-v1|${vaultName}|${path}`;
 }
 
+/** 离线恢复密钥包裹 DEK 的 AAD（0.40.28）。 */
+export function aadForRecoveryKey(vaultName: string): string {
+  return `qn-rkey-v1|${vaultName}`;
+}
+
 /** 是否标准 base64（含填充、长度 4 的倍数）。 */
 export function isBase64(text: string): boolean {
   return text.length > 0 && text.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(text);
@@ -86,6 +91,79 @@ export function parseKeyBlob(raw: string | null | undefined): VaultKeyBlob | nul
 /** 序列化密钥包（字段顺序固定：qnVaultKey → kdf → iter → salt → wrapped）。 */
 export function formatKeyBlob(iter: number, salt: string, wrapped: string): string {
   return JSON.stringify({ qnVaultKey: 1, kdf: "pbkdf2-sha256", iter, salt, wrapped });
+}
+
+/** 离线恢复密钥包裹（0.40.28）：形状与 keyBlob 同构，仅字段名换成 qnRecoveryKey。 */
+export interface RecoveryKeyBlob {
+  kdf: "pbkdf2-sha256";
+  iter: number;
+  salt: string;
+  wrapped: string;
+}
+
+/** 解析/校验恢复密钥包裹；格式不对返回 null。 */
+export function parseRecoveryKeyBlob(raw: string | null | undefined): RecoveryKeyBlob | null {
+  if (!raw) return null;
+  try {
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    if (data.qnRecoveryKey !== 1 || data.kdf !== "pbkdf2-sha256") return null;
+    const iter = data.iter;
+    const salt = data.salt;
+    const wrapped = data.wrapped;
+    if (typeof iter !== "number" || !Number.isFinite(iter) || iter < 1000 || iter > 2_000_000) return null;
+    if (typeof salt !== "string" || typeof wrapped !== "string") return null;
+    if (!isBase64(salt) || !isBase64(wrapped) || wrapped.length < 40) return null;
+    return { kdf: "pbkdf2-sha256", iter: Math.round(iter), salt, wrapped };
+  } catch {
+    return null;
+  }
+}
+
+/** 序列化恢复密钥包裹（字段顺序固定）。 */
+export function formatRecoveryKeyBlob(iter: number, salt: string, wrapped: string): string {
+  return JSON.stringify({ qnRecoveryKey: 1, kdf: "pbkdf2-sha256", iter, salt, wrapped });
+}
+
+/** 离线恢复密钥字母表（Crockford Base32：无 I/L/O/U，避免手抄混淆）。 */
+const RECOVERY_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/**
+ * 生成离线恢复密钥（160 bit 熵 → 32 字符，每 4 位一组用连字符分隔）。
+ * 用 WebView 的 crypto.getRandomValues。
+ */
+export function generateRecoveryCode(): string {
+  const bytes = new Uint8Array(20);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  let acc = 0;
+  let bits = 0;
+  for (let i = 0; i < bytes.length; i += 1) {
+    acc = (acc << 8) | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += RECOVERY_ALPHABET[(acc >>> bits) & 31];
+    }
+    acc &= (1 << bits) - 1;
+  }
+  return out.replace(/(.{4})(?=.)/g, "$1-");
+}
+
+/** 规范化用户输入的恢复密钥：大写、去分隔符、把常见误读（I/L→1、O→0）纠正回来。 */
+export function normalizeRecoveryCode(input: string): string {
+  return input
+    .toUpperCase()
+    .replace(/[IL]/g, "1")
+    .replace(/O/g, "0")
+    .replace(/[^0-9A-Z]/g, "");
+}
+
+/** 规范化后的恢复密钥是否具备基本形状（32 位、全部在 Crockford 字母表内）。 */
+export function isValidRecoveryCode(input: string): boolean {
+  const code = normalizeRecoveryCode(input);
+  if (code.length !== 32) return false;
+  for (const ch of code) if (!RECOVERY_ALPHABET.includes(ch)) return false;
+  return true;
 }
 
 /** 附件密文字节是否以 QNC1 魔数开头。 */

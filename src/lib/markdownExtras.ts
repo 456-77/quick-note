@@ -23,7 +23,7 @@ import type { EditorState } from "@codemirror/state";
 import { EditorView, WidgetType } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { assetSrc } from "./assetSrc.ts";
 import { CALLOUT_ICONS, CALLOUT_TITLES, type MathSpan } from "./inlineSyntax.ts";
 import { livePreviewContext, resolveResource } from "./paths.ts";
 
@@ -77,7 +77,7 @@ function mountSanitized(container: HTMLElement, view: EditorView, html: string):
     const source = image.getAttribute("src") ?? "";
     if (!source) continue;
     const resolved = resolveResource(resources, source);
-    const url = resolved.local ? convertFileSrc(resolved.local) : resolved.remote;
+    const url = resolved.local ? assetSrc(resolved.local) : resolved.remote;
     if (url) image.setAttribute("src", url);
     else image.replaceWith(document.createTextNode(`🖼 ${image.getAttribute("alt") || source}`));
   }

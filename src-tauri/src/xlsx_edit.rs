@@ -74,9 +74,12 @@ fn edit_xlsx_sync(
 ) -> Result<XlsxEditResult, String> {
     let root = vault_root(vault)?;
     let full = resolve_existing(&root, path)?;
-    let bytes = fs::read(&full).map_err(|e| format!("读取表格失败: {e}"))?;
+    // 0.40.28 本地加密：读前解密、写前加密（返回的 sha/size 仍是明文字节口径）
+    let bytes = crate::local_crypto::read_plain_for_vault(&root, &full)
+        .map_err(|e| format!("读取表格失败: {e}"))?;
     let edited = edit_xlsx_bytes(&bytes, sheet_name, row, col, value)?;
-    write_atomic(&full, &edited.bytes)?;
+    let stored = crate::local_crypto::encode_for_vault(&root, &edited.bytes)?;
+    write_atomic(&full, &stored)?;
     Ok(XlsxEditResult {
         sha256: edited.sha256,
         size: edited.bytes.len(),

@@ -28,7 +28,7 @@ import { StateEffect, StateField } from "@codemirror/state";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { startCompletion } from "@codemirror/autocomplete";
 import type { SyntaxNode } from "@lezer/common";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { assetSrc } from "./assetSrc.ts";
 import {
   deleteColumn,
   deleteRow,
@@ -2923,7 +2923,7 @@ class ImageWidget extends WidgetType {
     // 不能在 error 里替换 widget 的根节点——CM6 持有该节点的引用，
     // 换掉它会让 CM6 的 DOM 记账失效（表现为降级标签根本不出现）。
     const box = document.createElement("span");
-    const source = this.local ? convertFileSrc(this.local) : this.remote;
+    const source = this.local ? assetSrc(this.local) : this.remote;
     if (!source) {
       box.appendChild(imageChip(this.alt, this.target));
       return box;

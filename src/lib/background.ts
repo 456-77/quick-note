@@ -16,7 +16,7 @@
  * 压到 ~12% 感知透明度，滑杆怎么调都"几乎看不见背景"）。
  */
 
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { assetSrc } from "./assetSrc.ts";
 import { isMobile } from "./platform";
 import type { BgSettings } from "./settings.ts";
 
@@ -193,7 +193,7 @@ async function bakeBackground(layer: HTMLElement, bg: BgSettings, absolute: stri
 
   let img: ImageBitmap;
   try {
-    img = await loadImage(convertFileSrc(absolute));
+    img = await loadImage(assetSrc(absolute));
   } catch {
     // 图加载失败：回落到旧的 CSS 滤镜方案（功能优先于性能）
     if (token === bakeToken) applyCssFallback(layer, bg, absolute);
@@ -290,7 +290,7 @@ function applyCssFallback(layer: HTMLElement, bg: BgSettings, absolute: string):
   layer.replaceChildren();
   const blur = clamp(bg.bgBlur, 0, 50);
   const scale = clamp(bg.bgScale, 10, 400) / 100;
-  layer.style.backgroundImage = `url("${convertFileSrc(absolute)}")`;
+  layer.style.backgroundImage = `url("${assetSrc(absolute)}")`;
   layer.style.backgroundPosition = `${bg.bgPosX}% ${bg.bgPosY}%`;
   layer.style.backgroundSize = bg.bgFit === "cover" ? "cover" : "contain";
   layer.style.backgroundRepeat = "no-repeat";

@@ -104,6 +104,21 @@ export interface SyncDeviceState {
    * 同步完成后自动清除（见 SyncEngine.syncNow）。不跨仓库（adaptStateToVault 重置）。
    */
   rescanAll: boolean;
+  /**
+   * 0.40.28 离线恢复密钥包裹（客户端生成的密钥包裹 DEK，本地缓存；云端 vaults.recovery_key_blob
+   * 同步一份）。忘记密码且收不到邮箱验证码时凭离线保存的恢复密钥解出 DEK。
+   */
+  recoveryKeyBlob: string;
+  /**
+   * 0.40.28 本地磁盘加密是否已就绪（本地所有文件都是 QNL1 密文且标记文件存在）。
+   * 旧版 0.40.24~0.40.27 的 encrypted=true 仓库没有这个字段 → 解锁后自动迁移本地文件。
+   */
+  localEncrypted: boolean;
+  /**
+   * 本地加密迁移进度标记（崩溃恢复）：encrypt=正在/待把明文加密成密文；decrypt=关闭加密时
+   * 正在/待把密文解回明文；空串=无挂起迁移。切换仓库时重置。
+   */
+  localPending: "" | "encrypt" | "decrypt";
 }
 
 /** 一条等待用户裁决的同步冲突。`remoteContent` 为 null 表示云端已删除（选云端 = 删本地）。 */
@@ -136,6 +151,9 @@ export const DEFAULT_SYNC_STATE: SyncDeviceState = {
   vaultKeyBlob: "",
   attachmentCloudHashes: {},
   rescanAll: false,
+  recoveryKeyBlob: "",
+  localEncrypted: false,
+  localPending: "",
 };
 
 /** 仓库路径的归一化键：分隔符统一、去尾分隔符、忽略大小写（Windows 盘符/目录大小写不稳）。 */
@@ -205,6 +223,9 @@ export function adaptStateToVault(state: SyncDeviceState, vault: string): SyncDe
     vaultKeyBlob: "",
     attachmentCloudHashes: {},
     rescanAll: false,
+    recoveryKeyBlob: "",
+    localEncrypted: false,
+    localPending: "",
   };
 }
 
@@ -243,6 +264,10 @@ export function normalizeSyncState(raw: Partial<SyncDeviceState> | null | undefi
     vaultKeyBlob: typeof raw?.vaultKeyBlob === "string" ? raw.vaultKeyBlob : "",
     attachmentCloudHashes: { ...(raw?.attachmentCloudHashes ?? {}) },
     rescanAll: raw?.rescanAll === true,
+    recoveryKeyBlob: typeof raw?.recoveryKeyBlob === "string" ? raw.recoveryKeyBlob : "",
+    localEncrypted: raw?.localEncrypted === true,
+    localPending:
+      raw?.localPending === "encrypt" || raw?.localPending === "decrypt" ? raw.localPending : "",
   };
 }
 

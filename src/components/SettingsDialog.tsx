@@ -19,7 +19,7 @@
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { assetSrc } from "../lib/assetSrc.ts";
 import { bgFilterCss } from "../lib/background";
 import { DAILY_CONFIG_FILE } from "../lib/daily";
 import { clearWebviewCache, pickDirectory, listSubdirs, listVaults, webviewCacheStat, openLocalPath, autostartIsEnabled, autostartEnable, autostartDisable, type AppDataPaths, type DirStat } from "../lib/api";
@@ -702,6 +702,11 @@ export default function SettingsDialog({
   const [encEmailCode, setEncEmailCode] = useState("");
   const [encEmailBusy, setEncEmailBusy] = useState(false);
   const [encEmailMsg, setEncEmailMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  // 0.40.28 离线恢复密钥
+  const [encRecoveryPass, setEncRecoveryPass] = useState("");
+  const [encRecoveryBusy, setEncRecoveryBusy] = useState(false);
+  const [encRecoveryMsg, setEncRecoveryMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [encRecoveryKey, setEncRecoveryKey] = useState<string | null>(null);
   const encErrText = (e: unknown) => (e instanceof Error ? e.message : String(e));
   const encCreds = () => ({
     serverUrl: sync.config.serverUrl,
@@ -720,14 +725,66 @@ export default function SettingsDialog({
     setEncBusy(true);
     setEncMsg(null);
     try {
-      await sync.enableVaultEncryption(encPass);
+      const { recoveryKey } = await sync.enableVaultEncryption(encPass);
       setEncPass("");
       setEncPass2("");
-      setEncMsg({ ok: true, text: "已开启加密访问，正在把本仓库内容加密上传…" });
+      setEncRecoveryKey(recoveryKey);
+      setEncRecoveryMsg({ ok: true, text: "已生成离线恢复密钥，请立刻保存（只显示这一次）" });
+      const hasCloud = !!(sync.config.serverUrl && sync.config.username && sync.config.password);
+      setEncMsg({
+        ok: true,
+        text: hasCloud
+          ? "已开启加密访问：本地文件已加密存储，正在把内容加密上传…"
+          : "已开启加密访问：本地文件已加密存储（仅解锁后可见，未配置云同步不上传）",
+      });
     } catch (e) {
       setEncMsg({ ok: false, text: encErrText(e) });
     } finally {
       setEncBusy(false);
+    }
+  };
+  const encRegenerateRecoveryKey = async () => {
+    if (!encRecoveryPass) {
+      setEncRecoveryMsg({ ok: false, text: "请输入当前仓库密码" });
+      return;
+    }
+    setEncRecoveryBusy(true);
+    setEncRecoveryMsg(null);
+    try {
+      const code = await sync.regenerateRecoveryKey(encRecoveryPass);
+      setEncRecoveryPass("");
+      setEncRecoveryKey(code);
+      setEncRecoveryMsg({ ok: true, text: "已生成新的离线恢复密钥（旧恢复密钥已失效），请妥善保存" });
+    } catch (e) {
+      setEncRecoveryMsg({ ok: false, text: encErrText(e) });
+    } finally {
+      setEncRecoveryBusy(false);
+    }
+  };
+  const encCopyRecoveryKey = async () => {
+    if (!encRecoveryKey) return;
+    try {
+      await navigator.clipboard.writeText(encRecoveryKey);
+      setEncRecoveryMsg({ ok: true, text: "已复制恢复密钥" });
+    } catch {
+      setEncRecoveryMsg({ ok: false, text: "复制失败，请手动抄写恢复密钥" });
+    }
+  };
+  const encDownloadRecoveryKey = () => {
+    if (!encRecoveryKey) return;
+    try {
+      const text = `Quick Note 仓库「${sync.vaultName || "当前仓库"}」离线恢复密钥\n\n${encRecoveryKey}\n\n请离线妥善保存。忘记仓库密码且收不到邮箱验证码时，在解锁界面点「使用恢复密钥」输入本密钥重设密码。\n生成时间：${new Date().toLocaleString()}\n`;
+      const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `quick-note-recovery-key-${sync.vaultName || "vault"}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 3000);
+    } catch (e) {
+      setEncRecoveryMsg({ ok: false, text: encErrText(e) });
     }
   };
   const encChange = async () => {
@@ -2279,7 +2336,7 @@ export default function SettingsDialog({
                     style={{
                       // 轮换开着预览轮换当前图（绝对路径），否则仓库内选图——与
                       // background.ts 的取图优先级同口径
-                      backgroundImage: `url("${convertFileSrc(
+                      backgroundImage: `url("${assetSrc(
                         bg.bgRotateEnabled && bg.bgImageAbsPath
                           ? bg.bgImageAbsPath.trim()
                           : `${vault.replace(/[\\/]+$/, "")}/${bg.bgImagePath.trim().replace(/\\/g, "/")}`,
@@ -2369,7 +2426,7 @@ export default function SettingsDialog({
                   ref={bgCropImgRef}
                   className="bg-crop-img"
                   style={{
-                    backgroundImage: `url("${convertFileSrc(
+                    backgroundImage: `url("${assetSrc(
                       bg.bgRotateEnabled && bg.bgImageAbsPath
                         ? bg.bgImageAbsPath.trim()
                         : `${vault.replace(/[\\/]+$/, "")}/${bg.bgImagePath.trim().replace(/\\/g, "/")}`,
@@ -2799,12 +2856,12 @@ export default function SettingsDialog({
             />
           </Row>
           <SyncActions sync={sync} />
-          {/* 0.40.24 仓库加密访问（端到端加密同步）：按仓库开启，正文/附件客户端加密后再上传 */}
-          <Group>仓库加密访问（端到端加密同步）</Group>
+          {/* 0.40.24/0.40.28 仓库加密访问：本地磁盘 + 云端同步都加密，按仓库开启 */}
+          <Group>仓库加密访问（本地 + 云端加密）</Group>
           {!sync.encrypted ? (
             <>
               <p className="settings-hint">
-                开启后本仓库的正文与附件在客户端加密后再上传，服务器只保存密文；打开 / 切换该仓库需要输入仓库密码（本地磁盘文件仍保持明文，不影响搜索与外部工具）。
+                开启后本仓库的本地文件（笔记与附件）都会加密存储——只有解锁后在软件内能看到内容，其他软件直接打开是密文；有云同步时同步到云端的内容同样端到端加密，服务器与网页端都看不到明文。开启时会生成一串离线恢复密钥（只显示一次，请务必保存）。文件名不加密。
               </p>
               <Row label="仓库密码" desc="至少 6 位。忘记密码时通过恢复邮箱验证重置。">
                 <input
@@ -2839,7 +2896,10 @@ export default function SettingsDialog({
                   }
                 />
               </Row>
-              <Row label="开启加密访问" desc="开启后会把本地内容加密重新上传覆盖云端（首次需要一点时间）。">
+              <Row
+                label="开启加密访问"
+                desc="会把本地全部文件加密存储，并把内容加密重新上传覆盖云端（首次需要一点时间）；同时生成离线恢复密钥。"
+              >
                 <span className="settings-inline vault-enc-inline">
                   <button
                     type="button"
@@ -2860,7 +2920,7 @@ export default function SettingsDialog({
           ) : (
             <>
               <p className="settings-hint vault-enc-on">
-                当前仓库已开启加密访问{sync.locked ? "（已锁定，解锁后恢复同步）" : ""}。本地磁盘文件保持明文；同步到云端的内容为密文，网页端不支持查看。
+                当前仓库已开启加密访问{sync.locked ? "（已锁定，解锁后恢复同步）" : ""}。本地文件与云端同步内容均为密文：本地文件只有解锁后在软件内可见，其他软件直接打开是密文；网页端不支持查看。
               </p>
               <Row
                 label="自动锁定（分钟）"
@@ -2908,6 +2968,73 @@ export default function SettingsDialog({
               {encMsg && (
                 <p className={`settings-hint vault-enc-msg${encMsg.ok ? "" : " is-error"}`}>
                   {encMsg.text}
+                </p>
+              )}
+              {encRecoveryKey && (
+                <div className="vault-recoverykey-panel">
+                  <p className="settings-hint">
+                    请立刻抄写或下载保存以下离线恢复密钥（只显示这一次）。忘记仓库密码且收不到邮箱验证码时，在锁屏点「使用恢复密钥」输入它重设密码。
+                  </p>
+                  <code className="vault-recoverykey-code">{encRecoveryKey}</code>
+                  <span className="settings-inline vault-enc-inline">
+                    <button
+                      type="button"
+                      className="btn vault-recoverykey-copy"
+                      onClick={() => void encCopyRecoveryKey()}
+                    >
+                      复制
+                    </button>
+                    <button
+                      type="button"
+                      className="btn vault-recoverykey-download"
+                      onClick={encDownloadRecoveryKey}
+                    >
+                      下载为 txt
+                    </button>
+                    <button
+                      type="button"
+                      className="btn vault-recoverykey-dismiss"
+                      onClick={() => setEncRecoveryKey(null)}
+                    >
+                      我已保存，关闭
+                    </button>
+                  </span>
+                </div>
+              )}
+              <Row
+                label="离线恢复密钥"
+                desc={
+                  sync.recoveryKeyBlob
+                    ? "已生成。忘记仓库密码且收不到邮箱验证码时，用离线保存的恢复密钥重置密码（无需联网）。"
+                    : "尚未生成。可在此生成一串恢复密钥（需输入当前密码），请离线保存。"
+                }
+              >
+                <span className="settings-inline vault-enc-inline">
+                  <input
+                    type="password"
+                    className="vault-enc-recovery-pass"
+                    placeholder="当前密码"
+                    autoComplete="off"
+                    value={encRecoveryPass}
+                    onChange={(event) => setEncRecoveryPass(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn vault-enc-recovery-gen"
+                    disabled={encRecoveryBusy}
+                    onClick={() => void encRegenerateRecoveryKey()}
+                  >
+                    {encRecoveryBusy
+                      ? "生成中…"
+                      : sync.recoveryKeyBlob
+                        ? "重新生成恢复密钥"
+                        : "生成恢复密钥"}
+                  </button>
+                </span>
+              </Row>
+              {encRecoveryMsg && (
+                <p className={`settings-hint vault-enc-msg${encRecoveryMsg.ok ? "" : " is-error"}`}>
+                  {encRecoveryMsg.text}
                 </p>
               )}
               <Row
@@ -2961,7 +3088,7 @@ export default function SettingsDialog({
               )}
               <Row
                 label="关闭加密访问"
-                desc="需要当前仓库密码；关闭后本地内容按明文重新上传覆盖云端。"
+                desc="需要当前仓库密码；关闭后本地文件会解密恢复为明文，并按明文重新上传覆盖云端。"
               >
                 <span className="settings-inline vault-enc-inline">
                   <input

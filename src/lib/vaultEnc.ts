@@ -15,20 +15,29 @@ import {
   SALT_BYTES,
   aadForAttachment,
   aadForKey,
+  aadForRecoveryKey,
   aadForText,
   formatKeyBlob,
+  formatRecoveryKeyBlob,
   makeEnvelope,
+  normalizeRecoveryCode,
   parseEnvelope,
   parseKeyBlob,
+  parseRecoveryKeyBlob,
 } from "./vaultEncFormat.ts";
 
 export {
   aadForAttachment,
   aadForKey,
+  aadForRecoveryKey,
   aadForText,
+  generateRecoveryCode,
+  isValidRecoveryCode,
   maskEmail,
+  normalizeRecoveryCode,
   parseEnvelope,
   parseKeyBlob,
+  parseRecoveryKeyBlob,
   isQnc1Bytes,
 } from "./vaultEncFormat.ts";
 
@@ -48,6 +57,16 @@ export const cryptoEncryptBytes = (key: string, b64: string, aad: string) =>
 
 export const cryptoDecryptBytes = (key: string, ct: string, aad: string) =>
   invoke<string>("crypto_decrypt_bytes", { key, ct, aad });
+
+/** 本地磁盘加密（0.40.28）：解锁后把 DEK 交给 Rust；锁定时清内存密钥等待解锁；释放/切仓时报错唤醒。 */
+export const vaultCryptoSetKey = (vault: string, key: string) =>
+  invoke<void>("vault_crypto_set_key", { vault, key });
+export const vaultCryptoLock = (vault: string) => invoke<void>("vault_crypto_lock", { vault });
+export const vaultCryptoRelease = (vault: string) => invoke<void>("vault_crypto_release", { vault });
+/** 把仓库内所有明文文件就地加密成 QNL1（开启加密/升级迁移用，幂等）。返回处理文件数。 */
+export const vaultEncryptLocal = (vault: string) => invoke<number>("vault_encrypt_local", { vault });
+/** 把仓库内所有 QNL1 文件解回明文并删标记（关闭加密用，幂等）。返回处理文件数。 */
+export const vaultDecryptLocal = (vault: string) => invoke<number>("vault_decrypt_local", { vault });
 
 /** 生成 n 字节随机数的 base64（salt/DEK）；WebView 的 crypto.getRandomValues 可用。 */
 export function randomBytesB64(n: number): string {
@@ -80,6 +99,37 @@ export async function unwrapKeyBlob(keyBlob: string, password: string, vaultName
     return await cryptoDecryptText(kek, parsed.wrapped, aadForKey(vaultName));
   } catch {
     throw new Error("仓库密码错误");
+  }
+}
+
+/** 用离线恢复密钥包裹 DEK 生成恢复密钥包裹（0.40.28）。 */
+export async function createRecoveryKeyBlob(
+  recoveryCode: string,
+  dekB64: string,
+  vaultName: string,
+): Promise<string> {
+  const salt = randomBytesB64(SALT_BYTES);
+  const normalized = normalizeRecoveryCode(recoveryCode);
+  const kek = await cryptoPbkdf2(normalized, salt, KDF_ITERATIONS);
+  const wrapped = await cryptoEncryptText(kek, dekB64, aadForRecoveryKey(vaultName));
+  return formatRecoveryKeyBlob(KDF_ITERATIONS, salt, wrapped);
+}
+
+/** 用离线恢复密钥解开恢复密钥包裹 → DEK base64；密钥不对抛「恢复密钥错误」。 */
+export async function unwrapRecoveryKeyBlob(
+  recoveryKeyBlob: string,
+  recoveryCode: string,
+  vaultName: string,
+): Promise<string> {
+  const parsed = parseRecoveryKeyBlob(recoveryKeyBlob);
+  if (!parsed) throw new Error("恢复密钥数据无效");
+  const normalized = normalizeRecoveryCode(recoveryCode);
+  if (!normalized) throw new Error("请输入恢复密钥");
+  const kek = await cryptoPbkdf2(normalized, parsed.salt, parsed.iter);
+  try {
+    return await cryptoDecryptText(kek, parsed.wrapped, aadForRecoveryKey(vaultName));
+  } catch {
+    throw new Error("恢复密钥错误");
   }
 }
 
@@ -212,21 +262,29 @@ export async function cloudJson<T = unknown>(
 }
 
 /** 读取仓库加密状态与密钥包；仓库在云端还不存在（404）→ 视为未加密。 */
-export async function fetchVaultKey(
-  creds: CloudCreds,
-  vaultName: string,
-): Promise<{ encrypted: boolean; keyBlob: string | null }> {
+export interface VaultKeyInfo {
+  encrypted: boolean;
+  keyBlob: string | null;
+  /** 离线恢复密钥包裹（0.40.28；vaults.recovery_key_blob，服务端只存不解析）。 */
+  recoveryKeyBlob: string | null;
+}
+
+export async function fetchVaultKey(creds: CloudCreds, vaultName: string): Promise<VaultKeyInfo> {
   try {
-    const data = await cloudJson<{ encrypted: boolean; keyBlob: string | null }>(
+    const data = await cloudJson<VaultKeyInfo>(
       creds,
       "GET",
       `/api/v1/sync/vault-key?vault=${encodeURIComponent(vaultName)}`,
     );
-    return { encrypted: data?.encrypted === true, keyBlob: data?.keyBlob ?? null };
+    return {
+      encrypted: data?.encrypted === true,
+      keyBlob: data?.keyBlob ?? null,
+      recoveryKeyBlob: data?.recoveryKeyBlob ?? null,
+    };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.includes("仓库不存在") || msg.includes("HTTP 404")) {
-      return { encrypted: false, keyBlob: null };
+      return { encrypted: false, keyBlob: null, recoveryKeyBlob: null };
     }
     throw e;
   }
@@ -237,10 +295,12 @@ export interface VaultKeyUpdate {
   keyBlob?: string;
   /** DEK 的 base64：服务端用主密钥加密存 recovery_blob（邮箱托管恢复）。 */
   recoveryDek?: string;
+  /** 离线恢复密钥包裹（0.40.28；空串/null 表示不修改或清除由服务端口径决定）。 */
+  recoveryKeyBlob?: string | null;
 }
 
 export function putVaultKey(creds: CloudCreds, vaultName: string, body: VaultKeyUpdate) {
-  return cloudJson<{ encrypted: boolean; keyBlob: string | null }>(
+  return cloudJson<{ encrypted: boolean; keyBlob: string | null; recoveryKeyBlob?: string | null }>(
     creds,
     "PUT",
     `/api/v1/sync/vault-key?vault=${encodeURIComponent(vaultName)}`,

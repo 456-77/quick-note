@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { assetSrc } from "../lib/assetSrc.ts";
 import { allowAssetDir, listEntries, pickDirectory, readNoteOptional, writeAttachment, writeNote } from "../lib/api";
 import { attachmentNameFor, linkTextFor } from "../lib/attachments";
 import { clipboardFiles, toBase64 } from "../lib/paste";
@@ -328,7 +328,7 @@ export default function CaptureManager({
       }
       if (!vault || !rel) return null;
       const abs = `${vault.replace(/[\\/]+$/, "")}/${rel.replace(/^[\\/]+/, "")}`;
-      return { url: convertFileSrc(abs), alt: clean };
+      return { url: assetSrc(abs), alt: clean };
     },
     [inboxVault, currentVault, imageIndex, currentImageIndex],
   );

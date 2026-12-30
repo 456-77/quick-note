@@ -38,14 +38,22 @@ import { TODO_SYNC_PATH } from "./todos.ts";
 import { VOCAB_SYNC_VAULT } from "./vocabSync.ts";
 import {
   createKeyBlob,
+  createRecoveryKeyBlob,
   decryptAttachmentB64,
   decryptTextEnvelope,
   encryptAttachmentB64,
   encryptTextEnvelope,
   fetchVaultKey,
+  generateRecoveryCode,
   newVaultDek,
   putVaultKey,
   unwrapKeyBlob,
+  unwrapRecoveryKeyBlob,
+  vaultCryptoLock,
+  vaultCryptoRelease,
+  vaultCryptoSetKey,
+  vaultDecryptLocal,
+  vaultEncryptLocal,
   type CloudCreds,
 } from "./vaultEnc.ts";
 
@@ -107,14 +115,24 @@ export interface SyncController {
   unlockVault: (password: string) => Promise<void>;
   /** 立即锁定：清掉内存里的 DEK、停引擎（超时/系统锁屏/手动共用）。 */
   lockVault: () => void;
-  /** 开启加密访问：生成 DEK/密钥包 → 上传云端 → 本地全量加密重传覆盖。 */
-  enableVaultEncryption: (password: string) => Promise<void>;
+  /**
+   * 开启加密访问（0.40.28：本地+云端都加密）：生成 DEK / 密钥包 / 离线恢复密钥，
+   * 有云同步账号时上传云端，然后把本地文件全部加密成 QNL1 密文。
+   * 返回一次性显示的离线恢复密钥（明文只此刻返回，之后只有包裹）。
+   */
+  enableVaultEncryption: (password: string) => Promise<{ recoveryKey: string }>;
   /** 修改仓库密码（校验旧密码，重新包裹同一把 DEK）。 */
   changeVaultPassword: (oldPassword: string, newPassword: string) => Promise<void>;
-  /** 关闭加密访问（校验密码）：云端清密钥包，本地按明文全量重传覆盖。 */
+  /** 关闭加密访问（校验密码）：云端清密钥包、本地文件解回明文、按明文全量重传。 */
   disableVaultEncryption: (password: string) => Promise<void>;
   /** 邮箱托管恢复拿到 DEK 后重设新密码并解锁。 */
   applyRecoveredDek: (dekB64: string, newPassword: string) => Promise<void>;
+  /** 离线恢复密钥包裹（本地缓存；空串=未生成）。用于设置页显示状态。 */
+  recoveryKeyBlob: string;
+  /** 校验仓库密码后重新生成离线恢复密钥（旧的失效），返回一次性显示的恢复密钥。 */
+  regenerateRecoveryKey: (password: string) => Promise<string>;
+  /** 用离线恢复密钥解出 DEK → 设置新密码并解锁（无需联网/邮箱）。 */
+  applyRecoveryKey: (recoveryCode: string, newPassword: string) => Promise<void>;
 }
 
 /** 用户可见的同步配置。 */
@@ -402,11 +420,17 @@ export function useSync(options: {
       pendingSyncTimerRef.current = null;
       pendingSyncActionRef.current = null;
     }
+    const previousVault = vaultRef.current;
     vaultRef.current = vault;
     // 0.40.24：切换仓库必须重新验证密码——清掉上一仓库内存里的 DEK（「打开/切换
     // 仓库时验证」）。
     decryptKeyRef.current = null;
     setUnlocked(false);
+    // 0.40.28：切走/关闭仓库时把 Rust 里该仓库的本地密钥释放掉并唤醒等待中的读取
+    //（同仓库重载状态不释放，否则会把正在使用的密钥清掉）。
+    if (previousVault && !sameVaultPath(previousVault, vault ?? "")) {
+      void vaultCryptoRelease(previousVault).catch(() => {});
+    }
     engineRef.current?.destroy();
     engineRef.current = null;
     setReady(false);
@@ -969,12 +993,103 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
     (stateError !== null ||
       (vault !== null && sameVaultPath(stateRef.current.vault, vault)));
 
-  // ------------------------------------------------------------ 仓库加密访问（0.40.24）
+  // ------------------------------------------------------------ 仓库加密访问（0.40.24 / 0.40.28 本地加密）
+
+  const hasCloudCreds = (st: SyncDeviceState) =>
+    !!(st.serverUrl && st.username && st.password);
+
+  /** 立即落盘加密状态（迁移前必须先持久化 pending 标记，崩溃/断电后可续）。 */
+  const persistStateNow = useCallback(
+    async (vaultPath: string, next: SyncDeviceState) => {
+      persistFor(vaultPath, next);
+      try {
+        await syncStateSaveFor(vaultStateKey(vaultPath), JSON.stringify(next, null, 2));
+      } catch (e) {
+        throw new Error(`保存仓库加密状态失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [persistFor],
+  );
+
+  /** 把本地文件加密迁移补完（开启加密 / 升级旧仓库 / 崩溃续跑共用，幂等）。 */
+  const finishLocalEncrypt = useCallback(
+    async (vaultPath: string, next: SyncDeviceState): Promise<number> => {
+      if (next.localPending !== "encrypt") {
+        await persistStateNow(vaultPath, { ...next, localPending: "encrypt" });
+      }
+      const count = await vaultEncryptLocal(vaultPath);
+      if (!sameVaultPath(stateRef.current.vault, vaultPath)) return count;
+      await persistStateNow(vaultPath, {
+        ...stateRef.current,
+        localEncrypted: true,
+        localPending: "",
+      });
+      return count;
+    },
+    [persistStateNow],
+  );
+
+  /** 拿到 DEK 后的统一解锁动作：送 Rust 密钥 → 解锁状态 → 补完本地加密迁移。 */
+  const unlockWithDek = useCallback(
+    async (vaultPath: string, dek: string, patch: Partial<SyncDeviceState>) => {
+      await vaultCryptoSetKey(vaultPath, dek);
+      if (!sameVaultPath(stateRef.current.vault, vaultPath)) return;
+      decryptKeyRef.current = dek;
+      const next: SyncDeviceState = {
+        ...stateRef.current,
+        encrypted: true,
+        ...patch,
+      };
+      persistFor(vaultPath, next);
+      flushPendingSaves();
+      // 旧版（0.40.24~0.40.27）encrypted=true 的仓库本地还是明文；或迁移中途崩溃：
+      // 先把本地文件加密迁移补完（幂等）再解除锁屏——避免迁移写盘期间就放开界面
+      // 导致用户编辑与迁移竞争同一个文件。
+      if (next.localPending === "encrypt" || (next.encrypted && !next.localEncrypted)) {
+        const count = await finishLocalEncrypt(vaultPath, next);
+        if (count > 0) {
+          noticeRef.current(`云同步：已把本地 ${count} 个文件加密存储（仅解锁后可见）`);
+        }
+      }
+      setUnlocked(true);
+      setKeyEpoch((v) => v + 1);
+    },
+    [persistFor, flushPendingSaves, finishLocalEncrypt],
+  );
+
+  /** 崩溃在「关闭加密」的本地解密中途：补完解密并落回未加密状态。 */
+  const finishLocalDecryptDisable = useCallback(
+    async (vaultPath: string) => {
+      await vaultDecryptLocal(vaultPath);
+      if (!sameVaultPath(stateRef.current.vault, vaultPath)) return;
+      void vaultCryptoRelease(vaultPath).catch(() => {});
+      decryptKeyRef.current = null;
+      setUnlocked(false);
+      await persistStateNow(vaultPath, {
+        ...stateRef.current,
+        encrypted: false,
+        vaultKeyBlob: "",
+        recoveryKeyBlob: "",
+        localEncrypted: false,
+        localPending: "",
+        rescanAll: true,
+        pendingConflicts: [],
+      });
+      flushPendingSaves();
+      immediateSyncRef.current = true;
+      setKeyEpoch((v) => v + 1);
+      noticeRef.current("云同步：已关闭加密访问（本地文件已恢复明文）");
+    },
+    [persistStateNow, flushPendingSaves],
+  );
 
   const lockVault = useCallback(() => {
     decryptKeyRef.current = null;
     setUnlocked(false);
     setKeyEpoch((v) => v + 1);
+    const vaultPath = vaultRef.current;
+    // 0.40.28：锁定时清掉 Rust 内存密钥（锁屏期间相关读取挂起等解锁，不报错）
+    if (vaultPath) void vaultCryptoLock(vaultPath).catch(() => {});
   }, []);
 
   /** 输入仓库密码解锁：解密钥包得 DEK（本地缓存包丢了就向云端补拉）。 */
@@ -985,46 +1100,65 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
       if (!vaultPath) throw new Error("请先选择仓库");
       const vaultName = effectiveVaultName(st.vaultName, defaultVaultName(vaultPath));
       let keyBlob = st.vaultKeyBlob;
-      if (!keyBlob) {
-        const info = await fetchVaultKey(credsOf(st), vaultName);
-        if (!info.encrypted || !info.keyBlob) throw new Error("云端仓库未开启加密或读取不到密钥包");
-        keyBlob = info.keyBlob;
+      let recoveryKeyBlob = st.recoveryKeyBlob;
+      if (!keyBlob || !recoveryKeyBlob) {
+        try {
+          const info = await fetchVaultKey(credsOf(st), vaultName);
+          if (!keyBlob && info.keyBlob) keyBlob = info.keyBlob;
+          if (!recoveryKeyBlob && info.recoveryKeyBlob) recoveryKeyBlob = info.recoveryKeyBlob;
+        } catch (e) {
+          if (!keyBlob) throw e;
+        }
       }
+      if (!keyBlob) throw new Error("云端仓库未开启加密或读取不到密钥包");
       const dek = await unwrapKeyBlob(keyBlob, password, vaultName);
       if (!sameVaultPath(stateRef.current.vault, vaultPath)) return;
-      decryptKeyRef.current = dek;
-      setUnlocked(true);
-      persistFor(vaultPath, { ...stateRef.current, encrypted: true, vaultKeyBlob: keyBlob });
-      flushPendingSaves();
-      setKeyEpoch((v) => v + 1);
+      // 崩溃恢复：关闭加密的本地解密中途被中断 → 密码正确就把解密补完并落回未加密态。
+      if (stateRef.current.localPending === "decrypt") {
+        await vaultCryptoSetKey(vaultPath, dek);
+        await finishLocalDecryptDisable(vaultPath);
+        return;
+      }
+      await unlockWithDek(vaultPath, dek, {
+        encrypted: true,
+        vaultKeyBlob: keyBlob,
+        recoveryKeyBlob,
+      });
     },
-    [persistFor, flushPendingSaves],
+    [finishLocalDecryptDisable, unlockWithDek],
   );
 
-  /** 开启仓库加密访问：新 DEK + 密钥包上传云端，本地全量加密重传覆盖。 */
+  /** 开启仓库加密访问（本地 + 云端）：生成 DEK / 密钥包 / 离线恢复密钥，加密本地全部文件。 */
   const enableVaultEncryption = useCallback(
-    async (password: string) => {
+    async (password: string): Promise<{ recoveryKey: string }> => {
       const vaultPath = vaultRef.current;
       if (!vaultPath) throw new Error("请先选择仓库");
       const st = stateRef.current;
-      if (!st.serverUrl || !st.username || !st.password) {
-        throw new Error("请先在设置里配置云同步服务器与账号");
-      }
       if (!sameVaultPath(st.vault, vaultPath)) throw new Error("同步状态尚未加载完成，请稍候再试");
       if (st.encrypted) throw new Error("当前仓库已开启加密访问");
       const vaultName = effectiveVaultName(st.vaultName, defaultVaultName(vaultPath));
       const dek = newVaultDek();
       const keyBlob = await createKeyBlob(password, dek, vaultName);
-      await putVaultKey(credsOf(st), vaultName, {
-        encrypted: true,
-        keyBlob,
-        recoveryDek: dek,
-      });
-      if (!sameVaultPath(stateRef.current.vault, vaultPath)) return;
+      const recoveryKey = generateRecoveryCode();
+      const recoveryKeyBlob = await createRecoveryKeyBlob(recoveryKey, dek, vaultName);
+      const cloud = hasCloudCreds(st);
+      if (cloud) {
+        await putVaultKey(credsOf(st), vaultName, {
+          encrypted: true,
+          keyBlob,
+          recoveryDek: dek,
+          recoveryKeyBlob,
+        });
+      }
+      if (!sameVaultPath(stateRef.current.vault, vaultPath)) return { recoveryKey };
+      await vaultCryptoSetKey(vaultPath, dek);
+      decryptKeyRef.current = dek;
+      setUnlocked(true);
       const next: SyncDeviceState = {
         ...stateRef.current,
         encrypted: true,
         vaultKeyBlob: keyBlob,
+        recoveryKeyBlob,
         // 拉取游标归零：云端旧明文/旧附件也会被拉到并按「遗留明文」加密回推覆盖。
         // 哈希表**保留**（清空会把「本地改过还没推」的文件误判成冲突）；rescanAll 让
         // 扫描与推送无视哈希把全部内容加密重传一遍，一轮成功后自动清除。
@@ -1035,16 +1169,29 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
         },
         rescanAll: true,
         pendingConflicts: [],
+        localEncrypted: false,
+        localPending: "encrypt",
       };
-      decryptKeyRef.current = dek;
-      setUnlocked(true);
-      persistFor(vaultPath, next);
+      // 先落盘 pending 标记再迁移本地文件（崩溃/断电后重启解锁可幂等补完）
+      await persistStateNow(vaultPath, next);
+      const count = await vaultEncryptLocal(vaultPath);
+      if (!sameVaultPath(stateRef.current.vault, vaultPath)) return { recoveryKey };
+      await persistStateNow(vaultPath, {
+        ...stateRef.current,
+        localEncrypted: true,
+        localPending: "",
+      });
       flushPendingSaves();
       immediateSyncRef.current = true;
       setKeyEpoch((v) => v + 1);
-      noticeRef.current("云同步：已开启加密访问，正在把本地内容加密上传（首次需要一点时间）");
+      noticeRef.current(
+        cloud
+          ? `云同步：已开启加密访问（本地 ${count} 个文件已加密存储），正在把内容加密上传（首次需要一点时间）`
+          : `已开启加密访问：本地 ${count} 个文件已加密存储（仅解锁后在软件内可见）`,
+      );
+      return { recoveryKey };
     },
-    [persistFor, flushPendingSaves],
+    [persistStateNow, flushPendingSaves],
   );
 
   /** 修改仓库密码：校验旧密码，用同一把 DEK 生成新密钥包上传。 */
@@ -1056,18 +1203,21 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
       if (!st.encrypted) throw new Error("当前仓库未开启加密访问");
       const vaultName = effectiveVaultName(st.vaultName, defaultVaultName(vaultPath));
       let keyBlob = st.vaultKeyBlob;
-      if (!keyBlob) {
+      if (!keyBlob && hasCloudCreds(st)) {
         const info = await fetchVaultKey(credsOf(st), vaultName);
         keyBlob = info.keyBlob ?? "";
       }
       if (!keyBlob) throw new Error("读取不到密钥包");
       const dek = await unwrapKeyBlob(keyBlob, oldPassword, vaultName);
       const newBlob = await createKeyBlob(newPassword, dek, vaultName);
-      await putVaultKey(credsOf(st), vaultName, {
-        encrypted: true,
-        keyBlob: newBlob,
-        recoveryDek: dek,
-      });
+      if (hasCloudCreds(st)) {
+        await putVaultKey(credsOf(st), vaultName, {
+          encrypted: true,
+          keyBlob: newBlob,
+          recoveryDek: dek,
+          recoveryKeyBlob: st.recoveryKeyBlob || undefined,
+        });
+      }
       if (!sameVaultPath(stateRef.current.vault, vaultPath)) return;
       decryptKeyRef.current = dek;
       setUnlocked(true);
@@ -1078,7 +1228,36 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
     [persistFor, flushPendingSaves],
   );
 
-  /** 关闭加密访问（密码校验）：云端清密钥包，本地按明文全量重传覆盖。 */
+  /** 重新生成离线恢复密钥：先验证仓库密码，再用同一把 DEK 生成新的恢复密钥包裹。 */
+  const regenerateRecoveryKey = useCallback(
+    async (password: string): Promise<string> => {
+      const vaultPath = vaultRef.current;
+      if (!vaultPath) throw new Error("请先选择仓库");
+      const st = stateRef.current;
+      if (!st.encrypted) throw new Error("当前仓库未开启加密访问");
+      const vaultName = effectiveVaultName(st.vaultName, defaultVaultName(vaultPath));
+      let keyBlob = st.vaultKeyBlob;
+      if (!keyBlob && hasCloudCreds(st)) {
+        const info = await fetchVaultKey(credsOf(st), vaultName);
+        keyBlob = info.keyBlob ?? "";
+      }
+      if (!keyBlob) throw new Error("读取不到密钥包");
+      const dek = await unwrapKeyBlob(keyBlob, password, vaultName);
+      const recoveryKey = generateRecoveryCode();
+      const recoveryKeyBlob = await createRecoveryKeyBlob(recoveryKey, dek, vaultName);
+      if (hasCloudCreds(st)) {
+        await putVaultKey(credsOf(st), vaultName, { encrypted: true, keyBlob, recoveryKeyBlob });
+      }
+      if (!sameVaultPath(stateRef.current.vault, vaultPath)) return recoveryKey;
+      persistFor(vaultPath, { ...stateRef.current, recoveryKeyBlob });
+      flushPendingSaves();
+      noticeRef.current("已生成新的离线恢复密钥（旧恢复密钥已失效，请妥善保存新密钥）");
+      return recoveryKey;
+    },
+    [persistFor, flushPendingSaves],
+  );
+
+  /** 关闭加密访问（密码校验）：云端清密钥包、本地密文解回明文、按明文全量重传。 */
   const disableVaultEncryption = useCallback(
     async (password: string) => {
       const vaultPath = vaultRef.current;
@@ -1087,32 +1266,43 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
       if (!st.encrypted) return;
       const vaultName = effectiveVaultName(st.vaultName, defaultVaultName(vaultPath));
       let keyBlob = st.vaultKeyBlob;
-      if (!keyBlob) {
+      if (!keyBlob && hasCloudCreds(st)) {
         const info = await fetchVaultKey(credsOf(st), vaultName);
         keyBlob = info.keyBlob ?? "";
       }
       if (!keyBlob) throw new Error("读取不到密钥包");
       await unwrapKeyBlob(keyBlob, password, vaultName); // 校验密码（错会抛）
-      await putVaultKey(credsOf(st), vaultName, { encrypted: false });
+      if (hasCloudCreds(st)) {
+        await putVaultKey(credsOf(st), vaultName, { encrypted: false });
+      }
       if (!sameVaultPath(stateRef.current.vault, vaultPath)) return;
-      const next: SyncDeviceState = {
+      const dek = await unwrapKeyBlob(keyBlob, password, vaultName);
+      await vaultCryptoSetKey(vaultPath, dek);
+      // 崩溃安全：先落盘「本地解密中」标记再动文件；中途被打断重启解锁时会补完
+      await persistStateNow(vaultPath, { ...stateRef.current, localPending: "decrypt" });
+      await vaultDecryptLocal(vaultPath);
+      if (!sameVaultPath(stateRef.current.vault, vaultPath)) return;
+      void vaultCryptoRelease(vaultPath).catch(() => {});
+      decryptKeyRef.current = null;
+      setUnlocked(false);
+      await persistStateNow(vaultPath, {
         ...stateRef.current,
         encrypted: false,
         vaultKeyBlob: "",
+        recoveryKeyBlob: "",
+        localEncrypted: false,
+        localPending: "",
         // 不重置游标（旧密文记录/附件不必再拉一遍；本地全部内容按明文重传覆盖
         // 同 path 的云端密文即可），哈希保留 + rescanAll 强制全量重传
         rescanAll: true,
         pendingConflicts: [],
-      };
-      decryptKeyRef.current = null;
-      setUnlocked(false);
-      persistFor(vaultPath, next);
+      });
       flushPendingSaves();
       immediateSyncRef.current = true;
       setKeyEpoch((v) => v + 1);
-      noticeRef.current("云同步：已关闭加密访问，正在把本地内容按明文重新上传");
+      noticeRef.current("云同步：已关闭加密访问，本地文件已恢复明文并重新上传");
     },
-    [persistFor, flushPendingSaves],
+    [persistStateNow, flushPendingSaves],
   );
 
   /** 邮箱托管恢复拿到 DEK 后重设新密码并解锁（DEK 不变，云端密文无需重传）。 */
@@ -1123,21 +1313,116 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
       const st = stateRef.current;
       const vaultName = effectiveVaultName(st.vaultName, defaultVaultName(vaultPath));
       const keyBlob = await createKeyBlob(newPassword, dekB64, vaultName);
-      await putVaultKey(credsOf(st), vaultName, {
-        encrypted: true,
-        keyBlob,
-        recoveryDek: dekB64,
-      });
+      if (hasCloudCreds(st)) {
+        await putVaultKey(credsOf(st), vaultName, {
+          encrypted: true,
+          keyBlob,
+          recoveryDek: dekB64,
+          recoveryKeyBlob: st.recoveryKeyBlob || undefined,
+        });
+      }
       if (!sameVaultPath(stateRef.current.vault, vaultPath)) return;
-      decryptKeyRef.current = dekB64;
-      setUnlocked(true);
-      persistFor(vaultPath, { ...stateRef.current, encrypted: true, vaultKeyBlob: keyBlob });
-      flushPendingSaves();
-      setKeyEpoch((v) => v + 1);
+      await unlockWithDek(vaultPath, dekB64, { vaultKeyBlob: keyBlob });
       noticeRef.current("云同步：仓库密码已重置并解锁");
     },
-    [persistFor, flushPendingSaves],
+    [unlockWithDek],
   );
+
+  /** 离线恢复密钥：本机/云端取出恢复密钥包裹 → 解出 DEK → 用新密码重包并解锁。 */
+  const applyRecoveryKey = useCallback(
+    async (recoveryCode: string, newPassword: string) => {
+      const vaultPath = vaultRef.current;
+      if (!vaultPath) throw new Error("请先选择仓库");
+      const st = stateRef.current;
+      const vaultName = effectiveVaultName(st.vaultName, defaultVaultName(vaultPath));
+      let blob = st.recoveryKeyBlob;
+      if (!blob && hasCloudCreds(st)) {
+        try {
+          const info = await fetchVaultKey(credsOf(st), vaultName);
+          blob = info.recoveryKeyBlob ?? "";
+        } catch {
+          // 离线时读不到云端：继续用本地缓存（为空则在下面报错）
+        }
+      }
+      if (!blob) throw new Error("该仓库尚未生成离线恢复密钥，请先用邮箱找回或在设置中生成");
+      const dek = await unwrapRecoveryKeyBlob(blob, recoveryCode, vaultName);
+      const keyBlob = await createKeyBlob(newPassword, dek, vaultName);
+      let cloudWarning = "";
+      if (hasCloudCreds(st)) {
+        try {
+          await putVaultKey(credsOf(st), vaultName, {
+            encrypted: true,
+            keyBlob,
+            recoveryDek: dek,
+            recoveryKeyBlob: blob,
+          });
+        } catch (e) {
+          cloudWarning = e instanceof Error ? e.message : String(e);
+        }
+      }
+      if (!sameVaultPath(stateRef.current.vault, vaultPath)) return;
+      await unlockWithDek(vaultPath, dek, { vaultKeyBlob: keyBlob, recoveryKeyBlob: blob });
+      noticeRef.current(
+        cloudWarning
+          ? `本地密码已用恢复密钥重置并解锁；云端更新失败（${cloudWarning}），联网后可在设置里修改一次密码同步`
+          : "已用恢复密钥重置仓库密码并解锁",
+      );
+    },
+    [unlockWithDek],
+  );
+
+  // 0.40.28：本地单独开启加密后（或无云端密钥记录的旧仓库）首次接上云同步时，把密钥包
+  // / 恢复密钥包裹 / 托管恢复包裹补传到云端（仅当云端仓库还没标记加密时）。
+  const cloudKeySyncRef = useRef("");
+  useEffect(() => {
+    cloudKeySyncRef.current = "";
+  }, [vault]);
+  useEffect(() => {
+    if (!effectiveReady || stateError) return;
+    if (!state.encrypted || !unlocked) return;
+    if (!vault || !sameVaultPath(state.vault, vault)) return;
+    if (!state.serverUrl || !state.username || !state.password) return;
+    const guard = `${vaultStateKey(vault)}|${state.vaultKeyBlob}|${state.vaultName}`;
+    if (cloudKeySyncRef.current === guard) return;
+    cloudKeySyncRef.current = guard;
+    const st = stateRef.current;
+    const vaultPath = vault;
+    void (async () => {
+      try {
+        const name = effectiveVaultName(st.vaultName, defaultVaultName(vaultPath));
+        const info = await fetchVaultKey(credsOf(st), name);
+        if (!info.encrypted && st.vaultKeyBlob && decryptKeyRef.current) {
+          await putVaultKey(credsOf(st), name, {
+            encrypted: true,
+            keyBlob: st.vaultKeyBlob,
+            recoveryDek: decryptKeyRef.current,
+            recoveryKeyBlob: st.recoveryKeyBlob || null,
+          });
+        } else if (info.encrypted && st.recoveryKeyBlob && !info.recoveryKeyBlob) {
+          await putVaultKey(credsOf(st), name, {
+            encrypted: true,
+            keyBlob: info.keyBlob ?? st.vaultKeyBlob,
+            recoveryKeyBlob: st.recoveryKeyBlob,
+          });
+        }
+      } catch {
+        cloudKeySyncRef.current = "";
+      }
+    })();
+  }, [
+    effectiveReady,
+    stateError,
+    state.encrypted,
+    unlocked,
+    state.vault,
+    state.vaultKeyBlob,
+    state.recoveryKeyBlob,
+    state.vaultName,
+    state.serverUrl,
+    state.username,
+    state.password,
+    vault,
+  ]);
 
   const encrypted = state.encrypted === true;
   const locked = encrypted && !unlocked;
@@ -1173,6 +1458,9 @@ const listCloudVaults = useCallback(async (): Promise<Array<{ name: string; vers
     changeVaultPassword,
     disableVaultEncryption,
     applyRecoveredDek,
+    recoveryKeyBlob: state.recoveryKeyBlob,
+    regenerateRecoveryKey,
+    applyRecoveryKey,
   };
 }
 
