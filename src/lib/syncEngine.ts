@@ -230,6 +230,15 @@ export class SyncEngine {
   private reportedSkips = new Set<string>();
   /** 附件下载失败已报过横幅的路径（0.39.4）：连续多轮失败只报一次，成功即复位。 */
   private reportedDownloadFails = new Set<string>();
+  /** 0.40.28：附件写入本地失败（被占用/只读等）已报过横幅的路径。 */
+  private reportedWriteFails = new Set<string>();
+  /**
+   * 0.40.28：写入本地失败待重试的附件（path -> 已下载好的字节）。
+   * 旧实现写失败直接抛错打断整轮同步、不推进游标——一个被其他程序占用的附件
+   * 会把整个仓库同步永远卡死（0.40.28 用户反馈「写入附件失败: 拒绝访问」）。
+   * 现在跳过该附件、其余内容照常同步，下一轮用缓存字节重试写入。
+   */
+  private pendingAttachmentWrites = new Map<string, { bytes: Uint8Array; cloudSha?: string }>();
   /** 0.40.24：加密记录解密失败/缺少密钥已提示过的路径（每路径只报一次）。 */
   private reportedDecryptFails = new Set<string>();
   /**
@@ -440,6 +449,8 @@ export class SyncEngine {
         this.healedThisRound = false;
         await this.scanLocalFiles();
       }
+      // 0.40.28：上一轮写入本地失败的附件（被占用/只读）再试一次落盘
+      await this.retryPendingAttachmentWrites();
       await this.doFlush();
       // 0.40.24：开启/关闭加密后的「全部重新上传」一轮成功完成——清掉一次性标记
       if (this.state.rescanAll) this.state.rescanAll = false;
@@ -609,6 +620,9 @@ export class SyncEngine {
     // 本地有的：mtime+size 没变就跳过重读（哈希拿上次的），变了才算一次哈希、比对入队
     for (const item of result.referenced) {
       if (excluded.has(item.path.replace(/\\/g, "/"))) continue;
+      // 0.40.28：写入本地失败待重试的附件先不参与扫描——本地盘上暂时还是旧文件，
+      // 直接比对会被当成「本地改动」推上去覆盖云端的更新版本；重试落盘后再清掉标记。
+      if (this.hasPendingAttachment(item.path)) continue;
       const stamp = attachmentStamp(item.modified, item.size);
       // 0.39.26：超限文件登记过且没再变化就整条跳过——否则每轮都把几十 MB 的
       // 文件读两遍（扫描一遍、上传通道再读一遍）再弹一次同样的错误横幅
@@ -1063,8 +1077,10 @@ export class SyncEngine {
       // 不设这道闸会每个周期重复下载同一个文件
       if (await hasLocalName(name)) continue;
       try {
-        await this.fetchAttachmentByName(name, from);
-        nameCache.names?.add(name.toLowerCase());
+        // 0.40.28：未落盘成功（写入失败/网络错误）就不把名字从「本地缺」里划掉
+        if (await this.fetchAttachmentByName(name, from)) {
+          nameCache.names?.add(name.toLowerCase());
+        }
       } catch (err) {
         if (err instanceof AttachmentMissingError) continue; // 云端也没有：预期内，静默
         if (firstError === null) firstError = err instanceof Error ? err : new Error(String(err));
@@ -1083,6 +1099,8 @@ export class SyncEngine {
 
   /** 上传单个附件。与正文同样的幂等姿势：哈希一致就不发请求。 */
   private async uploadAttachment(path: string): Promise<void> {
+    // 0.40.28：等待写入重试的附件不要上传旧本地内容（会把云端更新版本覆盖掉）
+    if (this.hasPendingAttachment(path)) return;
     if (!(await this.pathExists(path))) {
       await this.deleteAttachment(path); // 防抖窗口内文件又被删了：转为墓碑
       return;
@@ -1362,28 +1380,28 @@ export class SyncEngine {
    * 不带目录的名字，它真正在库里的位置只有服务端知道（同目录优先 → 最短路径 → 字典序）。
    * 落错位置的话，下一轮扫描会把同一个文件当成另一个附件重复上传，云端就多出一份。
    */
-  private async fetchAttachmentByName(name: string, from: string): Promise<void> {
-    if (this.downloadBudget.exhausted()) return;
+  private async fetchAttachmentByName(name: string, from: string): Promise<boolean> {
+    if (this.downloadBudget.exhausted()) return false;
     const query = `&name=${encodeURIComponent(name)}&from=${encodeURIComponent(from)}`;
     let response: HttpResponse;
     try {
       response = await this.attachmentRequest("GET", query);
     } catch (err) {
-      if (err instanceof AttachmentMissingError) return; // 云端也没有：预期内，静默
+      if (err instanceof AttachmentMissingError) return false; // 云端也没有：预期内，静默
       // 其他错误（网络抖动等）只告警：一张图取不到不该让整轮同步失败
       this.host.onNotice(`云同步：按名取附件 ${name} 失败（${String(err)}）`, "error");
-      return;
+      return false;
     }
     // 响应头名的大小写没有保证，必须大小写无关地取
     const rawPath = headerValue(response.headers, "x-attachment-path");
     if (!rawPath) {
       // 没有落盘位置就宁可不下：凭空造一个路径会让云端多出一份重复附件
       this.host.onNotice(`云同步：附件响应缺少落盘路径，已跳过 ${name}`, "error");
-      return;
+      return false;
     }
     const targetPath = decodeURIComponent(rawPath);
     const decoded = await this.decodeAttachmentResponse(targetPath, response);
-    await this.saveAttachmentBytes(targetPath, decoded.bytes, decoded.cloudSha);
+    return this.saveAttachmentBytes(targetPath, decoded.bytes, decoded.cloudSha);
   }
 
   /** 把云端附件按路径补到本地（受每轮上限约束）。404 静默跳过，不打断整轮。 */
@@ -1460,9 +1478,39 @@ export class SyncEngine {
     }
   }
 
-  /** 落盘并记下哈希。不记的话下一轮会把它当成"没同步过"而重复下载。 */
-  private async saveAttachmentBytes(path: string, bytes: Uint8Array, cloudSha?: string): Promise<void> {
-    const written = await writeBinary(this.vault, path, bytesToBase64(bytes));
+  /**
+   * 落盘并记下哈希。不记的话下一轮会把它当成"没同步过"而重复下载。
+   *
+   * 0.40.28：写入本地失败（Windows 上附件被杀软/看图软件/索引器等短暂占用，或
+   * 文件带只读属性时都会报「写入附件失败: 拒绝访问。(os error 5)」）不再向外抛错
+   * 打断整轮同步——旧实现一失败就整轮中止、游标不推进，一个写不进去的附件会让
+   * 整个仓库永远同步不动。现在缓存已下载的字节、提示一次（按路径去重），其余
+   * 附件和正文照常同步，下一轮 syncNow 重试写入。
+   *
+   * @returns 是否成功写入本地
+   */
+  private async saveAttachmentBytes(
+    path: string,
+    bytes: Uint8Array,
+    cloudSha?: string,
+  ): Promise<boolean> {
+    let written: Awaited<ReturnType<typeof writeBinary>>;
+    try {
+      written = await writeBinary(this.vault, path, bytesToBase64(bytes));
+    } catch (err) {
+      this.pendingAttachmentWrites.set(path, { bytes, cloudSha });
+      if (!this.reportedWriteFails.has(path)) {
+        this.reportedWriteFails.add(path);
+        const message = err instanceof Error ? err.message : String(err);
+        this.host.onNotice(
+          `云同步：附件 ${path} 写入本地失败（${message}），已跳过，稍后自动重试`,
+          "error",
+        );
+      }
+      return false;
+    }
+    this.pendingAttachmentWrites.delete(path);
+    this.reportedWriteFails.delete(path);
     this.state.attachmentHashes[path] = written.sha256;
     if (cloudSha) this.state.attachmentCloudHashes[path] = cloudSha;
     // mtime 已变，别让下一轮命中旧 stamp
@@ -1470,6 +1518,26 @@ export class SyncEngine {
     this.reportedDownloadFails.delete(path);
     this.reportedDecryptFails.delete(path);
     this.downloadBudget.record(written.bytes);
+    return true;
+  }
+
+  /** 0.40.28：该附件是否处于「写入本地失败、等待重试」状态（Windows 路径大小写不敏感）。 */
+  private hasPendingAttachment(path: string): boolean {
+    if (this.pendingAttachmentWrites.has(path)) return true;
+    const lower = path.toLowerCase();
+    for (const key of this.pendingAttachmentWrites.keys()) {
+      if (key.toLowerCase() === lower) return true;
+    }
+    return false;
+  }
+
+  /** 0.40.28：上轮写入失败（被占用/只读）的附件用缓存字节再试一次落盘。 */
+  private async retryPendingAttachmentWrites(): Promise<void> {
+    if (this.pendingAttachmentWrites.size === 0) return;
+    for (const [path, pending] of [...this.pendingAttachmentWrites]) {
+      if (this.disposed) return;
+      await this.saveAttachmentBytes(path, pending.bytes, pending.cloudSha);
+    }
   }
 
   /** 路径上有没有文件（目录、不存在都算没有）。 */

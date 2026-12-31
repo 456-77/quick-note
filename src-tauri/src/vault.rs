@@ -532,8 +532,7 @@ fn rename_with_retry(source: &Path, target: &Path) -> std::io::Result<()> {
         match fs::rename(source, target) {
             Ok(()) => return Ok(()),
             Err(e) => {
-                let code = e.raw_os_error().unwrap_or(0);
-                if code != 5 && code != 32 && e.kind() != std::io::ErrorKind::PermissionDenied {
+                if !is_busy_io_error(&e) {
                     return Err(e);
                 }
                 last = Some(e);
@@ -546,13 +545,90 @@ fn rename_with_retry(source: &Path, target: &Path) -> std::io::Result<()> {
 /// 把占用类 io 错误翻成人话（0.39.3 用户反馈「重命名失败: 拒绝访问 os error 5」
 /// 看不懂）：文件夹里开着 Excel 表格、杀软正在扫描是最常见的两种成因。
 fn rename_busy_error(action: &str, e: &std::io::Error) -> String {
-    let code = e.raw_os_error().unwrap_or(0);
-    if code == 5 || code == 32 || e.kind() == std::io::ErrorKind::PermissionDenied {
+    if is_busy_io_error(e) {
         format!(
             "{action}失败：目标可能被其他程序占用（比如 Excel/WPS 正开着里面的文件，或杀毒软件正在扫描），请关闭后重试（{e}）"
         )
     } else {
         format!("{action}失败: {e}")
+    }
+}
+
+/// Windows 上 `ERROR_ACCESS_DENIED`(5) / `ERROR_SHARING_VIOLATION`(32) 与
+/// `PermissionDenied`：文件被其他进程占用、只读属性、ACL 拒绝都会落在这里。
+/// 前两种（占用）常是瞬时的（杀软/索引器扫描、同步客户端读写），值得重试。
+fn is_busy_io_error(e: &std::io::Error) -> bool {
+    let code = e.raw_os_error().unwrap_or(0);
+    code == 5 || code == 32 || e.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+/// 目标文件带只读属性时先清掉——Windows 上覆盖只读文件会直接报「拒绝访问」，
+/// 而这类文件很常见（从压缩包/网盘/其他机器拷来会继承只读属性）。
+fn clear_readonly(target: &Path) {
+    if let Ok(meta) = fs::metadata(target) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(target, perms);
+        }
+    }
+}
+
+/// 与目标同目录的隐藏临时文件名（点开头：同步扫描与文件树都会忽略它）。
+fn temp_sibling(target: &Path) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let name = target
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| "tmp".to_string());
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    target.with_file_name(format!(".{name}.{}-{seq}.qntmp", std::process::id()))
+}
+
+/// 原子写文件：先写同目录隐藏临时文件再改名替换目标；对占用类错误重试，
+/// 目标只读时先清掉只读属性。
+///
+/// 0.40.28 用户反馈「云同步失败：写入附件失败: 拒绝访问。(os error 5)」：旧实现
+/// 直接 `fs::write` 覆盖目标——Windows 上目标被杀软/索引器/看图软件短暂占用或
+/// 带只读属性都会报 os error 5。改为原子替换 + 重试后，瞬时占用和只读属性都能
+/// 自愈，写到一半失败也只会留下完整的旧文件（不会留下半截附件）。
+fn write_file_with_retry(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = temp_sibling(target);
+    if let Err(e) = fs::write(&temp, bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(e);
+    }
+    let mut last: Option<std::io::Error> = None;
+    for attempt in 0..4 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        clear_readonly(target);
+        match fs::rename(&temp, target) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if !is_busy_io_error(&e) {
+                    let _ = fs::remove_file(&temp);
+                    return Err(e);
+                }
+                last = Some(e);
+            }
+        }
+    }
+    let _ = fs::remove_file(&temp);
+    Err(last.unwrap_or_else(|| std::io::Error::other("写入失败")))
+}
+
+/// 写文件失败时给用户看的文案：占用/只读类错误翻成人话并带上目标路径。
+fn write_file_error(action: &str, target: &Path, e: &std::io::Error) -> String {
+    if is_busy_io_error(e) {
+        format!(
+            "{action}：目标文件可能被其他程序占用或为只读，请关闭占用它的程序后重试（{}；{e}）",
+            target.display()
+        )
+    } else {
+        format!("{action}: {e}")
     }
 }
 
@@ -688,17 +764,10 @@ pub fn write_attachment(
     let parent = full.parent().ok_or_else(|| format!("非法路径: {rel}"))?;
     let target = unique_path(parent, &name);
 
-    // 原子写：先写临时文件再改名。直接写目标文件的话，文件监听会在"已创建、
-    // 内容还没落盘"的窗口里触发事件，同步引擎立刻去读就会拿到半个文件甚至
-    // 撞上"文件不存在"（实测踩过：粘贴文件后立刻弹出读取失败的横幅）。
-    // 临时文件用 .qntmp 扩展名：同步范围只认 .md，监听事件也只会是"创建"一个
-    // 无关文件，重命名之后读到的必然是完整内容。
-    let temp = target.with_extension("qntmp");
-    fs::write(&temp, &bytes).map_err(|e| format!("写入附件失败: {e}"))?;
-    if let Err(e) = fs::rename(&temp, &target) {
-        let _ = fs::remove_file(&temp);
-        return Err(format!("写入附件失败: {e}"));
-    }
+    // 原子写 + 占用类错误重试：先写同目录隐藏临时文件再改名（文件监听不会在
+    // "已创建、内容还没落盘"的窗口里触发读取半截文件）——见 write_file_with_retry。
+    write_file_with_retry(&target, &bytes)
+        .map_err(|e| write_file_error("写入附件失败", &target, &e))?;
 
     let relative = target
         .strip_prefix(&root)
@@ -1053,11 +1122,11 @@ pub fn write_note(
         }
     }
 
-    // 原子写：先写临时文件再改名。直接覆盖的话，并发读者（Obsidian、同步进程、
-    // 验收脚本）可能读到半截 JSON/Markdown。
-    let temp = full.with_extension("qntmp");
-    fs::write(&temp, &bytes).map_err(|e| format!("写入临时文件失败: {e}"))?;
-    fs::rename(&temp, &full).map_err(|e| format!("替换文件失败: {e}"))?;
+    // 原子写 + 占用类错误重试：先写隐藏临时文件再改名（直接覆盖的话，并发读者
+    // ——Obsidian、同步进程、验收脚本——可能读到半截 JSON/Markdown）——见
+    // write_file_with_retry。
+    write_file_with_retry(&full, &bytes)
+        .map_err(|e| write_file_error("写入文件失败", &full, &e))?;
 
     Ok(WriteResult {
         sha256: sha256_hex(&bytes),
@@ -1424,7 +1493,8 @@ pub fn write_binary(vault: String, path: String, data_base64: String) -> Result<
     }
 
     let full = resolve_new(&root, &path)?;
-    fs::write(&full, &bytes).map_err(|e| format!("写入附件失败: {e}"))?;
+    write_file_with_retry(&full, &bytes)
+        .map_err(|e| write_file_error("写入附件失败", &full, &e))?;
 
     Ok(BinaryWriteResult {
         path: to_relative(&root, &full)?,

@@ -609,3 +609,115 @@ fn write_binary_overwrites_at_exact_path() {
 
     let _ = fs::remove_dir_all(&vault);
 }
+
+/// 0.40.28 用户反馈「云同步失败：写入附件失败: 拒绝访问。(os error 5)」：
+/// 目标附件带只读属性时旧实现直接 fs::write 必然拒绝访问。现在先清只读再替换，
+/// 且不残留临时文件。
+#[test]
+fn write_binary_heals_readonly_target() {
+    use quick_note_lib::vault::BinaryWriteResult;
+
+    let vault = temp_vault("bin-ro");
+    write_bytes(&vault, "attachments/locked.png", b"OLD");
+    let target = vault.join("attachments/locked.png");
+    let mut perms = fs::metadata(&target).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&target, perms).unwrap();
+    assert!(fs::metadata(&target).unwrap().permissions().readonly());
+
+    let payload = b"NEW-PAYLOAD";
+    let result: BinaryWriteResult = write_binary(
+        vault.to_string_lossy().to_string(),
+        "attachments/locked.png".into(),
+        STANDARD.encode(payload),
+    )
+    .expect("只读目标应清只读后写入成功");
+    assert_eq!(fs::read(&target).unwrap(), payload);
+    assert!(
+        !fs::metadata(&target).unwrap().permissions().readonly(),
+        "写入后只读属性应已清除"
+    );
+    assert_eq!(result.bytes, payload.len());
+
+    let leftovers: Vec<String> = fs::read_dir(vault.join("attachments"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.ends_with(".qntmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "不应残留临时文件: {leftovers:?}");
+    let _ = fs::remove_dir_all(&vault);
+}
+
+/// 目标附件被其他程序独占打开时：重试耗尽后返回带人话的错误，原文件保持不变；
+/// 占用解除后下一次写入成功（对应 0.40.28 的下一轮同步重试）。
+#[cfg(windows)]
+#[test]
+fn write_binary_reports_busy_target_and_recovers() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let vault = temp_vault("bin-busy");
+    write_bytes(&vault, "attachments/held.png", b"OLD");
+    let target = vault.join("attachments/held.png");
+
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&target)
+        .unwrap();
+    let error = match write_binary(
+        vault.to_string_lossy().to_string(),
+        "attachments/held.png".into(),
+        STANDARD.encode(b"NEW"),
+    ) {
+        Ok(_) => panic!("独占占用期间写入应失败"),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains("写入附件失败") && (error.contains("占用") || error.contains("拒绝")),
+        "错误应说明被占用/拒绝访问: {error}"
+    );
+    // 独占句柄期间读不到原文件（share_mode 0），先看临时文件有没有残留
+    let leftovers: Vec<String> = fs::read_dir(vault.join("attachments"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.ends_with(".qntmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "失败后不应残留临时文件: {leftovers:?}");
+
+    drop(held);
+    // 失败不能破坏原文件
+    assert_eq!(fs::read(&target).unwrap(), b"OLD");
+    let again = write_binary(
+        vault.to_string_lossy().to_string(),
+        "attachments/held.png".into(),
+        STANDARD.encode(b"NEW"),
+    )
+    .expect("占用解除后重试应成功");
+    assert_eq!(fs::read(&target).unwrap(), b"NEW");
+    assert_eq!(again.bytes, 3);
+    let _ = fs::remove_dir_all(&vault);
+}
+
+/// 笔记写入同样走原子替换 + 只读自愈。
+#[test]
+fn write_note_heals_readonly_target() {
+    let vault = temp_vault("note-ro");
+    write_bytes(&vault, "note.md", b"old");
+    let target = vault.join("note.md");
+    let mut perms = fs::metadata(&target).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&target, perms).unwrap();
+    write_note(
+        vault.to_string_lossy().to_string(),
+        "note.md".into(),
+        "new".into(),
+        false,
+    )
+    .expect("只读笔记也应写入成功");
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert!(!fs::metadata(&target).unwrap().permissions().readonly());
+    let _ = fs::remove_dir_all(&vault);
+}

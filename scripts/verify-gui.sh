@@ -417,6 +417,11 @@ echo "=== 25al/49 12-30 仓库加密访问（端到端加密同步）：开启�
 node --experimental-strip-types --no-warnings scripts/gui-1230-encryption.mjs 9569
 
 echo
+echo "=== 25am/50 12-31 附件写入失败健壮性：只读附件清只读自愈；附件被其他程序占用写入失败不中断整轮同步（正文照常推拉、横幅提示稍后重试、本地旧文件不被破坏、云端不被反向覆盖）；释放占用后再同步补齐 ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库+桩同步服务），结束时自清理并恢复同步状态。
+node --experimental-strip-types --no-warnings scripts/gui-1231-write-fail.mjs 9570
+
+echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="
 # 自起实例（独立 UDF+端口+临时仓库），结束时自清理；查词断言走真网络（有道免 key）。
 node scripts/gui-032-batch.mjs 9432
