@@ -422,9 +422,14 @@ echo "=== 25am/50 12-31 附件写入失败健壮性：只读附件清只读自�
 node --experimental-strip-types --no-warnings scripts/gui-1231-write-fail.mjs 9570
 
 echo
-echo "=== 25an/51 01-01 表结构编辑：DDL 弹窗「结构」视图可编辑（点击单元格改列名/类型/默认值/注释，Enter/失焦提交、Esc 取消、重名/空类型拦截；可空 YES/NO 切换；钥匙切换主键；＋添加列自动改名；✕ 删除列）；改动写回 DDL 文本并保存落盘，重开结构视图保持 ==="
+echo "=== 25an/51 01-01 表结构编辑：DDL 弹窗「结构」视图可编辑（单击不进入编辑/不切换，双击单元格改列名/类型/默认值/注释，Enter/失焦提交、Esc 取消、重名/空类型拦截；双击可空 YES/NO 切换；钥匙切换主键；＋添加列自动改名；✕ 删除列）；改动写回 DDL 文本并保存落盘，重开结构视图保持 ==="
 # 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理并恢复同步状态。
 node --experimental-strip-types --no-warnings scripts/gui-0101-ddl-edit.mjs 9571
+
+echo
+echo "=== 25ao/52 01-01 追加反馈：表格/无序列表里已收录 DDL 表名与 Java 实体名高亮且库更新及时刷新；CREATE VIEW 可收录并悬停查看；知识库文件树目录展开/收起状态按仓库持久化（重载后保持） ==="
+# 自起实例（桌面，独立 UDF+端口+临时仓库），结束时自清理并恢复同步状态。
+node --experimental-strip-types --no-warnings scripts/gui-0101-feedback.mjs 9572
 
 echo
 echo "=== 26/35 0.32 批测：分屏双编辑器（编辑/搜索/关闭高亮清理）/DDL硬边界+着色+表格内悬浮/全局搜索表格行+计数/壁纸轮换/单词弹窗自动查义/图片预览容器适配 ==="

@@ -8,6 +8,7 @@
 // 用法：node --experimental-strip-types scripts/verify-ddl-progress.mjs
 
 import {
+  ddlEntryName,
   endOfStatement,
   extractTableNames,
   locateDdlEntry,
@@ -21,6 +22,19 @@ import {
   tokenizeSql,
 } from "../src/lib/ddl.ts";
 import { applyDdlColumnDiff, isOracleStyleDdl, suggestNewDdlColumn } from "../src/lib/ddlEdit.ts";
+import {
+  buildKnownNameRegex,
+  bumpKnownNamesVersion,
+  knownNamesVersion,
+  splitKnownNames,
+} from "../src/lib/knownNames.ts";
+import {
+  isTreeNodeExpanded,
+  loadTreeExpandMap,
+  parseTreeExpandMap,
+  saveTreeExpandMap,
+  setDirExpanded,
+} from "../src/lib/treeExpand.ts";
 import { splitHighlight } from "../src/lib/inlineSyntax.ts";
 import {
   deleteProgress,
@@ -538,6 +552,122 @@ const edgeDelete = applyDdlColumnDiff(editEdge, edge2Cols, edge2Cols.filter((_, 
 check(!!edgeDelete && !edgeDelete.includes("memo") && !edgeDelete.includes("COMMENT ON COLUMN s1.t1.memo") && edgeDelete.includes("`k` VARCHAR2(10) DEFAULT 'a''b'"), "删除列连带 COMMENT ON 语句并保留其它列");
 const edgeTwo = applyDdlColumnDiff(editEdge, edge2Cols, [...edge2Cols, edge2Cols[1], edge2Cols[1]]);
 check(edgeTwo === null, "一次插入多列（不支持的批量变更）返回 null");
+
+// ---------------------------------------------------------------- CREATE VIEW 收录（0.40.30）
+// 01-01 用户需求「CREATE VIEW ... 关于视图也要支持添加」：CREATE TABLE / VIEW 同一套解析。
+
+const viewSql = [
+  'CREATE VIEW "WFL_WORKFLOW_NODE_VL" AS',
+  "SELECT t.node_id, a.description_text AS NAME",
+  "FROM WFL_WORKFLOW_NODE T, FND_DESCRIPTIONS A",
+  "WHERE T.NAME_ID = A.DESCRIPTION_ID(+)",
+  "      AND A.LANGUAGE(+) = USERENV('LANG');",
+].join("\n");
+const viewLib = parseDdlTables(viewSql);
+check(
+  viewLib.has("wfl_workflow_node_vl") && viewLib.get("wfl_workflow_node_vl")[0].ddl.includes("FROM WFL_WORKFLOW_NODE T"),
+  "CREATE VIEW 解析入库（键=裸视图名小写，语句含完整 SELECT）",
+  JSON.stringify([...viewLib.keys()]),
+);
+check(extractTableNames(viewSql).join(",") === "wfl_workflow_node_vl", "extractTableNames 识别视图名");
+check(parseDdlColumns(viewSql).length === 0, "视图不误当 CREATE TABLE 解析列（结构视图为空）");
+check(ddlEntryName(viewSql) === "WFL_WORKFLOW_NODE_VL", "ddlEntryName 识别视图显示名", ddlEntryName(viewSql));
+const viewNote = `# DDL\n\n\`\`\`sql\n-- @tags: 粤海\n${viewSql}\n\`\`\`\n`;
+const mergedView = mergeDdlIntoNote("# DDL\n\n", viewSql, "", { tags: ["粤海"] });
+check(
+  mergedView.includes('CREATE VIEW "WFL_WORKFLOW_NODE_VL" AS') && mergedView.includes("-- @tags: 粤海"),
+  "视图可被收录合并进 DDL 笔记（带 @tags 行）",
+  mergedView.slice(0, 180),
+);
+const viewLocated = locateDdlEntry(viewNote, "wfl_workflow_node_vl", "", 0);
+check(
+  !!viewLocated && viewNote.slice(viewLocated.from, viewLocated.to).includes("USERENV('LANG');"),
+  "locateDdlEntry 能定位视图语句",
+  JSON.stringify(viewLocated),
+);
+const viewRemoved = removeDdlEntry(viewNote, "wfl_workflow_node_vl", "", 0);
+check(!!viewRemoved && !viewRemoved.text.includes("WFL_WORKFLOW_NODE_VL"), "removeDdlEntry 能删除视图条目");
+const replaceViewSql = 'CREATE OR REPLACE FORCE VIEW "V2" AS SELECT 1 AS X FROM DUAL;';
+check(
+  parseDdlTables(replaceViewSql).get("v2")?.at(-1)?.ddl.includes("SELECT 1 AS X"),
+  "CREATE OR REPLACE FORCE VIEW 也能收录",
+);
+check(parseDdlTables("CREATE OR REPLACE VIEW app_v AS SELECT 1;").has("app_v"), "CREATE OR REPLACE VIEW 收录");
+check(parseDdlTables("CREATE MATERIALIZED VIEW mv1 AS SELECT 1 X FROM DUAL;").has("mv1"), "CREATE MATERIALIZED VIEW 收录");
+check(
+  nextStatementBoundary("SELECT 1 FROM t\nCREATE VIEW v2 AS SELECT 2;", 0) === 16,
+  "无分号残段以 CREATE VIEW 行为硬边界",
+  String(nextStatementBoundary("SELECT 1 FROM t\nCREATE VIEW v2 AS SELECT 2;", 0)),
+);
+const bothLib = parseDdlTables("CREATE TABLE t1 (id int);\nCREATE VIEW v1 AS SELECT id FROM t1;");
+check(bothLib.has("t1") && bothLib.has("v1"), "表与视图混合收录均入库", JSON.stringify([...bothLib.keys()]));
+const mergeViewReplace = mergeDdlIntoNote(
+  viewNote,
+  'CREATE VIEW "WFL_WORKFLOW_NODE_VL" AS SELECT 9 AS X;',
+  "",
+  { tags: ["粤海"] },
+);
+check(
+  mergeViewReplace.includes("SELECT 9 AS X") && !mergeViewReplace.includes("FND_DESCRIPTIONS"),
+  "同名视图收录替换旧语句",
+);
+
+// ---------------------------------------------------------------- 已知名称高亮匹配（0.40.30）
+const knownTables = new Map([["known_table", []], ["alpha_long_name", []]]);
+const knownClasses = new Map([["KnownEntity", []]]);
+const knownRe = buildKnownNameRegex(knownTables, knownClasses);
+check(!!knownRe, "buildKnownNameRegex 有名称时非空");
+const knownParts = splitKnownNames("单据 `known_table`、KnownEntity 与 fresh_view_vl", knownRe);
+check(
+  knownParts.filter((p) => p.known).map((p) => p.text).join(",") === "known_table,KnownEntity",
+  "splitKnownNames 命中表名与实体名（大小写不敏感）",
+  JSON.stringify(knownParts),
+);
+check(
+  splitKnownNames("xknown_table known_table2 known_table. ok", knownRe)
+    .filter((p) => p.known)
+    .map((p) => p.text)
+    .join(",") === "known_table",
+  "词边界：前缀/后缀粘连不误标，点号后照样命中",
+);
+check(
+  knownParts.map((p) => p.text).join("") === "单据 `known_table`、KnownEntity 与 fresh_view_vl",
+  "splitKnownNames 拼接无损还原原文",
+);
+check(buildKnownNameRegex(new Map(), undefined) === null, "空库返回 null");
+const knownVersionBefore = knownNamesVersion();
+bumpKnownNamesVersion();
+check(knownNamesVersion() === knownVersionBefore + 1, "bumpKnownNamesVersion 递增");
+
+// ---------------------------------------------------------------- 文件树展开状态（0.40.30）
+const fakeStorage = (() => {
+  const data = new Map();
+  return {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => data.set(key, String(value)),
+  };
+})();
+check(Object.keys(loadTreeExpandMap(fakeStorage)).length === 0, "空存储加载空 map");
+let expMap = setDirExpanded({}, "H:/vault", "目录甲", false);
+expMap = setDirExpanded(expMap, "H:/vault", "附件目录", true);
+check(isTreeNodeExpanded(expMap, "H:/vault", "目录甲", true) === false, "显式收起覆盖默认展开");
+check(isTreeNodeExpanded(expMap, "H:/vault", "附件目录", false) === true, "显式展开覆盖默认收起");
+check(
+  isTreeNodeExpanded(expMap, "H:/vault", "目录乙", true) === true &&
+    isTreeNodeExpanded(expMap, "H:/vault", "不存在", false) === false,
+  "未记录目录回落默认",
+);
+check(isTreeNodeExpanded(expMap, "H:/other", "目录甲", true) === true, "按仓库隔离");
+check(setDirExpanded(expMap, "H:/vault", "目录甲", false) === expMap, "值未变返回原引用");
+saveTreeExpandMap(expMap, fakeStorage);
+const loadedExpand = loadTreeExpandMap(fakeStorage);
+check(
+  isTreeNodeExpanded(loadedExpand, "H:/vault", "目录甲", true) === false &&
+    isTreeNodeExpanded(loadedExpand, "H:/vault", "附件目录", false) === true,
+  "保存后加载恢复",
+);
+check(Object.keys(parseTreeExpandMap("not json")).length === 0, "非法 JSON 容错为空 map");
+check(Object.keys(parseTreeExpandMap('{"v":{"a":"x","b":true}}').v).join(",") === "b", "非法值被过滤");
 
 
 

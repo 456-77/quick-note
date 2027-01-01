@@ -164,7 +164,7 @@ export default function DdlDialog({
           ref={areaRef}
           className="ddl-textarea"
           placeholder={
-            "粘贴 CREATE TABLE 语句（可多条）或 Java 类源码，名称自动识别，例如：\n\nCREATE TABLE app_user (\n  id bigint NOT NULL,\n  ...\n) COMMENT '用户表';\n\npublic class AppUser { ... }"
+            "粘贴 CREATE TABLE / CREATE VIEW 语句（可多条）或 Java 类源码，名称自动识别，例如：\n\nCREATE TABLE app_user (\n  id bigint NOT NULL,\n  ...\n) COMMENT '用户表';\n\nCREATE [OR REPLACE] VIEW v_user AS SELECT ...;\n\npublic class AppUser { ... }"
           }
           value={draft}
           spellCheck={false}
@@ -221,8 +221,8 @@ export default function DdlDialog({
         <div className="quick-capture-help">
           <span>
             {tables.length + classes.length > 0
-              ? `识别到 ${tables.length} 张表、${classes.length} 个类：${[...tables, ...classes].slice(0, 6).join("、")}${tables.length + classes.length > 6 ? " …" : ""}`
-              : "等待 CREATE TABLE 语句或 Java 类定义…"}
+              ? `识别到 ${tables.length} 张表/视图、${classes.length} 个类：${[...tables, ...classes].slice(0, 6).join("、")}${tables.length + classes.length > 6 ? " …" : ""}`
+              : "等待 CREATE TABLE / CREATE VIEW 语句或 Java 类定义…"}
           </span>
           <span className="spacer" />
           <span>

@@ -43,6 +43,7 @@ import {
 import { renderEmbeddedNote } from "./embed.ts";
 import { openLightbox } from "./lightbox.ts";
 import { bracketRainbowMarks } from "./bracketRainbow.ts";
+import { buildKnownNameRegex, knownNamesVersion, splitKnownNames } from "./knownNames.ts";
 import { orderedListRenumberChanges, orderedListsAt } from "./codeEdit.ts";
 import { isMobile } from "./platform.ts";
 import { getSettings } from "./settings.ts";
@@ -252,14 +253,32 @@ function expandHighlights(runs: TextRun[]): TextRun[] {
   return touched ? out : runs;
 }
 
-/** 把文本段渲染进一个元素。 */
-function appendRuns(target: HTMLElement, runs: TextRun[]): void {
+/** 把文本段渲染进一个元素。knownRe（0.40.30）：表格单元格里给已收录的 DDL 表名 /
+ *  Java 实体名套 `.qn-ddl-known`（与正文 ddlMark 同一套名称正则；表格是 widget 自建
+ *  DOM，CM 的 mark 装饰进不来）。 */
+function appendRuns(target: HTMLElement, runs: TextRun[], knownRe: RegExp | null = null): void {
+  const appendKnown = (parent: Node, text: string): void => {
+    if (!knownRe) {
+      parent.appendChild(document.createTextNode(text));
+      return;
+    }
+    for (const part of splitKnownNames(text, knownRe)) {
+      if (part.known) {
+        const span = document.createElement("span");
+        span.className = "qn-ddl-known";
+        span.textContent = part.text;
+        parent.appendChild(span);
+      } else if (part.text) {
+        parent.appendChild(document.createTextNode(part.text));
+      }
+    }
+  };
   for (const run of runs) {
     // 12-16 需求：表格单元格内换行（Shift+Enter）在源码里存 `<br>`，渲染态断行
     if (!run.code && !run.link && /<br\s*\/?>/i.test(run.text)) {
       run.text.split(/<br\s*\/?>/i).forEach((part, index) => {
         if (index > 0) target.appendChild(document.createElement("br"));
-        if (part) appendRuns(target, [{ ...run, text: part }]);
+        if (part) appendRuns(target, [{ ...run, text: part }], knownRe);
       });
       continue;
     }
@@ -267,10 +286,9 @@ function appendRuns(target: HTMLElement, runs: TextRun[]): void {
     if (run.code) {
       const code = document.createElement("code");
       code.className = "cm-lp-code";
-      code.textContent = run.text;
+      appendKnown(code, run.text);
       node = code;
-    } else if (run.link) {
-      const link = document.createElement("span");
+    } else if (run.link) {      const link = document.createElement("span");
       link.className = "cm-lp-link";
       link.textContent = run.text;
       // 0.39.32：表格单元格里的链接也要能点开——目标写进属性，App 的
@@ -281,7 +299,9 @@ function appendRuns(target: HTMLElement, runs: TextRun[]): void {
       }
       node = link;
     } else {
-      node = document.createTextNode(run.text);
+      const frag = document.createDocumentFragment();
+      appendKnown(frag, run.text);
+      node = frag;
     }
 
     if (run.strike) {
@@ -307,6 +327,21 @@ function appendRuns(target: HTMLElement, runs: TextRun[]): void {
     }
     target.appendChild(node);
   }
+}
+
+/** 当前编辑器状态的已知名称正则（表格渲染/单元格恢复渲染态共用）。 */
+function knownReFor(view: EditorView): RegExp | null {
+  const ctx = view.state.facet(livePreviewContext);
+  return buildKnownNameRegex(ctx.ddlTables, ctx.javaClasses);
+}
+
+/** 单元格是否有行内样式渲染出的子元素（排除 0.40.30 的已知名称高亮 span，
+ *  它只是纯文本着色，不代表源码里带 `code`/`**` 等标记）。 */
+function hasRenderedInline(cell: HTMLElement): boolean {
+  for (const child of cell.children) {
+    if (!child.classList.contains("qn-ddl-known")) return true;
+  }
+  return false;
 }
 
 /**
@@ -1596,6 +1631,8 @@ class TableWidget extends WidgetType {
   readonly hl: RegExp | null;
   /** eq 比较键：正则实例不便直接比较，用 source+flags 串代替。 */
   readonly hlKey: string;
+  /** 已知名称库版本（0.40.30）：DDL/实体库更新后重建表格 DOM 以刷新表名高亮。 */
+  readonly knownVersion: number;
 
   /**
    * 未测量时的估算高度（12-17 反馈「向上滚动跳到开头」）：CM6 对块级 widget
@@ -1614,6 +1651,7 @@ class TableWidget extends WidgetType {
     from: number,
     to: number,
     hl: RegExp | null = null,
+    knownVersion = 0,
   ) {
     super();
     this.rows = rows;
@@ -1623,6 +1661,7 @@ class TableWidget extends WidgetType {
     this.to = to;
     this.hl = hl;
     this.hlKey = hl ? `${hl.source}\u0000${hl.flags}` : "";
+    this.knownVersion = knownVersion;
   }
 
   eq(other: TableWidget) {
@@ -1630,6 +1669,7 @@ class TableWidget extends WidgetType {
       other.from === this.from &&
       other.to === this.to &&
       other.hlKey === this.hlKey &&
+      other.knownVersion === this.knownVersion &&
       JSON.stringify(other.rows) === JSON.stringify(this.rows) &&
       JSON.stringify(other.align) === JSON.stringify(this.align) &&
       JSON.stringify(other.rawRows) === JSON.stringify(this.rawRows)
@@ -1639,6 +1679,10 @@ class TableWidget extends WidgetType {
   toDOM(view: EditorView) {
     const wrap = document.createElement("div");
     wrap.className = "cm-lp-tablewrap";
+    // 0.40.30：表格单元格是 widget 自建 DOM，CM 的 mark 装饰进不来——渲染时直接按
+    // 当前 DDL/Java 实体库给已收录名称套 .qn-ddl-known（库更新时 knownVersion 变、
+    // eq 判不等重建 DOM 刷新高亮）。
+    const knownRe = knownReFor(view);
     // 0.33.1 用户反馈：阅读态点表格会进源码+弹表格工具栏——阅读态（移动端
     // 默认）整张表是纯展示：单元格不可编辑、无＋行/＋列、点击不进结构菜单，
     // 但保留原生文字选择（复制仍可用）
@@ -1664,7 +1708,7 @@ class TableWidget extends WidgetType {
       for (let index = 0; index < columnCount; index += 1) {
         const el = document.createElement(cellTag);
         const runs = cells[index];
-        if (runs) appendRuns(el, runs);
+        if (runs) appendRuns(el, runs, knownRe);
         if (runs && this.hl) applySearchHighlight(el, this.hl);
         const align = this.align[index];
         if (align) el.style.textAlign = align;
@@ -2233,7 +2277,7 @@ function attachCellEvents(view: EditorView, wrap: HTMLElement, cell: HTMLElement
     // 含行内样式的单元格（`code`、**粗体** 等被渲染成了元素）先切到**原文**编辑：
     // 直接以渲染态的 innerText 写回会把 `` ` `` / `**` 丢掉（等于静默破坏语法）。
     // 纯文本单元格 raw 与显示一致，交换是无感的。
-    if (cell.children.length > 0 && cell.dataset.raw) {
+    if (hasRenderedInline(cell) && cell.dataset.raw) {
       // 记录光标在显示文本中的偏移，切原文后按偏移落位（近似映射）
       let offset = 0;
       const sel = window.getSelection();
@@ -2340,7 +2384,7 @@ function attachCellEvents(view: EditorView, wrap: HTMLElement, cell: HTMLElement
         const runs = cellRuns.get(cell);
         if (runs) {
           cell.textContent = "";
-          appendRuns(cell, runs);
+          appendRuns(cell, runs, knownReFor(view));
         } else {
           cell.innerText = cell.dataset.orig;
         }
@@ -2585,9 +2629,9 @@ function commitCellEdit(view: EditorView, wrap: HTMLElement, cell: HTMLElement):
     // 切到原文编辑后没改就失焦：把渲染态恢复回来，否则格子会一直停在
     // `**粗体**` 这样的源码显示（widget 不重建，没人替它换回去）。
     const runs = cellRuns.get(cell);
-    if (runs && (cell.children.length === 0 || cell.dataset.rawMode === "1")) {
+    if (runs && (!hasRenderedInline(cell) || cell.dataset.rawMode === "1")) {
       cell.textContent = "";
-      appendRuns(cell, runs);
+      appendRuns(cell, runs, knownReFor(view));
     }
     delete cell.dataset.rawMode;
     return; // 没改：不动文档，widget 也就不用重建
@@ -4725,6 +4769,7 @@ export function computeBlockDecorations(state: EditorState): DecorationSet {
             node.from,
             node.to,
             tableSearchHighlight(),
+            knownNamesVersion(),
           ),
           block: true,
         }).range(from, to),

@@ -4384,7 +4384,7 @@ export default function App() {
         messages.push(await saveJavaStatements(ddlText, project, tags, mode));
       }
       if (messages.length === 0) {
-        throw new Error("没有识别到 CREATE TABLE 语句或 Java 类定义");
+        throw new Error("没有识别到 CREATE TABLE / CREATE VIEW 语句或 Java 类定义");
       }
       return messages.join("；");
     },
@@ -10709,6 +10709,7 @@ export default function App() {
     side: TabSide = "left",
   ) => (
     <FileTree
+      vault={vault}
       entries={entries}
       activePath={current?.path ?? null}
       filter={treeFilter}

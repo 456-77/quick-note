@@ -52,10 +52,22 @@
  */
 const IDENT = "(?:`[^`]+`|\"[^\"]+\"|\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$#]*)";
 const QUALIFIED_NAME = `${IDENT}(?:\\s*\\.\\s*${IDENT})*`;
-const CREATE_HEAD = `create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(${QUALIFIED_NAME})`;
+/**
+ * CREATE 语句可选修饰词（0.40.30：支持 CREATE VIEW 收录——用户 01-01 需求
+ * 「关于视图也要支持添加」）：`CREATE [OR REPLACE] [FORCE|MATERIALIZED|GLOBAL
+ * TEMPORARY|EDITIONABLE|…] TABLE|VIEW <name>`。
+ */
+const CREATE_MOD =
+  "(?:(?:or\\s+(?:replace|alter)|global\\s+temporary|temporary|temp|materialized|force|noforce|editioning|editionable|noneditionable|recursive)\\s+)*";
+const CREATE_HEAD = `create\\s+${CREATE_MOD}(?:table|view)\\s+(?:if\\s+not\\s+exists\\s+)?(${QUALIFIED_NAME})`;
 const CREATE_RE = new RegExp(CREATE_HEAD, "gi");
-/** 非全局版（表名反查显示名用；CREATE_RE 带 g 有 lastIndex 状态）。 */
+/** 非全局版（表名/视图名反查显示名用；CREATE_RE 带 g 有 lastIndex 状态）。 */
 const CREATE_ONE = new RegExp(CREATE_HEAD, "i");
+/** 仅 CREATE TABLE（结构解析用 CREATE TABLE 的括号体；视图没有列定义括号体）。 */
+const CREATE_TABLE_ONE = new RegExp(
+  `create\\s+(?:(?:global\\s+temporary|temporary|temp)\\s+)?table\\s+(?:if\\s+not\\s+exists\\s+)?(${QUALIFIED_NAME})`,
+  "i",
+);
 
 /** 限定名 → 各段（去包裹符、trim；空段丢弃）。 */
 function splitDdlName(raw: string): string[] {
@@ -605,7 +617,7 @@ export function parseDdlTables(text: string): DdlLibrary {
   return out;
 }
 
-const CREATE_LINE_RE = /^create\s+table\b/i;
+const CREATE_LINE_RE = new RegExp(`^create\\s+${CREATE_MOD}(?:table|view)\\b`, "i");
 
 /**
  * 语句的「硬边界」：从 from 起找最早的**围栏行**（``` 开头）或**下一条
@@ -642,7 +654,7 @@ export function nextStatementBoundary(text: string, from: number): number {
         continue;
       }
       if (ch === "`" && text.startsWith("```", i)) return i - lead;
-      if (CREATE_LINE_RE.test(text.slice(i, i + 32))) return i - lead;
+      if (CREATE_LINE_RE.test(text.slice(i, i + 96))) return i - lead;
       // 0.39 元数据行也是硬边界：上一条无分号的残段不能把下一条的 `@tags`/
       // `@time` 吞进自己的语句体（否则悬浮编辑保存会把注释行复制一份）
       if (/^(?:--|\/\/)[ \t]*@(?:tags|time)\b/.test(text.slice(i, i + 32))) return i - lead;
@@ -846,7 +858,7 @@ function tableAt(table: string, flags: string): RegExp {
     // 必须是边界——旧正则的包裹符可选，`ids_task` 会匹配到 `` `ids_task_itf` ``
     // 的前缀，改标签/定位/删除都落到**另一张表**上（那张表恰好有 @tags 时，
     // 面板回「这条语句已经有这些标签了」，可当前行仍然无标签）。
-    `create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?${schema}${wrapped}(?![A-Za-z0-9_$#.])`,
+    `create\\s+${CREATE_MOD}(?:table|view)\\s+(?:if\\s+not\\s+exists\\s+)?${schema}${wrapped}(?![A-Za-z0-9_$#.])`,
     flags,
   );
 }
@@ -1231,7 +1243,7 @@ function bareColumnKey(raw: string): string {
 
 /** CREATE TABLE 的括号体（括号平衡，跳过字符串/引号标识符/注释）；没有返回 null。 */
 function createTableBody(ddl: string): string | null {
-  const head = CREATE_ONE.exec(ddl);
+  const head = CREATE_TABLE_ONE.exec(ddl);
   if (!head) return null;
   let open = head.index + head[0].length;
   const n = ddl.length;

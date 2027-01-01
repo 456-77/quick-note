@@ -1,8 +1,9 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import type { EntryMeta } from "../lib/api";
 import { fileKindOf } from "../lib/fileTypes";
 import { compareFileNames } from "../lib/fileNameSort";
+import { loadTreeExpandMap, saveTreeExpandMap, setDirExpanded, type TreeExpandMap } from "../lib/treeExpand";
 import {
   IconBriefcase,
   IconChevronDown,
@@ -64,6 +65,9 @@ const compareByDatePrefix = (a: string, b: string): number => {
 };
 
 export type LeftView = "files" | "favorites" | "working" | "drafts" | "recents";
+
+/** 空桶常量：目录展开状态 map 里不存在该仓库时的稳定引用。 */
+const EMPTY_EXPANDED_DIRS: Record<string, boolean> = {};
 
 /** 树内拖拽的 MIME 标记：dragover 时靠它区分「树内拖拽」与外部拖放。 */
 export const TREE_DRAG_MIME = "application/x-quicknote-tree-entry";
@@ -402,6 +406,8 @@ function Node({
   onReveal,
   onMoveEntry,
   onCopyEntry,
+  expandedDirs,
+  onToggleDir,
 }: {
   node: TreeNode;
   depth: number;
@@ -420,16 +426,22 @@ function Node({
   /** 树内拖拽落点：普通拖 = 移动（剪切），Ctrl+拖 = 复制。 */
   onMoveEntry: (path: string, destDir: string) => void;
   onCopyEntry: (path: string, destDir: string) => void;
+  /** 目录展开状态（0.40.30 持久化）：用户显式记录优先，否则默认 hasNotes。 */
+  expandedDirs: Record<string, boolean>;
+  onToggleDir: (path: string, next: boolean) => void;
 }) {
   // 默认只展开"子树里有笔记"的目录：只放附件的目录（例如装满图片的 image/）
   // 若默认展开，会把侧栏刷满与笔记无关的条目。
-  const [expanded, setExpanded] = useState(node.hasNotes);
+  // 0.40.30：展开/收起状态由 FileTree 统一持久化（onToggleDir），这里只留
+  // 「定位当前文件」临时展开的 revealed 标记。
+  const [revealed, setRevealed] = useState(false);
+  const expanded = revealed || (expandedDirs[node.path] ?? node.hasNotes);
   // 0.34.6「定位当前文件」：目标在子树里就沿途展开（挂载时 effect 必跑，
   // 父层展开渲染出子层后，子层的 effect 接力，几轮内收敛到目标）
   const reveal = useContext(RevealContext);
   useEffect(() => {
     if (!reveal) return;
-    if (reveal.path.startsWith(`${node.path}/`)) setExpanded(true);
+    if (reveal.path.startsWith(`${node.path}/`)) setRevealed(true);
   }, [reveal, node.path]);
   /** 是不是正在被拖悬的落点：高亮提示松手就落到这里。 */
   const [dropActive, setDropActive] = useState(false);
@@ -489,9 +501,10 @@ function Node({
               onReveal(node.path);
               return;
             }
-            // 点击即选中（作为粘贴目标），同时切换展开
+            // 点击即选中（作为粘贴目标），同时切换展开（持久化记录）
             onSelectPath(node.path);
-            setExpanded((value) => !value);
+            setRevealed(false);
+            onToggleDir(node.path, !expanded);
           }}
           title={`${node.path}（点击选中为粘贴目标 · Alt+点击在资源管理器中定位）`}
           {...contextProps}
@@ -521,6 +534,8 @@ function Node({
                 onReveal={onReveal}
                 onMoveEntry={onMoveEntry}
                 onCopyEntry={onCopyEntry}
+                expandedDirs={expandedDirs}
+                onToggleDir={onToggleDir}
               />
             ))}
           </div>
@@ -582,6 +597,7 @@ function Node({
 }
 
 export default function FileTree({
+  vault,
   entries,
   activePath,
   filter,
@@ -652,7 +668,24 @@ export default function FileTree({
   onBlankContext?: (event: ReactMouseEvent) => void;
   /** 「定位当前文件」请求（0.34.6）：App 的按钮发起，见 TreeReveal。 */
   reveal?: TreeReveal | null;
+  /** 当前仓库路径（0.40.30：目录展开状态按仓库持久化到 localStorage）。 */
+  vault?: string | null;
 }) {
+  // 0.40.30（01-01 反馈「知识库的文件树伸缩状态能不能记录呀」）：目录展开/
+  // 收起按仓库记进 localStorage，重开应用/切换视图后保持；没记录过的目录仍按
+  // 默认 hasNotes 决定。
+  const [expandMap, setExpandMap] = useState<TreeExpandMap>(() => loadTreeExpandMap());
+  useEffect(() => {
+    saveTreeExpandMap(expandMap);
+  }, [expandMap]);
+  const expandVault = vault ?? "";
+  const expandedDirs = expandMap[expandVault] ?? EMPTY_EXPANDED_DIRS;
+  const toggleDir = useCallback(
+    (path: string, next: boolean) => {
+      setExpandMap((prev) => setDirExpanded(prev, expandVault, path, next));
+    },
+    [expandVault],
+  );
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
   const tree = useMemo(() => {
     let visible = hiddenDirs && hiddenDirs.size > 0
@@ -1081,6 +1114,8 @@ export default function FileTree({
           onReveal={onReveal}
           onMoveEntry={onMoveEntry}
           onCopyEntry={onCopyEntry}
+          expandedDirs={expandedDirs}
+          onToggleDir={toggleDir}
         />
       ))}
     </div>

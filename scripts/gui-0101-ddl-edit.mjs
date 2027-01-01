@@ -1,7 +1,7 @@
 // GUI 回归（0.40.29，01-01 需求「ddl 这个结构表添加编辑功能」）：
 //   DDL 悬浮弹窗的「结构」视图可编辑：
-//   - 点击单元格就地编辑列名/类型/默认值/注释（Enter/失焦提交、Esc 取消、重复列名/空类型拦截）
-//   - 点击可空切换 YES/NO（主键列锁定 NO）；点击钥匙切换主键（幽灵钥匙可点）
+//   - 双击单元格就地编辑列名/类型/默认值/注释（单击不触发修改；Enter/失焦提交、Esc 取消、重复列名/空类型拦截）
+//   - 双击可空切换 YES/NO（单击不切换；主键列锁定 NO）；单击钥匙切换主键（幽灵钥匙可点）
 //   - 工具条「＋ 添加列」（新列半截自动进入改名）、行尾 ✕ 删除列
 //   - 改动写回 DDL 文本（列定义 / 表级 PRIMARY KEY / COMMENT ON COLUMN），点「保存」落盘，
 //     重新打开结构视图仍保持修改后的内容
@@ -235,6 +235,20 @@ const clickInRow = async (name, selector) =>
     })()`,
   );
 
+const dblclickInRow = async (name, selector) =>
+  evaluate(
+    `(() => {
+      const tip = document.getElementById("qn-ddl-cell-tip");
+      if (!tip) return "no-tip";
+      const tr = [...tip.querySelectorAll(".qn-ddl-tip-coltable tbody tr")].find((r) => r.dataset.colName === ${JSON.stringify(name)});
+      if (!tr) return "no-row";
+      const el = tr.querySelector(${JSON.stringify(selector)});
+      if (!el) return "no-el";
+      el.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      return "ok";
+    })()`,
+  );
+
 const finishEdit = async (key, text) =>
   evaluate(
     `(() => {
@@ -247,7 +261,7 @@ const finishEdit = async (key, text) =>
   );
 
 const editCell = async (name, selector, text, key = "Enter") => {
-  await clickInRow(name, selector);
+  await dblclickInRow(name, selector);
   const hasInput = await waitFor(`!!document.querySelector("#qn-ddl-cell-tip .qn-ddl-col-edit")`, 1500);
   if (!hasInput) return "no-input";
   return finishEdit(key, text);
@@ -259,7 +273,7 @@ const switchMode = async (mode) => {
 };
 
 const clickPk = (name) => clickInRow(name, ".qn-ddl-pk-btn");
-const clickNull = (name) => clickInRow(name, ".qn-ddl-col-nullbtn");
+const clickNull = (name) => dblclickInRow(name, ".qn-ddl-col-nullbtn");
 const clickDel = (name) => clickInRow(name, ".qn-ddl-col-del");
 
 try {
@@ -307,6 +321,20 @@ try {
   check(!!rowOf(st, "EMPLOYEE_ID")?.ghost && !rowOf(st, "EMPLOYEE_ID")?.pk, "非主键列显示幽灵钥匙（可点击设为主键）");
   check(rowOf(st, "HISTORY_ID")?.nullDisabled === true && rowOf(st, "EMPLOYEE_ID")?.nullDisabled === false, "主键列可空按钮锁定、普通列可点击");
 
+  // 单击不触发修改：文本单元格不进入编辑、可空按钮不切换
+  await clickInRow("DESCRIPTION", "td.qn-ddl-col-type");
+  await sleep(150);
+  st = await colState();
+  check(!st?.editing, "单击类型单元格不进入编辑（单击不触发修改）", JSON.stringify(st?.editing));
+  await clickInRow("DESCRIPTION", ".qn-ddl-col-name-text");
+  await sleep(120);
+  st = await colState();
+  check(!st?.editing, "单击列名不进入编辑");
+  await clickInRow("EMPLOYEE_ID", ".qn-ddl-col-nullbtn");
+  await sleep(150);
+  st = await colState();
+  check(rowOf(st, "EMPLOYEE_ID")?.cells[3] === "YES", "单击可空按钮不切换 YES/NO", JSON.stringify(rowOf(st, "EMPLOYEE_ID")?.cells));
+
   // ============================================== B 编辑类型 / 列名 / 校验 / Esc
   let res = await editCell("DESCRIPTION", "td.qn-ddl-col-type", "VARCHAR2(4000)");
   await sleep(160);
@@ -329,7 +357,7 @@ try {
   await switchMode("cols");
 
   // Esc 取消
-  await clickInRow("DESCRIPTION", ".qn-ddl-col-name-text");
+  await dblclickInRow("DESCRIPTION", ".qn-ddl-col-name-text");
   await waitFor(`!!document.querySelector("#qn-ddl-cell-tip .qn-ddl-col-edit")`, 1500);
   await finishEdit("Escape", "SHOULD_NOT_SAVE");
   await sleep(140);
@@ -337,7 +365,7 @@ try {
   check(!!rowOf(st, "DESCRIPTION") && !rowOf(st, "SHOULD_NOT_SAVE") && !st?.editing, "Esc 取消编辑不改列名");
 
   // 重复列名 / 空类型
-  await clickInRow("DESCRIPTION", ".qn-ddl-col-name-text");
+  await dblclickInRow("DESCRIPTION", ".qn-ddl-col-name-text");
   await waitFor(`!!document.querySelector("#qn-ddl-cell-tip .qn-ddl-col-edit")`, 1500);
   await finishEdit("Enter", "EMP_NO");
   await sleep(140);
@@ -349,7 +377,7 @@ try {
   check(rowOf(st, "DESCRIPTION")?.cells[2] === "VARCHAR2(4000)" && st?.message.includes("类型不能为空"), "空类型被拦截并报错", st?.message);
 
   // ============================================== C 默认值编辑
-  await clickInRow("CREATION_DATE", "td.qn-ddl-col-default");
+  await dblclickInRow("CREATION_DATE", "td.qn-ddl-col-default");
   await waitFor(`!!document.querySelector("#qn-ddl-cell-tip .qn-ddl-col-edit")`, 1500);
   st = await colState();
   check(st?.editing?.value === "sysdate", "默认值编辑框带出原值 sysdate", JSON.stringify(st?.editing));
@@ -396,7 +424,7 @@ try {
   check(!!st && !st.ddlValue.includes("\"DOCUMENT_TYPE\" IS '单据类型'"), "DDL 文本移除该列 COMMENT ON COLUMN 语句");
   await switchMode("cols");
 
-  await clickInRow("EMP_NO", "td.qn-ddl-col-comment");
+  await dblclickInRow("EMP_NO", "td.qn-ddl-col-comment");
   await waitFor(`!!document.querySelector("#qn-ddl-cell-tip .qn-ddl-col-edit")`, 1500);
   await finishEdit("Escape", "不该保存");
   await sleep(140);
@@ -407,7 +435,7 @@ try {
   await clickNull("EMP_NO");
   await sleep(140);
   st = await colState();
-  check(rowOf(st, "EMP_NO")?.cells[3] === "NO" && st?.message.includes("NOT NULL"), "点击可空：YES → NO（提示 NOT NULL）", `${rowOf(st, "EMP_NO")?.cells[3]} / ${st?.message}`);
+  check(rowOf(st, "EMP_NO")?.cells[3] === "NO" && st?.message.includes("NOT NULL"), "双击可空：YES → NO（提示 NOT NULL）", `${rowOf(st, "EMP_NO")?.cells[3]} / ${st?.message}`);
   await switchMode("ddl");
   st = await colState();
   check(!!st && st.ddlValue.includes('"EMP_NO" NUMBER NOT NULL ENABLE,'), "DDL 文本写入 NOT NULL ENABLE（沿用 Oracle 风格）");
@@ -415,7 +443,7 @@ try {
   await clickNull("EMP_NO");
   await sleep(140);
   st = await colState();
-  check(rowOf(st, "EMP_NO")?.cells[3] === "YES", "再点可空：NO → YES");
+  check(rowOf(st, "EMP_NO")?.cells[3] === "YES", "再双击可空：NO → YES");
   await switchMode("ddl");
   st = await colState();
   check(!!st && st.ddlValue.includes('"EMP_NO" NUMBER,'), "DDL 文本移除 NOT NULL");

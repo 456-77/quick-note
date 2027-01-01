@@ -1151,7 +1151,7 @@ export default function LibraryManagerDialog({
               {activeLib === "ddl" ? "库里还没有建表语句" : "库里还没有实体类"}
             </p>
             <p className="cm-empty-hint">
-              用「收录语句」弹窗（默认 Ctrl+Alt+J）粘贴 CREATE TABLE 或 Java
+              用「收录语句」弹窗（默认 Ctrl+Alt+J）粘贴 CREATE TABLE / CREATE VIEW 或 Java
               类源码即可收录，收录后可在笔记里悬浮查看。
             </p>
             <button type="button" className="cm-btn cm-btn-primary" onClick={() => onOpenNote(activeLib)}>

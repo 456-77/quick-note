@@ -1193,9 +1193,10 @@ function buildColumnView(getDdl: () => string, options?: ColumnViewOptions): Col
       nameText.className = `qn-ddl-col-name-text${editable ? " is-editable" : ""}`;
       nameText.textContent = col.name;
       if (editable) {
-        nameText.title = "点击编辑列名";
+        nameText.title = "双击编辑列名";
         nameText.addEventListener("mousedown", (event) => event.stopPropagation());
-        nameText.addEventListener("click", (event) => {
+        nameTd.addEventListener("dblclick", (event) => {
+          if ((event.target as HTMLElement).closest(".qn-ddl-pk-btn")) return;
           event.stopPropagation();
           startCellEdit(nameTd, rowIndex, "name");
         });
@@ -1208,9 +1209,9 @@ function buildColumnView(getDdl: () => string, options?: ColumnViewOptions): Col
       const typeTd = cell(col.type, "qn-ddl-col-type");
       if (editable) {
         typeTd.classList.add("is-editable");
-        typeTd.title = "点击编辑类型";
+        typeTd.title = "双击编辑类型";
         typeTd.addEventListener("mousedown", (event) => event.stopPropagation());
-        typeTd.addEventListener("click", (event) => {
+        typeTd.addEventListener("dblclick", (event) => {
           event.stopPropagation();
           startCellEdit(typeTd, rowIndex, "type");
         });
@@ -1227,11 +1228,11 @@ function buildColumnView(getDdl: () => string, options?: ColumnViewOptions): Col
         btn.title = col.primaryKey
           ? "主键列不可为空，请先取消主键"
           : col.nullable
-            ? "点击设为 NOT NULL"
-            : "点击设为可空";
+            ? "双击设为 NOT NULL"
+            : "双击设为可空";
         if (col.primaryKey) btn.disabled = true;
         btn.addEventListener("mousedown", (event) => event.stopPropagation());
-        btn.addEventListener("click", (event) => {
+        btn.addEventListener("dblclick", (event) => {
           event.stopPropagation();
           toggleNullable(rowIndex);
         });
@@ -1245,9 +1246,9 @@ function buildColumnView(getDdl: () => string, options?: ColumnViewOptions): Col
       if (col.defaultValue) def.title = col.defaultValue;
       if (editable) {
         def.classList.add("is-editable");
-        def.title = col.defaultValue ? `${col.defaultValue}（点击编辑）` : "点击设置默认值";
+        def.title = col.defaultValue ? `${col.defaultValue}（双击编辑）` : "双击设置默认值";
         def.addEventListener("mousedown", (event) => event.stopPropagation());
-        def.addEventListener("click", (event) => {
+        def.addEventListener("dblclick", (event) => {
           event.stopPropagation();
           startCellEdit(def, rowIndex, "defaultValue");
         });
@@ -1258,9 +1259,9 @@ function buildColumnView(getDdl: () => string, options?: ColumnViewOptions): Col
       if (col.comment) cmt.title = col.comment;
       if (editable) {
         cmt.classList.add("is-editable");
-        cmt.title = col.comment ? `${col.comment}（点击编辑）` : "点击添加注释";
+        cmt.title = col.comment ? `${col.comment}（双击编辑）` : "双击添加注释";
         cmt.addEventListener("mousedown", (event) => event.stopPropagation());
-        cmt.addEventListener("click", (event) => {
+        cmt.addEventListener("dblclick", (event) => {
           event.stopPropagation();
           startCellEdit(cmt, rowIndex, "comment");
         });

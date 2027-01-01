@@ -3429,7 +3429,7 @@ dependencies = [
 
 [[package]]
 name = "quick-note"
-version = "0.40.29"
+version = "0.40.30"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
