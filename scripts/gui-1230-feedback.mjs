@@ -326,7 +326,7 @@ try {
   st = await colState();
   check(st.modes[1].on && !st.modes[0].on, "点击「结构」切换激活态");
   check(st.colsVisible && !st.inputVisible, "结构视图显示、DDL 编辑区隐藏");
-  check(JSON.stringify(st.heads) === JSON.stringify(["#", "列名", "类型", "可空", "默认值", "注释"]), "表头列： # / 列名 / 类型 / 可空 / 默认值 / 注释", JSON.stringify(st.heads));
+  check(JSON.stringify(st.heads) === JSON.stringify(["#", "列名", "类型", "可空", "默认值", "注释", "操作"]), "表头列： # / 列名 / 类型 / 可空 / 默认值 / 注释 / 操作（0.40.29 起可编辑）", JSON.stringify(st.heads));
   check(st.rows.length === 12, "解析出 12 列", String(st.rows.length));
   check(st.colsCount === "12 个字段", "计数显示 12 个字段", st.colsCount);
   const history = st.rows[0];

@@ -15980,6 +15980,124 @@ html.qn-style-bluetopaz .editor-host .qn-ddl-known .cm-lp-code {
   max-width: 320px;
 }
 
+/* 结构视图编辑（0.40.29）：单元格点击编辑 / 可空切换 / 主键钥匙 / 删列 / 加列 */
+.qn-ddl-tip-cols.is-editable .qn-ddl-tip-coltable td.is-editable {
+  cursor: text;
+}
+
+.qn-ddl-tip-cols.is-editable .qn-ddl-tip-coltable td.is-editable:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.qn-ddl-col-name-text.is-editable:hover {
+  color: var(--accent);
+}
+
+.qn-ddl-pk-wrap svg {
+  display: block;
+}
+
+.qn-ddl-pk-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.qn-ddl-pk-btn.is-off {
+  color: var(--text-faint);
+  opacity: 0.35;
+}
+
+.qn-ddl-pk-btn.is-off:hover {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.qn-ddl-tip-coltable td.qn-ddl-col-act,
+.qn-ddl-tip-coltable th.qn-ddl-col-act {
+  width: 34px;
+  text-align: center;
+  padding-left: 4px;
+  padding-right: 6px;
+}
+
+.qn-ddl-col-del {
+  padding: 0 3px;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.qn-ddl-col-del:hover {
+  color: var(--danger);
+}
+
+.qn-ddl-col-nullbtn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.qn-ddl-col-nullbtn:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.qn-ddl-col-nullbtn.is-locked {
+  cursor: not-allowed;
+  opacity: 0.85;
+}
+
+.qn-ddl-tip-coltable td.is-editing {
+  padding: 2px 4px;
+}
+
+.qn-ddl-col-edit {
+  width: 100%;
+  min-width: 72px;
+  box-sizing: border-box;
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  outline: none;
+}
+
+.qn-ddl-col-type .qn-ddl-col-edit,
+.qn-ddl-col-default .qn-ddl-col-edit {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.qn-ddl-col-add {
+  flex: none;
+  padding: 2px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.qn-ddl-col-add:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
 .qn-ddl-col-emptyrow {
   text-align: center;
   color: var(--text-faint);

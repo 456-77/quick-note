@@ -22,6 +22,7 @@
  */
 
 import { parseDdlColumns, parseDdlTables, tableCommentOf, tokenizeSql, type DdlColumn, type DdlEntry } from "./ddl.ts";
+import { applyDdlColumnDiff, suggestNewDdlColumn } from "./ddlEdit.ts";
 import { parseClassLibrary, classCommentOf, tokenizeJava } from "./javaEntity.ts";
 import { normalizeTagName } from "./tags.ts";
 
@@ -724,7 +725,23 @@ export function buildDdlTipDom(
 
   body.append(hl, input);
   if (lang === "sql") {
-    const cv = buildColumnView(() => input.value);
+    // 0.40.29（01-01 需求「ddl 这个结构表添加编辑功能」）：结构视图可编辑——
+    // 改列名/类型/可空/默认值/注释、增删列、切换主键；改动经 applyDdlColumnDiff
+    // 写回 textarea 的 DDL 文本，点「保存」落盘（与 DDL 视图同一条保存通道）
+    const cv = buildColumnView(() => input.value, {
+      editable: true,
+      detach: detachToBody,
+      onApply: (nextDdl) => {
+        input.value = nextDdl;
+        computeHits();
+        refreshHl();
+        syncHitInfo();
+      },
+      notify: (text, isError) => {
+        message.className = `qn-ddl-tip-message${isError ? " is-error" : ""}`;
+        message.textContent = text;
+      },
+    });
     colView = cv;
     cv.el.style.display = "none";
     body.appendChild(cv.el);
@@ -748,13 +765,29 @@ export function buildDdlTipDom(
   return dom;
 }
 
-// ---------------------------------------------------------------- 表结构视图（0.40.23）
+// ---------------------------------------------------------------- 表结构视图（0.40.23 / 可编辑 0.40.29）
 
 /** 主键列名前的钥匙图标（常量 SVG，不含任何用户输入）。 */
 const PK_ICON_SVG =
   '<svg class="qn-ddl-pk-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="4.5" cy="8.5" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7.5 8.5h7M11.6 8.5v2.4M14 8.5v1.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 
+/** 非主键行的幽灵钥匙图标（可点击设为主键；刻意不带 qn-ddl-pk-icon 类，主键标记靠它区分）。 */
+const PK_GHOST_SVG =
+  '<svg class="qn-ddl-pk-ghost" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="4.5" cy="8.5" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7.5 8.5h7M11.6 8.5v2.4M14 8.5v1.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+
 type ColumnSortKey = "name" | "type" | "nullable" | "defaultValue" | "comment";
+type ColumnEditField = "name" | "type" | "defaultValue" | "comment";
+
+interface ColumnViewOptions {
+  /** 可编辑（有保存通道时才开）：单元格点击编辑 / 增删列 / 切换主键。 */
+  editable?: boolean;
+  /** 结构编辑产生的新 DDL（调用方写回 textarea / 刷新着色）。 */
+  onApply?: (nextDdl: string) => void;
+  /** 弹窗顶部消息提示（error=true 显示错误色）。 */
+  notify?: (text: string, error?: boolean) => void;
+  /** 点击单元格进入编辑前把弹窗脱管钉死（防 CM 收卡；真实点击由根 mousedown 捕获兜底，合成点击也走这里）。 */
+  detach?: () => void;
+}
 
 interface ColumnView {
   el: HTMLElement;
@@ -767,10 +800,17 @@ interface ColumnView {
  * 可空 / 默认值 / 注释）；主键列名前带钥匙图标，点击表头切换升/降序。
  * 数据源是 getDdl()（编辑态拿 textarea 当前值，只读态拿条目原文）。
  * 表格内容全部走 textContent（DDL 是用户文本，绝不拼 HTML）。
+ *
+ * 0.40.29（01-01 需求「ddl 这个结构表添加编辑功能」）：传 options.editable +
+ * options.onApply 后表格可编辑——点击列名/类型/默认值/注释单元格就地编辑
+ * （Enter/失焦提交、Esc 取消），点击可空切换 YES/NO，点击钥匙切主键（幽灵钥匙
+ * 也可点），行尾 ✕ 删除列，工具条「＋ 添加列」在表末追加新列；每次改动经
+ * ddlEdit.applyDdlColumnDiff 外科手术式写回 DDL 文本（调用方再走原来的「保存」落盘）。
  */
-function buildColumnView(getDdl: () => string): ColumnView {
+function buildColumnView(getDdl: () => string, options?: ColumnViewOptions): ColumnView {
+  const editable = !!options?.editable && !!options?.onApply;
   const el = document.createElement("div");
-  el.className = "qn-ddl-tip-cols";
+  el.className = `qn-ddl-tip-cols${editable ? " is-editable" : ""}`;
   const bar = document.createElement("div");
   bar.className = "qn-ddl-tip-colbar";
   const search = document.createElement("input");
@@ -802,15 +842,18 @@ function buildColumnView(getDdl: () => string): ColumnView {
 
   let rows: DdlColumn[] = [];
   let sort: { key: ColumnSortKey; dir: 1 | -1 } | null = null;
+  let rowEls = new Map<string, HTMLTableRowElement>();
+  let editToken = 0;
 
-  const headers: { key: ColumnSortKey | null; label: string }[] = [
-    { key: null, label: "#" },
+  const headers: { key: ColumnSortKey | null; label: string; cls?: string }[] = [
+    { key: null, label: "#", cls: "qn-ddl-col-idx" },
     { key: "name", label: "列名" },
     { key: "type", label: "类型" },
     { key: "nullable", label: "可空" },
     { key: "defaultValue", label: "默认值" },
     { key: "comment", label: "注释" },
   ];
+  if (editable) headers.push({ key: null, label: "操作", cls: "qn-ddl-col-act" });
 
   const sortValue = (col: DdlColumn, key: ColumnSortKey): string => {
     switch (key) {
@@ -834,7 +877,227 @@ function buildColumnView(getDdl: () => string): ColumnView {
     return td;
   };
 
+  const notify = (text: string, error = false): void => {
+    options?.notify?.(text, error);
+  };
+
+  /** 把 nextRows 差异写回 DDL 并重绘；失败保持原样并提示。 */
+  const applyStructure = (before: DdlColumn[], after: DdlColumn[], okMessage: string): boolean => {
+    if (!options?.onApply) return false;
+    const next = applyDdlColumnDiff(getDdl(), before, after);
+    if (next === null) {
+      notify("没有识别到 CREATE TABLE 语句，无法修改结构", true);
+      render();
+      return false;
+    }
+    options.onApply(next);
+    rows = parseDdlColumns(getDdl());
+    if (rows.length === 0) sort = null;
+    render();
+    notify(okMessage, false);
+    return true;
+  };
+
+  const commitCellEdit = (field: ColumnEditField, rowIndex: number, raw: string): void => {
+    const col = rows[rowIndex];
+    if (!col) {
+      render();
+      return;
+    }
+    const trimmed = raw.trim();
+    if (field === "name") {
+      let value = trimmed;
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("`") && value.endsWith("`")) ||
+        (value.startsWith("[") && value.endsWith("]"))
+      ) {
+        value = value.slice(1, -1).trim();
+      }
+      if (!value) {
+        notify("列名不能为空", true);
+        render();
+        return;
+      }
+      if (/[\s,;'"`()[\]]/.test(value)) {
+        notify("列名不能包含空白或标点", true);
+        render();
+        return;
+      }
+      if (rows.some((c, i) => i !== rowIndex && c.name.toLowerCase() === value.toLowerCase())) {
+        notify(`列名 ${value} 已存在`, true);
+        render();
+        return;
+      }
+      if (value === col.name) {
+        render();
+        return;
+      }
+      applyStructure(
+        rows,
+        rows.map((c, i) => (i === rowIndex ? { ...c, name: value } : c)),
+        `已改名为 ${value}，点击「保存」生效`,
+      );
+      return;
+    }
+    if (field === "type") {
+      if (!trimmed) {
+        notify("类型不能为空", true);
+        render();
+        return;
+      }
+      if (trimmed === col.type) {
+        render();
+        return;
+      }
+      applyStructure(
+        rows,
+        rows.map((c, i) => (i === rowIndex ? { ...c, type: trimmed } : c)),
+        "已修改类型，点击「保存」生效",
+      );
+      return;
+    }
+    if (field === "defaultValue") {
+      const value = trimmed ? trimmed : null;
+      if (value === (col.defaultValue ?? null)) {
+        render();
+        return;
+      }
+      applyStructure(
+        rows,
+        rows.map((c, i) => (i === rowIndex ? { ...c, defaultValue: value } : c)),
+        "已修改默认值，点击「保存」生效",
+      );
+      return;
+    }
+    // comment
+    const value = trimmed ? trimmed : null;
+    if (value === (col.comment ?? null)) {
+      render();
+      return;
+    }
+    applyStructure(
+      rows,
+      rows.map((c, i) => (i === rowIndex ? { ...c, comment: value } : c)),
+      value === null ? "已删除注释，点击「保存」生效" : "已修改注释，点击「保存」生效",
+    );
+  };
+
+  const toggleNullable = (rowIndex: number): void => {
+    const col = rows[rowIndex];
+    if (!col) return;
+    if (col.primaryKey) {
+      notify("主键列不可为空，请先取消主键", true);
+      return;
+    }
+    applyStructure(
+      rows,
+      rows.map((c, i) => (i === rowIndex ? { ...c, nullable: !c.nullable } : c)),
+      `已设为${col.nullable ? " NOT NULL" : "可空"}，点击「保存」生效`,
+    );
+  };
+
+  const togglePk = (rowIndex: number): void => {
+    const col = rows[rowIndex];
+    if (!col) return;
+    const turningOn = !col.primaryKey;
+    applyStructure(
+      rows,
+      rows.map((c, i) => (i === rowIndex ? { ...c, primaryKey: turningOn } : c)),
+      turningOn ? `已将 ${col.name} 设为主键，点击「保存」生效` : `已取消 ${col.name} 的主键，点击「保存」生效`,
+    );
+  };
+
+  const deleteColumn = (rowIndex: number): void => {
+    const col = rows[rowIndex];
+    if (!col) return;
+    if (rows.length <= 1) {
+      notify("表至少需要保留一列", true);
+      return;
+    }
+    applyStructure(
+      rows,
+      rows.filter((_, i) => i !== rowIndex),
+      `已删除列 ${col.name}，点击「保存」生效`,
+    );
+  };
+
+  const startCellEdit = (td: HTMLTableCellElement, rowIndex: number, field: ColumnEditField): void => {
+    if (!editable) return;
+    const col = rows[rowIndex];
+    if (!col) return;
+    if (td.querySelector(".qn-ddl-col-edit")) return;
+    options?.detach?.();
+    const token = ++editToken;
+    const initial =
+      field === "name"
+        ? col.name
+        : field === "type"
+          ? col.type
+          : field === "defaultValue"
+            ? (col.defaultValue ?? "")
+            : (col.comment ?? "");
+    td.textContent = "";
+    td.classList.add("is-editing");
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "qn-ddl-col-edit";
+    inp.spellcheck = false;
+    inp.value = initial;
+    inp.placeholder =
+      field === "name" ? "列名" : field === "type" ? "类型" : field === "defaultValue" ? "无默认值" : "无注释";
+    let done = false;
+    const finish = (commit: boolean): void => {
+      if (done || token !== editToken) return;
+      done = true;
+      if (commit) commitCellEdit(field, rowIndex, inp.value);
+      else render();
+    };
+    inp.addEventListener("mousedown", (event) => event.stopPropagation());
+    inp.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.key === "Enter") {
+        event.preventDefault();
+        finish(true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        finish(false);
+      }
+    });
+    inp.addEventListener("blur", () => finish(true));
+    td.appendChild(inp);
+    inp.focus();
+    inp.select();
+  };
+
+  const addColumn = (): void => {
+    const col = suggestNewDdlColumn(getDdl(), rows);
+    const before = rows;
+    const after = [...rows, col];
+    if (!applyStructure(before, after, `已添加列 ${col.name}，点击「保存」生效`)) return;
+    const tr = rowEls.get(col.name);
+    const td = tr?.querySelector<HTMLTableCellElement>("td.qn-ddl-col-nametd");
+    const index = rows.findIndex((c) => c.name === col.name);
+    if (td && index >= 0) startCellEdit(td, index, "name");
+  };
+
+  if (editable) {
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "qn-ddl-col-add";
+    addBtn.textContent = "＋ 添加列";
+    addBtn.title = "在表末尾添加一列";
+    addBtn.addEventListener("mousedown", (event) => event.stopPropagation());
+    addBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      addColumn();
+    });
+    bar.appendChild(addBtn);
+  }
+
   function render(): void {
+    editToken += 1;
+    rowEls = new Map();
     const query = search.value.trim().toLowerCase();
     const filtered = query
       ? rows.filter((col) =>
@@ -860,7 +1123,7 @@ function buildColumnView(getDdl: () => string): ColumnView {
       const th = document.createElement("th");
       if (!header.key) {
         th.textContent = header.label;
-        th.className = "qn-ddl-col-idx";
+        th.className = header.cls ?? "qn-ddl-col-idx";
       } else {
         const key = header.key;
         th.className = "is-sortable";
@@ -895,13 +1158,31 @@ function buildColumnView(getDdl: () => string): ColumnView {
       tbody.appendChild(tr);
     }
     shown.forEach((col, index) => {
+      const rowIndex = rows.indexOf(col);
       const tr = document.createElement("tr");
       if (col.primaryKey) tr.classList.add("is-pk");
+      tr.dataset.colName = col.name;
+      rowEls.set(col.name, tr);
       tr.appendChild(cell(String(index + 1), "qn-ddl-col-idx"));
+      // 列名单元格（主键钥匙 + 列名；可编辑时点击列名就地改名）
       const nameTd = document.createElement("td");
+      nameTd.className = "qn-ddl-col-nametd";
       const nameWrap = document.createElement("span");
       nameWrap.className = `qn-ddl-col-name${col.primaryKey ? " is-pk" : ""}`;
-      if (col.primaryKey) {
+      if (editable) {
+        const pkBtn = document.createElement("button");
+        pkBtn.type = "button";
+        pkBtn.className = `qn-ddl-pk-wrap qn-ddl-pk-btn${col.primaryKey ? "" : " is-off"}`;
+        pkBtn.title = col.primaryKey ? "点击取消主键" : "点击设为主键";
+        // 仅常量 SVG（不含用户输入）
+        pkBtn.innerHTML = col.primaryKey ? PK_ICON_SVG : PK_GHOST_SVG;
+        pkBtn.addEventListener("mousedown", (event) => event.stopPropagation());
+        pkBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          togglePk(rowIndex);
+        });
+        nameWrap.appendChild(pkBtn);
+      } else if (col.primaryKey) {
         const icon = document.createElement("span");
         icon.className = "qn-ddl-pk-wrap";
         icon.title = "主键";
@@ -909,19 +1190,99 @@ function buildColumnView(getDdl: () => string): ColumnView {
         nameWrap.appendChild(icon);
       }
       const nameText = document.createElement("span");
+      nameText.className = `qn-ddl-col-name-text${editable ? " is-editable" : ""}`;
       nameText.textContent = col.name;
+      if (editable) {
+        nameText.title = "点击编辑列名";
+        nameText.addEventListener("mousedown", (event) => event.stopPropagation());
+        nameText.addEventListener("click", (event) => {
+          event.stopPropagation();
+          startCellEdit(nameTd, rowIndex, "name");
+        });
+      }
       nameWrap.appendChild(nameText);
       nameTd.appendChild(nameWrap);
       nameTd.title = col.name;
       tr.appendChild(nameTd);
-      tr.appendChild(cell(col.type, "qn-ddl-col-type"));
-      tr.appendChild(cell(col.nullable ? "YES" : "NO", "qn-ddl-col-null"));
+      // 类型
+      const typeTd = cell(col.type, "qn-ddl-col-type");
+      if (editable) {
+        typeTd.classList.add("is-editable");
+        typeTd.title = "点击编辑类型";
+        typeTd.addEventListener("mousedown", (event) => event.stopPropagation());
+        typeTd.addEventListener("click", (event) => {
+          event.stopPropagation();
+          startCellEdit(typeTd, rowIndex, "type");
+        });
+      }
+      tr.appendChild(typeTd);
+      // 可空
+      if (editable) {
+        const nullTd = document.createElement("td");
+        nullTd.className = "qn-ddl-col-null";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `qn-ddl-col-nullbtn${col.primaryKey ? " is-locked" : ""}`;
+        btn.textContent = col.nullable ? "YES" : "NO";
+        btn.title = col.primaryKey
+          ? "主键列不可为空，请先取消主键"
+          : col.nullable
+            ? "点击设为 NOT NULL"
+            : "点击设为可空";
+        if (col.primaryKey) btn.disabled = true;
+        btn.addEventListener("mousedown", (event) => event.stopPropagation());
+        btn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          toggleNullable(rowIndex);
+        });
+        nullTd.appendChild(btn);
+        tr.appendChild(nullTd);
+      } else {
+        tr.appendChild(cell(col.nullable ? "YES" : "NO", "qn-ddl-col-null"));
+      }
+      // 默认值
       const def = cell(col.defaultValue ?? "–", "qn-ddl-col-default");
       if (col.defaultValue) def.title = col.defaultValue;
+      if (editable) {
+        def.classList.add("is-editable");
+        def.title = col.defaultValue ? `${col.defaultValue}（点击编辑）` : "点击设置默认值";
+        def.addEventListener("mousedown", (event) => event.stopPropagation());
+        def.addEventListener("click", (event) => {
+          event.stopPropagation();
+          startCellEdit(def, rowIndex, "defaultValue");
+        });
+      }
       tr.appendChild(def);
+      // 注释
       const cmt = cell(col.comment ?? "", "qn-ddl-col-comment");
       if (col.comment) cmt.title = col.comment;
+      if (editable) {
+        cmt.classList.add("is-editable");
+        cmt.title = col.comment ? `${col.comment}（点击编辑）` : "点击添加注释";
+        cmt.addEventListener("mousedown", (event) => event.stopPropagation());
+        cmt.addEventListener("click", (event) => {
+          event.stopPropagation();
+          startCellEdit(cmt, rowIndex, "comment");
+        });
+      }
       tr.appendChild(cmt);
+      // 操作（删除列）
+      if (editable) {
+        const actTd = document.createElement("td");
+        actTd.className = "qn-ddl-col-act";
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "qn-ddl-col-del";
+        del.textContent = "✕";
+        del.title = `删除列 ${col.name}`;
+        del.addEventListener("mousedown", (event) => event.stopPropagation());
+        del.addEventListener("click", (event) => {
+          event.stopPropagation();
+          deleteColumn(rowIndex);
+        });
+        actTd.appendChild(del);
+        tr.appendChild(actTd);
+      }
       tbody.appendChild(tr);
     });
     table.replaceChildren(thead, tbody);

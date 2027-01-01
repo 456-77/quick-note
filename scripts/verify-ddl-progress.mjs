@@ -20,6 +20,7 @@ import {
   tableWordInText,
   tokenizeSql,
 } from "../src/lib/ddl.ts";
+import { applyDdlColumnDiff, isOracleStyleDdl, suggestNewDdlColumn } from "../src/lib/ddlEdit.ts";
 import { splitHighlight } from "../src/lib/inlineSyntax.ts";
 import {
   deleteProgress,
@@ -346,6 +347,197 @@ check(edgeCols[2]?.comment === "schema 三段注释", "schema.table.col 三段�
 check(parseDdlColumns("SELECT 1").length === 0, "非建表语句返回空数组");
 check(parseDdlColumns("CREATE TABLE t2 AS SELECT * FROM t1").length === 0, "CREATE TABLE ... AS SELECT 无列定义返回空数组");
 check(parseDdlColumns("").length === 0, "空文本返回空数组");
+
+// ---------------------------------------------------------------- 表结构编辑（0.40.29）
+// 01-01 需求「ddl 这个结构表添加编辑功能」：结构视图改列 → applyDdlColumnDiff
+// 把改动外科手术式写回原始 DDL（列段 / 表级 PK / COMMENT ON COLUMN），其余保持原样。
+
+const editOracle = [
+  'CREATE TABLE "EXP_DOCUMENT_HISTORIES"',
+  ' ( "HISTORY_ID" NUMBER NOT NULL ENABLE,',
+  '   "DOCUMENT_TYPE" VARCHAR2(30) NOT NULL ENABLE,',
+  '   "DOCUMENT_ID" NUMBER NOT NULL ENABLE,',
+  '   "USER_ID" NUMBER NOT NULL ENABLE,',
+  '   "EMPLOYEE_ID" NUMBER,',
+  '   "OPERATION_TIME_TZ" TIMESTAMP (6) WITH TIME ZONE NOT NULL ENABLE,',
+  '   "DESCRIPTION" VARCHAR2(2000),',
+  '   "CREATION_DATE" DATE DEFAULT sysdate NOT NULL ENABLE,',
+  '   "CREATED_BY" NUMBER DEFAULT -1 NOT NULL ENABLE,',
+  '   CONSTRAINT "EXP_DOCUMENT_HISTORIES_PK" PRIMARY KEY ("HISTORY_ID")',
+  ' USING INDEX ENABLE',
+  ' ) NOCOMPRESS;',
+  'CREATE INDEX "EXP_DOCUMENT_HISTORIES_INDEX1" ON "EXP_DOCUMENT_HISTORIES" ("DOCUMENT_ID");',
+  "COMMENT ON TABLE \"EXP_DOCUMENT_HISTORIES\" IS '单据历史跟踪表';",
+  'COMMENT ON COLUMN "EXP_DOCUMENT_HISTORIES"."HISTORY_ID" IS \'主键，供其他表外使用\';',
+  'COMMENT ON COLUMN "EXP_DOCUMENT_HISTORIES"."DOCUMENT_TYPE" IS \'单据类型（EXP_REPORT费用报销）\';',
+].join("\n");
+const eoCols = parseDdlColumns(editOracle);
+const eoApply = (index, patch) => {
+  const after = eoCols.map((c, i) => (i === index ? { ...c, ...patch } : c));
+  const out = applyDdlColumnDiff(editOracle, eoCols, after);
+  return out === null ? null : { out, cols: parseDdlColumns(out) };
+};
+check(isOracleStyleDdl(editOracle) === true, "isOracleStyleDdl 识别 Oracle（COMMENT ON/VARCHAR2）");
+check(applyDdlColumnDiff(editOracle, eoCols, eoCols) === editOracle, "无改动原样返回 DDL");
+check(applyDdlColumnDiff("SELECT 1", [{ ...eoCols[0], name: "X" }], [{ ...eoCols[0], name: "Y" }]) === null, "非建表语句返回 null");
+check(applyDdlColumnDiff(editOracle, eoCols.slice(1), eoCols.slice(1).map((c, i) => (i === 0 ? { ...c, name: "X" } : c))) === null, "before 与 DDL 列数不符返回 null");
+
+let er = eoApply(1, { name: "DOC_TYPE" });
+check(
+  !!er && er.out.includes('"DOC_TYPE" VARCHAR2(30) NOT NULL ENABLE,') && !er.out.includes('"DOCUMENT_TYPE" VARCHAR2(30)'),
+  "改名：列定义标识符替换（保留引号风格与约束）",
+  er?.out.slice(0, 220),
+);
+check(!!er && er.out.includes('COMMENT ON COLUMN "EXP_DOCUMENT_HISTORIES"."DOC_TYPE" IS \'单据类型（EXP_REPORT费用报销）\';'), "改名：COMMENT ON COLUMN 列名同步");
+check(!!er && er.cols[1]?.name === "DOC_TYPE" && er.cols[1]?.comment === "单据类型（EXP_REPORT费用报销）", "改名后解析列名与注释正确", JSON.stringify(er?.cols[1]));
+check(!!er && er.out.includes('CREATE INDEX "EXP_DOCUMENT_HISTORIES_INDEX1" ON "EXP_DOCUMENT_HISTORIES" ("DOCUMENT_ID");'), "改名不影响索引语句");
+
+er = eoApply(1, { type: "VARCHAR2(120)" });
+check(!!er && er.out.includes('"DOCUMENT_TYPE" VARCHAR2(120) NOT NULL ENABLE,') && er.cols[1]?.type === "VARCHAR2(120)", "改类型：列定义类型替换");
+check(!!er && er.out.includes('"OPERATION_TIME_TZ" TIMESTAMP (6) WITH TIME ZONE NOT NULL ENABLE,'), "改类型保留其它列原排版（TIMESTAMP (6) 空格不归一）");
+
+er = eoApply(4, { nullable: false });
+check(!!er && er.out.includes('"EMPLOYEE_ID" NUMBER NOT NULL ENABLE,') && er.cols[4]?.nullable === false, "可空 YES→NO：补 NOT NULL ENABLE（沿用 Oracle 风格）", er?.out.split("\n").find((l) => l.includes("EMPLOYEE_ID")));
+er = eoApply(1, { nullable: true });
+check(!!er && er.out.includes('"DOCUMENT_TYPE" VARCHAR2(30),') && er.cols[1]?.nullable === true, "可空 NO→YES：去掉 NOT NULL ENABLE");
+check(!!er && er.out.includes('"DOCUMENT_TYPE" VARCHAR2(30),') && !er.out.includes("DOCUMENT_TYPE\" VARCHAR2(30) NOT NULL"), "可空 NO→YES 不残留 ENABLE");
+
+er = eoApply(7, { defaultValue: "SYSDATE" });
+check(!!er && er.out.includes('"CREATION_DATE" DATE DEFAULT SYSDATE NOT NULL ENABLE,') && er.cols[7]?.defaultValue === "SYSDATE", "改默认值：替换 DEFAULT 值保留 NOT NULL ENABLE");
+er = eoApply(7, { defaultValue: null });
+check(!!er && er.out.includes('"CREATION_DATE" DATE NOT NULL ENABLE,') && er.cols[7]?.defaultValue === null, "删默认值：移除 DEFAULT 子句");
+er = eoApply(8, { defaultValue: "current_timestamp" });
+check(!!er && er.out.includes('"CREATED_BY" NUMBER DEFAULT current_timestamp NOT NULL ENABLE,') && er.cols[8]?.defaultValue === "current_timestamp", "改默认值为表达式");
+
+er = eoApply(0, { comment: "新注释" });
+check(!!er && er.out.includes('COMMENT ON COLUMN "EXP_DOCUMENT_HISTORIES"."HISTORY_ID" IS \'新注释\';') && er.cols[0]?.comment === "新注释", "改注释：更新 COMMENT ON COLUMN 字符串", er?.out.split("\n").find((l) => l.includes("HISTORY_ID")));
+er = eoApply(0, { comment: "it's ok" });
+check(!!er && er.out.includes("IS 'it''s ok';") && er.cols[0]?.comment === "it's ok", "注释单引号转义 ''");
+er = eoApply(0, { comment: null });
+check(!!er && !er.out.includes('COMMENT ON COLUMN "EXP_DOCUMENT_HISTORIES"."HISTORY_ID"') && er.cols[0]?.comment === null, "删注释：整行 COMMENT ON COLUMN 移除");
+check(!!er && er.out.includes('COMMENT ON TABLE "EXP_DOCUMENT_HISTORIES" IS \'单据历史跟踪表\';'), "删列注释不影响表注释");
+
+er = eoApply(4, { comment: "员工编号" });
+check(!!er && er.out.includes('COMMENT ON COLUMN "EXP_DOCUMENT_HISTORIES"."EMPLOYEE_ID" IS \'员工编号\';') && er.cols[4]?.comment === "员工编号", "Oracle 风格给无注释列新增 COMMENT ON COLUMN", er?.out.split("\n").slice(-2).join("|"));
+
+er = eoApply(4, { primaryKey: true });
+check(!!er && er.out.includes('PRIMARY KEY ("HISTORY_ID", "EMPLOYEE_ID")'), "主键：追加到表级 PRIMARY KEY 列清单", er?.out.split("\n").find((l) => l.includes("PRIMARY KEY")));
+check(!!er && er.cols[4]?.primaryKey === true && er.cols[4]?.nullable === false, "新增主键列解析为非空");
+er = eoApply(0, { primaryKey: false });
+check(!!er && !er.out.includes("PRIMARY KEY") && er.out.includes("USING INDEX ENABLE") === false, "取消唯一主键：整段 CONSTRAINT 约束移除", er?.out.split("\n").find((l) => l.includes("USING")));
+check(!!er && er.cols.every((c) => !c.primaryKey), "取消主键后解析无主键列");
+er = eoApply(0, { name: "HISTORY_PK" });
+check(!!er && er.out.includes('PRIMARY KEY ("HISTORY_PK")') && er.out.includes('"HISTORY_PK" NUMBER NOT NULL ENABLE,') && er.out.includes('"HISTORY_PK" IS \'主键，供其他表外使用\''), "主键列改名：列定义/约束/注释三处同步", er?.out.split("\n").filter((l) => l.includes("HISTORY_PK")).join(" | "));
+
+const eoDelete = (index) => {
+  const after = eoCols.filter((_, i) => i !== index);
+  const out = applyDdlColumnDiff(editOracle, eoCols, after);
+  return out === null ? null : { out, cols: parseDdlColumns(out) };
+};
+er = eoDelete(4);
+check(!!er && er.cols.length === 8 && !er.out.includes('"EMPLOYEE_ID"'), "删列：列段移除、逗号重排无残渣", er?.out.split("\n").slice(4, 7).join(" | "));
+er = eoDelete(1);
+check(!!er && er.cols.length === 8 && !er.out.includes("DOCUMENT_TYPE"), "删列：连带 COMMENT ON COLUMN 语句移除", er?.out.split("\n").filter((l) => l.includes("DOCUMENT_TYPE")).join(" | "));
+er = eoDelete(0);
+check(!!er && er.cols.length === 8 && !er.out.includes("PRIMARY KEY") && !er.out.includes("COMMENT ON COLUMN \"EXP_DOCUMENT_HISTORIES\".\"HISTORY_ID\""), "删主键列：移除 PK 约束与主键注释");
+
+const eoAdd = (col) => {
+  const out = applyDdlColumnDiff(editOracle, eoCols, [...eoCols, col]);
+  return out === null ? null : { out, cols: parseDdlColumns(out) };
+};
+const newCol = suggestNewDdlColumn(editOracle, eoCols);
+check(newCol.name === "NEW_COLUMN" && newCol.type === "VARCHAR2(200)" && newCol.nullable === true, "suggestNewDdlColumn：Oracle 风格默认 NEW_COLUMN / VARCHAR2(200)", JSON.stringify(newCol));
+er = eoAdd(newCol);
+check(!!er && er.cols.length === 10 && er.cols[9]?.name === "NEW_COLUMN", "加列：解析出 10 列（新列在表末）");
+check(!!er && er.out.includes('"NEW_COLUMN" VARCHAR2(200),\n   CONSTRAINT "EXP_DOCUMENT_HISTORIES_PK"'), "加列：插在 CONSTRAINT 之前、分隔符沿用原缩进", er?.out.slice(er?.out.indexOf("DESCRIPTION"), er?.out.indexOf("DESCRIPTION") + 120));
+er = eoAdd({ ...newCol, comment: "备注列", defaultValue: "0", nullable: false });
+check(!!er && er.out.includes('"NEW_COLUMN" VARCHAR2(200) DEFAULT 0 NOT NULL ENABLE,') && er.out.includes("COMMENT ON COLUMN \"EXP_DOCUMENT_HISTORIES\".\"NEW_COLUMN\" IS '备注列';"), "加列：默认值/非空/COMMENT ON COLUMN 一并写入");
+check(!!er && er.cols[9]?.comment === "备注列" && er.cols[9]?.defaultValue === "0" && er.cols[9]?.nullable === false, "加列解析字段齐全");
+check(!!er && er.out.includes('COMMENT ON COLUMN "EXP_DOCUMENT_HISTORIES"."HISTORY_ID" IS \'主键，供其他表外使用\';'), "加列不影响已有 COMMENT ON 语句");
+const newCol2 = suggestNewDdlColumn(editOracle, [...eoCols, newCol]);
+check(newCol2.name === "NEW_COLUMN_2", "suggestNewDdlColumn 重名递增 NEW_COLUMN_2");
+
+// MySQL 风格：内联 COMMENT / DEFAULT / NOT NULL、反引号、表级 PRIMARY KEY
+const editMysql = [
+  "CREATE TABLE `t_order` (",
+  "  `id` bigint(20) NOT NULL AUTO_INCREMENT COMMENT '主键',",
+  "  `status` tinyint(4) NOT NULL DEFAULT '0' COMMENT '状态',",
+  "  `amount` decimal(10,2) DEFAULT NULL,",
+  "  `name` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT '',",
+  "  `created_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,",
+  "  `flag` tinyint(1) DEFAULT '1' NOT NULL,",
+  "  `note` varchar(200) COMMENT '含,逗号(括号)的注释',",
+  "  PRIMARY KEY (`id`),",
+  "  UNIQUE KEY `uk_name` (`name`),",
+  "  KEY `idx_status` (`status`)",
+  ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单表';",
+].join("\n");
+const myCols = parseDdlColumns(editMysql);
+check(isOracleStyleDdl(editMysql) === false, "isOracleStyleDdl 识别 MySQL 风格");
+const myApply = (index, patch) => {
+  const after = myCols.map((c, i) => (i === index ? { ...c, ...patch } : c));
+  const out = applyDdlColumnDiff(editMysql, myCols, after);
+  return out === null ? null : { out, cols: parseDdlColumns(out) };
+};
+er = myApply(1, { comment: "状态2", defaultValue: "'2'", nullable: true });
+check(!!er && er.out.includes("`status` tinyint(4) DEFAULT '2' COMMENT '状态2',"), "MySQL：改默认值/注释/可空（去掉 NOT NULL）", er?.out.split("\n").find((l) => l.includes("`status`")));
+check(!!er && er.cols[1]?.nullable === true && er.cols[1]?.defaultValue === "'2'" && er.cols[1]?.comment === "状态2", "MySQL：更新后解析一致");
+er = myApply(1, { comment: null });
+check(!!er && er.out.includes("`status` tinyint(4) NOT NULL DEFAULT '0',"), "MySQL：删内联 COMMENT");
+er = myApply(2, { nullable: false });
+check(!!er && er.out.includes("`amount` decimal(10,2) DEFAULT NULL NOT NULL,") && er.cols[2]?.nullable === false, "MySQL：加 NOT NULL（无 ENABLE 后缀）");
+er = myApply(2, { defaultValue: "0" });
+check(!!er && er.out.includes("`amount` decimal(10,2) DEFAULT 0,") && er.cols[2]?.defaultValue === "0", "MySQL：DEFAULT NULL → DEFAULT 0");
+er = myApply(1, { defaultValue: null });
+check(!!er && er.out.includes("`status` tinyint(4) NOT NULL COMMENT '状态',") && er.cols[1]?.defaultValue === null, "MySQL：移除 DEFAULT 子句");
+er = myApply(3, { name: "title" });
+check(!!er && er.out.includes("`title` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT '',") && er.cols[3]?.name === "title", "MySQL：改列名保留 CHARACTER SET/COLLATE/DEFAULT");
+er = myApply(4, { defaultValue: null });
+check(!!er && er.out.includes("`created_at` datetime ON UPDATE CURRENT_TIMESTAMP,") && er.cols[4]?.defaultValue === null, "MySQL：删 DEFAULT 后 ON UPDATE 保留");
+er = myApply(0, { name: "uid" });
+check(!!er && er.out.includes("PRIMARY KEY (`uid`),") && er.out.includes("`uid` bigint(20) NOT NULL AUTO_INCREMENT COMMENT '主键',"), "MySQL：主键列改名同步 PRIMARY KEY 清单");
+er = myApply(5, { primaryKey: true, nullable: false });
+check(!!er && er.out.includes("PRIMARY KEY (`id`, `flag`),") && er.cols[5]?.primaryKey === true, "MySQL：给已有表级主键追加联合主键列");
+er = myApply(6, { comment: "it's 注释" });
+check(!!er && er.out.includes("COMMENT 'it''s 注释'") && er.cols[6]?.comment === "it's 注释", "MySQL：内联 COMMENT 单引号转义");
+er = myApply(6, { comment: null });
+check(!!er && er.out.includes("`note` varchar(200),"), "MySQL：移除内联 COMMENT 子句");
+const myAdd = applyDdlColumnDiff(editMysql, myCols, [...myCols, { name: "remark", type: "varchar(100)", nullable: false, defaultValue: "''", comment: "备注", primaryKey: false }]);
+check(!!myAdd && myAdd.includes("`remark` varchar(100) DEFAULT '' NOT NULL COMMENT '备注',\n  PRIMARY KEY (`id`),"), "MySQL：表末加列（默认值/非空/内联注释）", myAdd?.split("\n").slice(7, 10).join(" | "));
+check(!!myAdd && parseDdlColumns(myAdd).length === 8 && parseDdlColumns(myAdd)[7]?.comment === "备注", "MySQL：加列解析 8 列");
+const myDelete = applyDdlColumnDiff(editMysql, myCols, myCols.filter((_, i) => i !== 6));
+check(!!myDelete && !myDelete.includes("`note`") && parseDdlColumns(myDelete).length === 6 && myDelete.includes("`flag` tinyint(1) DEFAULT '1' NOT NULL,\n  PRIMARY KEY (`id`),"), "MySQL：删除列后分隔符/主键段完好", myDelete?.split("\n").slice(6, 9).join(" | "));
+const myPkAdd = applyDdlColumnDiff(editMysql, myCols, myCols.map((c, i) => (i === 2 ? { ...c, primaryKey: true, nullable: false } : c)));
+check(!!myPkAdd && myPkAdd.includes("PRIMARY KEY (`id`, `amount`),") && parseDdlColumns(myPkAdd).filter((c) => c.primaryKey).length === 2, "MySQL：给表追加联合主键列");
+const myPkRemove = applyDdlColumnDiff(editMysql, myCols, myCols.map((c, i) => (i === 0 ? { ...c, primaryKey: false } : c)));
+check(!!myPkRemove && !myPkRemove.includes("PRIMARY KEY") && parseDdlColumns(myPkRemove).every((c) => !c.primaryKey), "MySQL：取消唯一主键移除完整约束段");
+const myNew = suggestNewDdlColumn(editMysql, myCols);
+check(myNew.name === "new_column" && myNew.type === "VARCHAR(255)", "suggestNewDdlColumn：MySQL 小写列名 / VARCHAR(255)", JSON.stringify(myNew));
+
+// 边界：列级内联 PRIMARY KEY 转表级约束；行内注释带逗号；schema 三段 COMMENT ON COLUMN
+const editEdge = [
+  "CREATE TABLE s1.t1 (",
+  "  id NUMBER PRIMARY KEY,",
+  "  `k` VARCHAR2(10) DEFAULT 'a''b',",
+  "  -- 行内注释,带逗号",
+  "  memo VARCHAR2(100) /* 块注释 */ COMMENT 'it''s ok',",
+  ");",
+  "COMMENT ON COLUMN s1.t1.memo IS 'schema 三段注释';",
+].join("\n");
+const edge2Cols = parseDdlColumns(editEdge);
+const edgePkAdd = applyDdlColumnDiff(editEdge, edge2Cols, edge2Cols.map((c, i) => (i === 2 ? { ...c, primaryKey: true } : c)));
+check(!!edgePkAdd && edgePkAdd.includes("id NUMBER,\n  `k`") && edgePkAdd.includes("PRIMARY KEY (id, memo),"), "内联主键转表级约束（id 内联 PRIMARY KEY 移除 + 新建联合约束）", edgePkAdd);
+check(!!edgePkAdd && parseDdlColumns(edgePkAdd).filter((c) => c.primaryKey).map((c) => c.name).join(",") === "id,memo", "内联主键转换后解析两列主键");
+const edgePkRemove = applyDdlColumnDiff(editEdge, edge2Cols, edge2Cols.map((c, i) => (i === 0 ? { ...c, primaryKey: false } : c)));
+check(!!edgePkRemove && edgePkRemove.includes("id NUMBER,") && parseDdlColumns(edgePkRemove).every((c) => !c.primaryKey), "取消内联主键：移除列内 PRIMARY KEY");
+const edgeCommentEdit = applyDdlColumnDiff(editEdge, edge2Cols, edge2Cols.map((c, i) => (i === 2 ? { ...c, comment: "新注释" } : c)));
+check(!!edgeCommentEdit && edgeCommentEdit.includes("COMMENT ON COLUMN s1.t1.memo IS '新注释';") && edgeCommentEdit.includes("COMMENT 'it''s ok'"), "schema 三段 COMMENT ON 更新（列内联注释保持原样）");
+const edgeDefaultEdit = applyDdlColumnDiff(editEdge, edge2Cols, edge2Cols.map((c, i) => (i === 1 ? { ...c, defaultValue: "'c'" } : c)));
+check(!!edgeDefaultEdit && edgeDefaultEdit.includes("`k` VARCHAR2(10) DEFAULT 'c',") && edgeDefaultEdit.includes("-- 行内注释,带逗号\n  memo VARCHAR2(100) /* 块注释 */ COMMENT 'it''s ok',"), "改默认值不动别人（行内注释/块注释原样）");
+const edgeDelete = applyDdlColumnDiff(editEdge, edge2Cols, edge2Cols.filter((_, i) => i !== 2));
+check(!!edgeDelete && !edgeDelete.includes("memo") && !edgeDelete.includes("COMMENT ON COLUMN s1.t1.memo") && edgeDelete.includes("`k` VARCHAR2(10) DEFAULT 'a''b'"), "删除列连带 COMMENT ON 语句并保留其它列");
+const edgeTwo = applyDdlColumnDiff(editEdge, edge2Cols, [...edge2Cols, edge2Cols[1], edge2Cols[1]]);
+check(edgeTwo === null, "一次插入多列（不支持的批量变更）返回 null");
 
 
 
